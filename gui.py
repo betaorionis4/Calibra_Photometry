@@ -529,7 +529,7 @@ def run_config_gui(pipeline_callback=None):
         """v4.18: round values shown in entry fields (catalogue values were shown with
         up to 16 digits, e.g. 10.256653035127442) - magnitudes/colours 3, coefficients 4 decimals."""
         import re as _re
-        rules = [(r'^ts_ref_\d_(mag|bv)$', 3), (r'^ts_target_bv$', 3), (r'^default_zp_[vb]$', 3),
+        rules = [(r'^ts_ref_\d+_(mag|bv)$', 3), (r'^ts_target_bv$', 3), (r'^default_zp_[vb]$', 3),
                  (r'^ts_coeff$', 4), (r'^diff_(tbv|tbbv|tvbv)$', 4)]
         for key, val in list(vars_dict.items()):
             if not isinstance(val, (tuple, list)) or len(val) < 2 or val[1] is not float:
@@ -619,6 +619,8 @@ def run_config_gui(pipeline_callback=None):
                 root.after(100, vars_dict['fv_auto_gcvs'])
         elif tab_name == "period":
             tab_period_outer.tkraise()
+        elif tab_name == "aavso":
+            tab_aavso_outer.tkraise()
         elif tab_name == "planner":
             tab_planner_outer.tkraise()
             if 'planner_refresh' in vars_dict:
@@ -1125,7 +1127,7 @@ def run_config_gui(pipeline_callback=None):
                 
                 # Refs & Check
                 cs_idx = ts_check_star_idx_var.get()
-                for i in range(5):
+                for i in range(ts_ref_count()):            # v5.1: rows shown (up to 20)
                     name = vars_dict[f"ts_ref_{i}_name"][0].get().strip()
                     if vars_dict[f"ts_ref_{i}_has_manual"][0].get():
                         ra = vars_dict[f"ts_ref_{i}_ra"][0].get()
@@ -1160,7 +1162,7 @@ def run_config_gui(pipeline_callback=None):
                             return 1e9
                     # Snapshot of the currently configured comparison-star slots
                     old_slots = []
-                    for k in range(5):
+                    for k in range(TS_MAX_REFS):
                         if vars_dict[f"ts_ref_{k}_has_manual"][0].get():
                             try:
                                 old_mag = _clean(vars_dict[f"ts_ref_{k}_mag"][0].get())
@@ -1238,8 +1240,9 @@ def run_config_gui(pipeline_callback=None):
                         ts_check_star_idx_var.set(-1)
                     
                     current_idx = slots_filled
+                    n_skipped = max(0, slots_filled + len(data['refs']) - TS_MAX_REFS)   # v5.1: up to 20 rows
                     for r in data['refs']:
-                        if current_idx >= 5: break
+                        if current_idx >= TS_MAX_REFS: break
                         r_name, r_mag, r_bv, r_label = _merge_with_existing(r)
                         r['mag'], r['bv'] = r_mag, r_bv
                         vars_dict[f"ts_ref_{current_idx}_name"][0].set(r_name)
@@ -1254,13 +1257,13 @@ def run_config_gui(pipeline_callback=None):
                         vars_dict[f"ts_ref_{current_idx}_bv"][0].set(r_bv if r_bv is not None else 0.0)
                         current_idx += 1
                     
-                    for idx in range(current_idx, 5):
-                        vars_dict[f"ts_ref_{idx}_name"][0].set("")
-                        vars_dict[f"ts_ref_{idx}_has_manual"][0].set(False)
-                        vars_dict[f"ts_ref_{idx}_use"][0].set(False)
-                        if f"ts_ref_{idx}_coord_label" in vars_dict:
-                            vars_dict[f"ts_ref_{idx}_coord_label"][0].set("")
-                    
+                    for idx in range(current_idx, TS_MAX_REFS):
+                        ts_ref_set(idx, _TS_REF_EMPTY)
+                    ts_ref_count_var.set(max(TS_DEFAULT_REFS, current_idx))
+                    if n_skipped:
+                        ts_status_var.set(f"Only {TS_MAX_REFS} reference/check stars can be used - "
+                                          f"{n_skipped} marked star(s) left out.")
+
                     # TRIGGER AUTO-FETCH (Only if data is missing)
                     def trigger_fetch_if_needed():
                         # Target
@@ -2192,6 +2195,10 @@ def run_config_gui(pipeline_callback=None):
                             on_get_aavso_refs.last_cat = value
                     except NameError:
                         pass
+            try:
+                ts_ref_fit_filled()        # v5.1: show every filled comparison-star row
+            except NameError:
+                pass
             print(f"Session loaded from {paths.SESSION_FILE}")
         except Exception as e:
             print(f"Error loading session: {e}")
@@ -2974,6 +2981,13 @@ def run_config_gui(pipeline_callback=None):
     period_scroll = ScrollableFrame(tab_period_outer)
     period_scroll.pack(fill="both", expand=True)
     tab_period = period_scroll.scrollable_frame
+
+    # --- TAB 5c2: AAVSO Data (v5.2, python/aavso_tab.py) ---
+    tab_aavso_outer = ttk.Frame(content_container)
+    tab_aavso_outer.grid(row=0, column=0, sticky="nsew")
+    aavso_scroll = ScrollableFrame(tab_aavso_outer)
+    aavso_scroll.pack(fill="both", expand=True)
+    tab_aavso = aavso_scroll.scrollable_frame
 
     # --- TAB 5d: Observation Planner (v4.37) ---
     tab_planner_outer = ttk.Frame(content_container)
@@ -4535,10 +4549,23 @@ def run_config_gui(pipeline_callback=None):
     ts_check_star_idx_var = tk.IntVar(value=-1)
     vars_dict["ts_check_star_idx"] = (ts_check_star_idx_var, int)
     
+    # v5.1: up to TS_MAX_REFS comparison/check-star rows; TS_DEFAULT_REFS shown at first, more with
+    # 'Add Star'. All rows exist (their values are saved in sessions and target setups); only the
+    # first ts_ref_count rows are shown and used. Hidden rows are always empty (Remove moves the
+    # rows below up and clears the last one).
+    TS_MAX_REFS = 20
+    TS_DEFAULT_REFS = 5
+    ts_ref_count_var = tk.IntVar(value=TS_DEFAULT_REFS)
+    vars_dict["ts_ref_count"] = (ts_ref_count_var, int)
+    ts_ref_rows = []
+    _TS_REF_FIELDS = ('name', 'mag', 'bv', 'ra', 'dec', 'has_manual', 'use', 'coord_label')
+    _TS_REF_EMPTY = {'name': "", 'mag': 0.0, 'bv': 0.0, 'ra': 0.0, 'dec': 0.0, 'has_manual': False,
+                     'use': False, 'coord_label': ""}
+
     def create_ensemble_row(idx, container):
-        row_f = ttk.Frame(container)
-        row_f.pack(fill="x", pady=2)
-        
+        row_f = ttk.Frame(container)       # v5.1: packed by ts_ref_layout()
+        ts_ref_rows.append(row_f)
+
         tk.Label(row_f, text=f"Star {idx+1}:", width=6).pack(side=tk.LEFT, padx=5)
         
         name_v = tk.StringVar(value="")
@@ -4744,11 +4771,88 @@ def run_config_gui(pipeline_callback=None):
             ttk.Button(pop, text="Save", command=save_manual).pack(pady=10)
 
         ttk.Button(row_f, text="Manual", command=on_manual, width=6).pack(side=tk.LEFT, padx=2)
+        # v5.1: clear this row / remove it (rows below move up)
+        ttk.Button(row_f, text="Reset", command=lambda: ts_ref_reset(idx), width=6).pack(side=tk.LEFT, padx=2)
+        ttk.Button(row_f, text="Remove", command=lambda: ts_ref_remove(idx), width=7).pack(side=tk.LEFT, padx=2)
 
-    for i in range(5):
+    def ts_ref_count():
+        """Number of comparison-star rows shown (and used)."""
+        try:
+            n = int(ts_ref_count_var.get())
+        except (tk.TclError, ValueError):
+            n = TS_DEFAULT_REFS
+        return max(1, min(TS_MAX_REFS, n))
+
+    def ts_ref_get(i):
+        return {f: vars_dict[f"ts_ref_{i}_{f}"][0].get() for f in _TS_REF_FIELDS}
+
+    def ts_ref_set(i, d):
+        for f in _TS_REF_FIELDS:
+            vars_dict[f"ts_ref_{i}_{f}"][0].set(d.get(f, _TS_REF_EMPTY[f]))
+
+    def ts_ref_filled(i):
+        return bool(vars_dict[f"ts_ref_{i}_name"][0].get().strip() or vars_dict[f"ts_ref_{i}_has_manual"][0].get())
+
+    def ts_ref_show_at_least(n):
+        n = max(1, min(TS_MAX_REFS, int(n)))
+        if ts_ref_count() < n:
+            ts_ref_count_var.set(n)
+
+    def ts_ref_fit_filled():
+        """Show every filled row and the check star (e.g. after loading a session or setup)."""
+        last = max([i + 1 for i in range(TS_MAX_REFS) if ts_ref_filled(i)] + [ts_check_star_idx_var.get() + 1, 1])
+        ts_ref_show_at_least(last)
+
+    def ts_ref_layout(*_):
+        n = ts_ref_count()
+        for row in ts_ref_rows:
+            row.pack_forget()
+        for row in ts_ref_rows[:n]:
+            row.pack(fill="x", pady=2, before=ts_ref_footer)
+        ts_ref_add_btn.config(state=(tk.NORMAL if n < TS_MAX_REFS else tk.DISABLED))
+        ts_ref_count_lbl.config(text=f"{n} of max. {TS_MAX_REFS} rows shown")
+
+    def ts_ref_add():
+        n = ts_ref_count()
+        if n >= TS_MAX_REFS:
+            return
+        ts_ref_set(n, _TS_REF_EMPTY)
+        ts_ref_count_var.set(n + 1)
+
+    def ts_ref_reset(i):
+        if ts_check_star_idx_var.get() == i:
+            ts_check_star_idx_var.set(-1)
+        ts_ref_set(i, _TS_REF_EMPTY)
+
+    def ts_ref_remove(i):
+        n = ts_ref_count()
+        name = vars_dict[f"ts_ref_{i}_name"][0].get().strip()
+        if ts_ref_filled(i) and not messagebox.askyesno(
+                "Remove Star", f"Remove star {i + 1}{' (' + name + ')' if name else ''} from the list?"):
+            return
+        if n <= 1:                     # keep at least one row
+            ts_ref_reset(i)
+            return
+        chk = ts_check_star_idx_var.get()
+        ts_check_star_idx_var.set(-1)  # first: 'Use' traces would otherwise clear the check star
+        for j in range(i, n - 1):
+            ts_ref_set(j, ts_ref_get(j + 1))
+        ts_ref_set(n - 1, _TS_REF_EMPTY)
+        ts_check_star_idx_var.set(-1 if chk == i else (chk - 1 if chk > i else chk))
+        ts_ref_count_var.set(n - 1)
+
+    for i in range(TS_MAX_REFS):
         create_ensemble_row(i, lf_ts_ensemble)
-        
-    ttk.Radiobutton(lf_ts_ensemble, text="No Check Star", variable=ts_check_star_idx_var, value=-1).pack(anchor=tk.W, padx=10)
+
+    ts_ref_footer = ttk.Frame(lf_ts_ensemble)
+    ts_ref_footer.pack(fill="x")
+    ttk.Radiobutton(ts_ref_footer, text="No Check Star", variable=ts_check_star_idx_var, value=-1).pack(side=tk.LEFT, padx=10)
+    ts_ref_add_btn = ttk.Button(ts_ref_footer, text="+ Add Star", command=ts_ref_add, width=11)
+    ts_ref_add_btn.pack(side=tk.LEFT, padx=(30, 4))
+    ts_ref_count_lbl = tk.Label(ts_ref_footer, text="", fg="#555", font=("Arial", 8))
+    ts_ref_count_lbl.pack(side=tk.LEFT, padx=4)
+    ts_ref_count_var.trace_add("write", ts_ref_layout)
+    ts_ref_layout()
 
     def on_check_star_change(*args):
         # If a check star is selected, uncheck its "Use" box
@@ -4818,13 +4922,16 @@ def run_config_gui(pipeline_callback=None):
             if 'ref_mags' in r:
                 all_refs.update(r['ref_mags'].keys())
                 
-        for ref in sorted(all_refs):
-            key = f"Ref: {ref}"
-            v_vars[key] = tk.BooleanVar(value=False)
-            ttk.Checkbutton(ts_inline_toggles_frame, text=key, variable=v_vars[key], command=on_inline_toggle).pack(side="left", padx=5)
-            
         btn = tk.Button(ts_inline_toggles_frame, text="⚙️ Customize Plot", command=open_advanced_plot_window, bg="#1a3a5f", fg="white", font=("Arial", 9, "bold"))
         btn.pack(side="right", padx=10, pady=2)
+        # v5.1: up to 20 comparison stars - their toggles wrap (6 per line) instead of one long row
+        refs_f = tk.Frame(ts_inline_toggles_frame)
+        refs_f.pack(side="left", fill="x", expand=True)
+        for k_, ref in enumerate(sorted(all_refs)):
+            key = f"Ref: {ref}"
+            v_vars[key] = tk.BooleanVar(value=False)
+            ttk.Checkbutton(refs_f, text=key, variable=v_vars[key], command=on_inline_toggle).grid(
+                row=k_ // 6, column=k_ % 6, sticky=tk.W, padx=5)
 
     # Target Star
     lf_ts_target = tk.LabelFrame(ts_container, text="Target Star (Variable)")
@@ -5072,7 +5179,7 @@ def run_config_gui(pipeline_callback=None):
             use_catalog = (source_var.get() == "catalog")
             
             for item in selected_items:
-                if count >= 5: break
+                if count >= TS_MAX_REFS: break          # v5.1: up to 20 rows
                 vals = tree_stars.item(item, 'values')
                 auid = vals[0]
                 star_data = next((s for s in stars if s['auid'] == auid), None)
@@ -5102,8 +5209,11 @@ def run_config_gui(pipeline_callback=None):
                 vars_dict[f"ts_ref_{count}_use"][0].set(True)
                 count += 1
             
+            ts_ref_show_at_least(count)
             tidy_numbers()
-            ts_status_var.set(f"Imported {count} stars to ensemble.")
+            left_out = len(selected_items) - count
+            ts_status_var.set(f"Imported {count} stars to ensemble."
+                              + (f" {left_out} not imported (max. {TS_MAX_REFS} rows)." if left_out > 0 else ""))
             pop.destroy()
             
         btn_frame = ttk.Frame(pop)
@@ -5121,17 +5231,10 @@ def run_config_gui(pipeline_callback=None):
         # The target star is intentionally left unchanged.
         if not messagebox.askyesno("Reset Ensemble", "Clear all reference stars and the check star?\n\n(The target star is not changed.)"):
             return
-        for i in range(5):
-            vars_dict[f"ts_ref_{i}_use"][0].set(False)
-            vars_dict[f"ts_ref_{i}_name"][0].set("")
-            vars_dict[f"ts_ref_{i}_mag"][0].set(0.0)
-            vars_dict[f"ts_ref_{i}_bv"][0].set(0.0)
-            vars_dict[f"ts_ref_{i}_ra"][0].set(0.0)
-            vars_dict[f"ts_ref_{i}_dec"][0].set(0.0)
-            vars_dict[f"ts_ref_{i}_has_manual"][0].set(False)
-            if f"ts_ref_{i}_coord_label" in vars_dict:
-                vars_dict[f"ts_ref_{i}_coord_label"][0].set("")
         ts_check_star_idx_var.set(-1)
+        for i in range(TS_MAX_REFS):            # v5.1: all rows, back to the default number shown
+            ts_ref_set(i, _TS_REF_EMPTY)
+        ts_ref_count_var.set(TS_DEFAULT_REFS)
         ts_status_var.set("Ensemble and check star cleared.")
 
     ttk.Button(lf_ts_target, text="Fetch", command=on_fetch_target_ts, width=6).grid(row=0, column=2, sticky=tk.W, padx=2)
@@ -5583,7 +5686,7 @@ def run_config_gui(pipeline_callback=None):
         check_star_data = None
         cs_idx = ts_check_star_idx_var.get()
         
-        for i in range(5):
+        for i in range(ts_ref_count()):            # v5.1: rows shown (up to 20)
             name = vars_dict[f"ts_ref_{i}_name"][0].get().strip()
             mag = vars_dict[f"ts_ref_{i}_mag"][0].get()
             bv = vars_dict[f"ts_ref_{i}_bv"][0].get()
@@ -5845,6 +5948,12 @@ def run_config_gui(pipeline_callback=None):
             with open(path) as f:
                 data = json.load(f)
             values = data.get('values', {})
+            # v5.1: clear all comparison-star rows first - a setup stores only its own rows
+            # (older setups: 5), stars of the previous target must not remain in rows 6-20
+            ts_check_star_idx_var.set(-1)
+            for i in range(TS_MAX_REFS):
+                ts_ref_set(i, _TS_REF_EMPTY)
+            ts_ref_count_var.set(TS_DEFAULT_REFS)
             n = 0
             for k, v in values.items():
                 if k in vars_dict and isinstance(vars_dict[k], (tuple, list)) and hasattr(vars_dict[k][0], 'set'):
@@ -5856,6 +5965,7 @@ def run_config_gui(pipeline_callback=None):
                 on_get_aavso_refs.cache = data['aavso_cache']
                 on_get_aavso_refs.last_target = data.get('aavso_last_target', '')
                 on_get_aavso_refs.last_cat = data.get('aavso_last_cat', '')
+            ts_ref_fit_filled()
             tidy_numbers()
             ts_status_var.set(f"Setup loaded: {os.path.basename(path)} ({n} values)")
         except Exception as e:
@@ -6377,8 +6487,8 @@ def run_config_gui(pipeline_callback=None):
         if auto_comps:
             comps, checks = choose_dm_comparisons(target, stats)
             if comps:
-                slots = comps + checks
-                for i in range(5):
+                slots = (comps + checks)[:TS_MAX_REFS]
+                for i in range(TS_MAX_REFS):
                     if i < len(slots):
                         c_ = slots[i]
                         cn = str(c_.get('catalog_id', '')).strip() or _dm_name(c_)
@@ -6401,6 +6511,7 @@ def run_config_gui(pipeline_callback=None):
                         if f"ts_ref_{i}_coord_label" in vars_dict:
                             vars_dict[f"ts_ref_{i}_coord_label"][0].set("")
                 ts_check_star_idx_var.set(len(comps) if checks else -1)
+                ts_ref_count_var.set(max(TS_DEFAULT_REFS, len(slots)))     # v5.1
                 vars_dict["ts_lc_mode"][0].set("relative")
                 msg += (f"\n\n{len(comps)} comparison star(s){' and 1 check star' if checks else ''} were chosen automatically "
                         f"(constant in the Data Mining analysis, similar brightness, close on the sky) and the mode was set to "
@@ -7829,6 +7940,17 @@ def run_config_gui(pipeline_callback=None):
 
     def pa_load_paths(paths, replace=False):
         from python import period_analysis as pam
+        from python import aavso_data as _ad
+        # v5.2: AAVSO downloads (several stars, bands, observers) go to the AAVSO Data tab
+        aid = [p for p in paths if _ad.is_aavso_file(p)]
+        if aid and 'aid_load' in vars_dict:
+            vars_dict['aid_load'](aid)
+            switch_tab("aavso")
+            messagebox.showinfo("Period Analysis", f"{len(aid)} AAVSO download file(s) opened in the 'AAVSO Data' tab: "
+                                "choose star, band and observers there, then 'Send to Period Analysis'.")
+            paths = [p for p in paths if p not in aid]
+            if not paths:
+                return False
         if replace:
             pa['sets'].clear()
         errs = []
@@ -9028,6 +9150,7 @@ def run_config_gui(pipeline_callback=None):
     create_sidebar_button(f"{get_icon('🚀', '')}  Data Mining".strip(), "datamining")
     create_sidebar_button(f"{get_icon('✨', '')}  Field Variables".strip(), "fieldvars")
     create_sidebar_button(f"{get_icon('〰', '')}  Period Analysis".strip(), "period")
+    create_sidebar_button(f"{get_icon('⭐', '')}  AAVSO Data".strip(), "aavso")
     create_sidebar_button(f"{get_icon('🔭', '')}  Observation Planner".strip(), "planner")
     create_sidebar_button(f"{get_icon('🔧', '')}  Settings".strip(), "settings")
     create_sidebar_button(f"{get_icon('ℹ', '')}  About Calibra".strip(), "about")
@@ -9057,6 +9180,25 @@ def run_config_gui(pipeline_callback=None):
             have.add(_nk(t.get('name', ''))); n += 1
         fv_refresh_tree()
         return n
+    # --- v5.2: AAVSO DATA (python/aavso_tab.py) ---
+    def _aid_to_pa(sets, subtract_mean):
+        pa['sets'].extend(sets)
+        if subtract_mean and len(sets) > 1:
+            pa_submean_var.set(True)
+        pa_quant_var.set('mag')
+        pa_refresh_files()
+        ok = pa_prepare()
+        switch_tab("period")
+        if ok:
+            pa_status_var.set(f"{len(pa['sets'])} data set(s) loaded ({len(sets)} from AAVSO"
+                              + (", mean of each subtracted" if pa_submean_var.get() else "") + "). Press 'Compute Periodogram'.")
+    try:
+        from python import aavso_tab as _atab
+        _atab.build(tab_aavso, root, vars_dict, {'to_period_analysis': _aid_to_pa, 'resolve': _resolve_name})
+    except Exception as _e:
+        import traceback; traceback.print_exc()
+        tk.Label(tab_aavso, text=f"AAVSO Data tab could not be built: {_e}", fg="red").pack()
+
     try:
         from python import planner_tab as _ptab
         _ptab.build(tab_planner, root, vars_dict, {'to_light_curves': _plan_to_lc, 'to_field_variables': _plan_to_fv})
@@ -9523,6 +9665,10 @@ def run_config_gui(pipeline_callback=None):
 
     # Auto-load previous session
     load_session()
+    try:
+        vars_dict['aid_restore']()       # v5.2: AAVSO files of the last session
+    except Exception as _e:
+        print(f"AAVSO Data: last files not reopened ({_e})")
     try:
         vars_dict['cal_after_load']()          # v4.27: calibration settings from the session
     except Exception as _e:

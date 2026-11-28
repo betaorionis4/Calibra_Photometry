@@ -1665,3 +1665,53 @@ def test_landolt_cds_tables(tmp_path, monkeypatch):
     assert abs(s312['B_mag'] - (10.598 + 1.636)) < 1e-6
     assert lc.query("LANDOLT", 200.0, 30.0, 10) is None                # no Landolt star -> not covered
     assert any('4 standard stars' in l for l in lc.summary_lines())
+
+
+def test_aavso_download_files(tmp_path):
+    """v5.2: AAVSO International Database downloads (current and classic format): names
+    grouped ('V1090 PER' = 'V1090 Per'), band codes, upper limits, duplicates across files,
+    selection, JD -> HJD, data sets for Period Analysis, CSV export."""
+    from python import aavso_data as ad, period_analysis as pam
+    new = tmp_path / "observations_1.csv"
+    new.write_text(
+        "#,target,auid,jd,mag,uncertainty,fainterthan,band,type,observer,airmass,transformed\n"
+        "1,V1090 PER,000-BCX-001,2461000.30000,12.200,0.010,False,Johnson V,CCD,HMB,1.2,False\n"
+        "2,V1090 Per,000-BCX-001,2461000.31000,12.300,0.012,False,Johnson V,CCD,HMB,,False\n"
+        "3,V1090 PER,000-BCX-001,2461000.32000,12.400,,False,Johnson V,CCD,DFS,,True\n"
+        "4,V1090 PER,000-BCX-001,2461001.30000,14.500,,True,Johnson V,CCD,DFS,,False\n"
+        "5,V1090 PER,000-BCX-001,2461001.40000,12.100,0.02,False,Unfiltered with V Zeropoint,CCD,XYZ,,False\n"
+        "6,NSVS 4156098,000-BKV-473,2455641.29117,12.200,,False,Johnson V,CCD,NFD,,False\n")
+    classic = tmp_path / "lcg.csv"
+    classic.write_text(
+        "JD,Magnitude,Uncertainty,HQuncertainty,Band,Observer Code,Comment Code(s),Comp Star 1,Comp Star 2,Charts,"
+        "Comments,Transfomed,Airmass,Validation Flag,Cmag,Kmag,HJD,Star Name,Observer Affiliation,Measurement Method,"
+        "Grouping Method,ADS Reference,Digitizer,Credit\n"
+        "2461000.30000,12.200,0.010,,V,HMB,,,,,,0,1.2,Z,,,,V1090 Per,,STD,,,,\n"
+        "2461002.30000,<15.0,,,V,ABC,,,,,,0,,Z,,,,V1090 Per,,STD,,,,\n")
+    assert ad.is_aavso_file(str(new)) and ad.is_aavso_file(str(classic))
+    other = tmp_path / "x.csv"; other.write_text("hjd,mag\n1,2\n")
+    assert not ad.is_aavso_file(str(other))
+    obs, errs = ad.read_files([str(new), str(classic), str(new)])
+    assert not errs and len(obs) == 7                 # row 1 of the classic file = row 1 of the new one
+    s = ad.summary(obs)
+    assert set(s) == {"V1090 PER", "NSVS 4156098"} and s["V1090 PER"]['n'] == 6
+    assert s["V1090 PER"]['bands'] == {'V': 5, 'CV': 1} and s["V1090 PER"]['n_upper'] == 2
+    up = [r for r in obs if r['upper']]
+    assert sorted(r['mag'] for r in up) == [14.5, 15.0]          # 'fainterthan' and '<15.0'
+    sel = ad.select(obs, key="V1090 PER", bands={'V'}, observers={'hmb', 'DFS'})
+    assert [r['mag'] for r in sel] == [12.2, 12.3, 12.4]
+    assert len(ad.select(obs, key="V1090 PER", bands={'V'}, upper=True)) == 5
+    assert len(ad.select(obs, key="V1090 PER", jd_min=2461001.0)) == 1
+    # JD -> HJD: same as astropy at the geocentre, a few minutes for this position
+    h = ad.jd_to_hjd([2461000.3], 53.28, 48.07)[0]
+    assert 0 < abs(h - 2461000.3) * 1440 < 8.5
+    sets = ad.to_light_curve_sets(sel, 'observer_band', 53.28, 48.07)
+    assert [(x['observer'], len(x['rows'])) for x in sets] == [('HMB', 2), ('DFS', 1)]
+    assert sets[0]['time_col'] == 'hjd' and sets[0]['value_col'] == 'mag'
+    t, y, e = pam.extract_series(sets[0], 'mag', 'auto')
+    assert abs(t[0] - h) < 1e-9 and list(y) == [12.2, 12.3] and e is not None
+    assert len(ad.to_light_curve_sets(sel, 'none')) == 1 and ad.to_light_curve_sets(sel, 'none')[0]['time_col'] == 'jd'
+    out = tmp_path / "sel.csv"
+    assert ad.write_csv(sel, str(out), 53.28, 48.07) == 3
+    lc = pam.read_light_curve(str(out))
+    assert lc['time_col'] == 'hjd' and lc['value_col'] == 'mag' and 'mag_err' in lc['columns']

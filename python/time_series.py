@@ -1081,7 +1081,10 @@ def plot_light_curve(results, target_name, output_path, ax=None, visibility_stat
         if ref_key in r and isinstance(r[ref_key], dict):
             all_refs.update(r[ref_key].keys())
 
-    def_colors = ['orange', 'purple', 'cyan', 'magenta', 'brown', 'pink', 'olive', 'gray']
+    # v5.1: up to 20 comparison stars - 8 named colours first (as before), then the rest of tab20
+    def_colors = ['orange', 'purple', 'cyan', 'magenta', 'brown', 'pink', 'olive', 'gray',
+                  '#aec7e8', '#ffbb78', '#98df8a', '#ff9896', '#c5b0d5', '#c49c94', '#f7b6d2',
+                  '#dbdb8d', '#9edae5', '#1f77b4', '#2ca02c', '#d62728']
     for idx, ref_name in enumerate(sorted(all_refs)):
         key = f"Ref: {ref_name}"
         if visibility_state.get(key, False):

@@ -20,7 +20,7 @@ Version 4.12 (May 25, 2026) has improved data mining accuracy by implementing ce
 Version 4.13 (May 28, 2026) implements immediate WCS projected variable star markings in the FITS Viewer, adds dynamic Max Mag magnitude limits and Min Amp filters to FITS Viewer variable markings.
 Version 4.14 (November 4, 2026) adds selectable **Light Curve Modes**: besides calibrated magnitudes, light curves can now be produced as **Raw ADU** (target only, no reference or check stars needed) or as **Relative flux** (reference stars used only through their measured ADU, catalogue magnitudes ignored), all with propagated uncertainties (see Section 6.6).
 Version 4.27 (November 7, 2026) builds master bias/flat (and optional dark) frames from a folder of calibration frames, selects the matching masters automatically and calibrates on the fly or into files (Section 3.3).
-Version 5.0.1 (November 18, 2026): no more `FITSFixedWarning` messages; the original Landolt CDS tables are read from the local catalogue folder; known variables come from the local GCVS list before VizieR when *Prefer local catalogues* is on; local catalogue copies that cannot be read are skipped (Section 3.6a); local GCVS lists load in about 1 s instead of about 30 s. Version 4.46 (November 17, 2026) puts the offline catalogues first: local copy, cache of earlier queries, then the local ATLAS-RefCat2 copy in place of a catalogue that is not available locally, and only then VizieR (Section 3.6a). Version 4.45 (November 15, 2026) reads local ATLAS-RefCat2 tiles completely (before, tiles whose first star had hexadecimal flags were skipped). Version 4.26 (November 7, 2026) uses local copies of the catalogues (ATLAS-RefCat2, Gaia DR3, APASS, VSX, a GCVS list) and goes online only for what is not available locally (Section 3.6a); Field Variables adds the variables of a local GCVS list automatically (Section 7a).
+Version 5.2 (November 28, 2026): new tab *AAVSO Data* - observations downloaded from the AAVSO International Database: plot, compare with own light curves, send to Period Analysis (Section 7b2). Version 5.1 (November 28, 2026): up to 20 comparison stars in the Light Curves tab, with *+ Add Star*, *Reset* and *Remove* per row (Section 6.1). Version 5.0.1 (November 18, 2026): no more `FITSFixedWarning` messages; the original Landolt CDS tables are read from the local catalogue folder; known variables come from the local GCVS list before VizieR when *Prefer local catalogues* is on; local catalogue copies that cannot be read are skipped (Section 3.6a); local GCVS lists load in about 1 s instead of about 30 s. Version 4.46 (November 17, 2026) puts the offline catalogues first: local copy, cache of earlier queries, then the local ATLAS-RefCat2 copy in place of a catalogue that is not available locally, and only then VizieR (Section 3.6a). Version 4.45 (November 15, 2026) reads local ATLAS-RefCat2 tiles completely (before, tiles whose first star had hexadecimal flags were skipped). Version 4.26 (November 7, 2026) uses local copies of the catalogues (ATLAS-RefCat2, Gaia DR3, APASS, VSX, a GCVS list) and goes online only for what is not available locally (Section 3.6a); Field Variables adds the variables of a local GCVS list automatically (Section 7a).
 Version 4.25 (November 7, 2026) adds an editable, savable phase-plot window and moves the plot selector above the plots (Section 7b.6).
 Version 4.24 (November 6, 2026) extends the Period Analysis with a fit-quality check, residuals vs time, times of maximum and the O–C diagram (Section 7b.6); a detailed practical guide is in `docs/period_analysis_guide.md`.
 Version 4.23 (November 6, 2026) adds L (luminance) light curves (Section 3.4), reads target lists exported from GCVS searches of the SAAF variable-star section (Section 7a) and lets you choose the curve in the phase plot (Section 7b.5).
@@ -391,7 +391,17 @@ Since v4.14 the module offers three **Light Curve Modes** (selected in the *Ligh
 
 ### 6.1 Ensemble Comparison Stars
 
-Rather than relying on a single comparison star (which may itself vary slightly, have a bad pixel, or land on an image artifact in some frames), Calibra supports up to **5 comparison stars** measured simultaneously. Each star's name can be resolved via SIMBAD, and its standard magnitude and $B-V$ color can be fetched automatically from the selected reference catalog.
+Rather than relying on a single comparison star (which may itself vary slightly, have a bad pixel, or land on an image artifact in some frames), Calibra supports up to **20 comparison stars** measured simultaneously (since v5.1; before 5). Each star's name can be resolved via SIMBAD, and its standard magnitude and $B-V$ color can be fetched automatically from the selected reference catalog.
+
+**Rows in the Light Curves tab (v5.1).** Five rows are shown at first; **+ Add Star** (below the rows) shows another one, up to 20 ("8 of max. 20 rows shown"). In each row:
+
+- **Use** - the star is part of the ensemble (untick to leave it out without losing its values);
+- **Check** - the star is the check star (one at a time; *No Check Star* below the rows);
+- **Fetch** / **Manual** - catalogue values / coordinates as before;
+- **Reset** - empties the row (name, magnitudes, coordinates); the row stays;
+- **Remove** - takes the row out of the list: the rows below move up one place (with their values, *Use* and check-star setting), one row fewer is shown. A filled row is removed only after confirmation; at least one row always remains.
+
+Only the rows shown are used. Their number is saved with the session and with *Save Target Setup…*; opening a setup first clears all rows, so the stars of the previous target do not remain (setups of earlier versions hold 5 rows). The FITS Viewer (stars marked as reference/check), *Get AAVSO Ref Stars* (import of the selected stars) and Data Mining (*Send to Light Curves*) fill up to 20 rows and show as many as needed; *Reset Ensemble* clears all rows and goes back to 5.
 
 For each comparison star $i$ in each frame, the pipeline independently derives a zero point:
 
@@ -687,6 +697,20 @@ Top: the light curve with the fitted model; middle: periodogram of the residuals
 
 ---
 
+## 7b2. AAVSO Data: observations from the AAVSO International Database (v5.2)
+
+Light curves downloaded from the AAVSO International Database (aavso.org → *Data* → *Download data*, your own observations or those of others) can be opened in the tab **AAVSO Data** (sidebar, below *Period Analysis*) for plotting, comparison with your own Calibra light curves and period analysis.
+
+**1. Files.** *Open AAVSO File(s)…* (starts in `<user folder>/input/observations_AAVSO` if it exists). Both download formats are read: the current one (`#,target,auid,jd,mag,uncertainty,fainterthan,band,type,observer,airmass,transformed`) and the classic light-curve-generator CSV (`JD,Magnitude,Uncertainty,…,Band,Observer Code,…,Star Name`; `<14.5` = fainter than). Several files are combined; the same observation in more than one file (or twice in one file) is used once. The files are opened again at the next start. A download may contain several stars: choose one under *Star* (spellings such as `V1090 PER` / `V1090 Per` are the same star).
+
+**Time.** The database gives **JD**. Calibra's own light curves use **HJD**; with the star's position (*Look up*: local GCVS list, then SIMBAD/VSX - or type RA/Dec) and *HJD* ticked, the AAVSO times are converted to HJD (geocentric, as the observer's site is not in the file; the difference to JD is up to ±8.3 min). Without a position the times stay JD (shown on the axis).
+
+**2. Selection.** *Bands* (AAVSO codes: V, B, CV = unfiltered with V zero point, TG = tri-colour green, SR = Sloan r, …; the most frequent band is ticked), *Observers* (all selected at first; Ctrl/Shift-click; *Only mine* / *All but mine* use the AAVSO observer code from *Settings*, your own points are plotted in black), JD range (`2461000` or short `61000`; `last 365` = the last 365 days of the data), upper limits ('fainter than', shown as open triangles, never used for analysis), colour by observer or band, x axis time or phase (period P in days, epoch optional).
+
+**3. Compare with own light curves.** *Add Own Light Curve(s)…* plots Calibra light-curve CSV files (column `hjd`/`jd`, `mag`) as red stars. For each own file Calibra compares the nights it has in common with the AAVSO selection: "AAVSO median − own median = +0.034 mag" (a zero-point difference, e.g. other comparison stars or an untransformed band); *shift own data …* applies that offset in the plot.
+
+**Send to Period Analysis** passes the selection (without upper limits) to the *Period Analysis* tab, by default as **one data set per observer and band**, and ticks *subtract the mean of each file* there - different observers have different zero points (comparison stars, instruments), which would otherwise appear as low-frequency signal. *band* (one set per band) and *none* (one set) are also possible. Own light curves can be added there with *Load Light Curve(s)…* as usual. An AAVSO file opened directly in *Period Analysis → Load Light Curve(s)…* is opened in the AAVSO Data tab instead (it contains several stars, bands and observers). **Save Selection as CSV…** writes the selected observations (`hjd` if known, `jd`, `mag`, `mag_err`, `fainter_than`, band, observer, …) to the output folder.
+
 ## 7c. Observation Planner (v4.37)
 
 *Observation Planner* (sidebar) suggests targets for one night. Everything is computed locally - no internet needed.
@@ -765,7 +789,7 @@ For large frames the full view shows a 2×2 or 3×3 binned preview (same coordin
 3.  **Role-Based Star Marking (Right-Click & Hotkeys)**: Right-click a star to open a context menu, or hover the mouse cursor over a star and press a single-key hotkey to instantly assign roles:
     - **Mark as Variable Star** (Red) [Hotkey: `V`]: Designates the target variable. Only one variable star can be active at a time.
     - **Mark as Check Star** (Blue) [Hotkey: `C`]: Designates a check/validation star. Only one check star can be active.
-    - **Mark as Reference Star** (Green) [Hotkey: `R`]: Adds the star to the reference ensemble (up to 5).
+    - **Mark as Reference Star** (Green) [Hotkey: `R`]: Adds the star to the reference ensemble (up to 20 since v5.1).
     - **Remove Star** [Hotkey: `Delete` or `Backspace`]: Removes any existing role assignment.
 
     Marked stars display persistent aperture and annulus overlays in their role color. Roles are mutually exclusive: reassigning a star to a different role automatically removes it from the previous one. Keyboard shortcuts completely bypass context menus, enabling fast comp sequence marking.
@@ -797,7 +821,7 @@ For large frames the full view shows a 2×2 or 3×3 binned preview (same coordin
     - **3. Differential Photometry**: Applies transformation coefficients to compute standard magnitudes relative to a reference star.
 4.  **Time Series**: Time-series photometry for variable star analysis:
     - **FITS Sequence Selection**: Glob pattern for a sequence of images.
-    - **Ensemble Reference Stars**: Up to 5 comparison stars, resolved via SIMBAD.
+    - **Ensemble Reference Stars**: Up to 20 comparison stars (5 rows shown at first, *+ Add Star*, *Reset*, *Remove* per row), resolved via the local GCVS list or SIMBAD.
     - **Target Star**: The variable star to measure.
     - **Check Star**: One ensemble star designated as a check star for independent validation.
     - **Light Curve Mode** (v4.14): Calibrated magnitudes, Relative flux (reference-star ADU only) or Raw ADU (no reference/check stars needed). See Section 6.6.

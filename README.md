@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.0.1 — 2026-11-18  
+**Version:** 5.2 — 2026-11-28  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -16,12 +16,21 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Light curves** (calibrated magnitudes, relative flux or raw ADU) with ensemble comparison stars, check star, full error propagation and AAVSO extended-format reports; forced photometry and frame combining for **faint targets**.
 - **Field Variables**: light curves of many known variables in the same frames at once.
 - **Period Analysis**: Lomb–Scargle, PDM, BLS, spectral window, prewhitening, phase plots, times of maximum and O–C.
+- **AAVSO Data**: observations downloaded from the AAVSO International Database - plot, compare with own data, period analysis.
 - **Calibration frames**: master bias/dark/flat built and selected automatically, calibration on the fly.
 - **Plate solving** with ASTAP (with a position guess from the object name).
 - **Interactive FITS Viewer** with catalogue and VSX overlays, radial profiles and star marking.
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.2 (2026-11-28)
+
+- New tab **AAVSO Data**: open light curves downloaded from the AAVSO International Database (own or other observers), choose star, bands, observers and time range, plot them (time or phase) together with your own Calibra light curves, send them to Period Analysis (one data set per observer and band, JD converted to HJD) or save the selection as CSV.
+
+## What's new in v5.1 (2026-11-28)
+
+- Up to **20 comparison stars** in the Light Curves tab (5 shown at first, *+ Add Star*); every row can be switched on/off (*Use*), emptied (*Reset*) or removed (*Remove*, the rows below move up).
 
 ## What's new in v5.0.1 (2026-11-18)
 

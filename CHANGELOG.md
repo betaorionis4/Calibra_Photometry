@@ -4,6 +4,46 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.2] — 2026-11-28 — AAVSO Data tab
+
+Changed files: `python/aavso_data.py` (new), `python/aavso_tab.py` (new), `gui.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- **Tab "AAVSO Data"** (sidebar below Period Analysis, `python/aavso_tab.py`): observations downloaded from the AAVSO International Database - own or other observers.
+  - **Files**: current AID download (`#,target,auid,jd,mag,uncertainty,fainterthan,band,type,observer,airmass,transformed`) and classic light-curve-generator CSV (`JD,Magnitude,…,Band,Observer Code,…,Star Name`, `<mag` = fainter than); several files combined, duplicate observations (also within one file) used once; reopened at the next start (`aid_files` in the session). Default folder `<user folder>/input/observations_AAVSO`.
+  - **Selection**: star (spellings grouped), bands (AAVSO codes V, CV, TG, SR, …), observers (multi-select; *Only mine* / *All but mine* from the observer code in Settings, own points black), JD range (`61000`, `last 365`), upper limits shown as open triangles but never analysed.
+  - **Time**: JD → HJD with the star's position (look-up: local GCVS list, SIMBAD, VSX; or typed RA/Dec), geocentric (the site is not in the file; error < 0.02 s); without a position JD is kept and shown.
+  - **Plot**: time or phase (P, epoch), colour by observer or band; **own Calibra light curves** as overlay with the zero-point difference on common nights (AAVSO median − own median), optionally applied.
+  - **Send to Period Analysis**: one data set per observer and band (default; 'subtract the mean of each file' switched on), per band, or one set. **Save Selection as CSV**.
+- `python/aavso_data.py`: `read_aavso`, `read_files`, `is_aavso_file`, `summary`, `select`, `jd_to_hjd`, `to_light_curve_sets` (format of `period_analysis.read_light_curve`), `write_csv`, `band_code`.
+
+### Changed
+- Period Analysis → *Load Light Curve(s)…*: AAVSO download files are opened in the AAVSO Data tab (they contain several stars, bands and observers; before they were read as one mixed light curve).
+
+### Tests
+- `test_aavso_download_files`: both formats, grouping of names, band codes, upper limits (`fainterthan`, `<15.0`), duplicates across files, selection, JD → HJD, data sets for Period Analysis (time column, values, errors), CSV export readable by Period Analysis.
+- Stephan's download (12 829 rows, NSVS 4156098 and V1090 Per, 2011–2026): 12 657 observations (172 exact repeats in the file), read in 0.2 s; GUI driven by script: V1090 Per V 4446 observations from 6 observers in HJD → 6 data sets in Period Analysis, mean subtraction on; own light curve overlaid. 76 unit tests pass.
+
+---
+
+## [5.1] — 2026-11-28 — Up to 20 comparison stars
+
+Changed files: `gui.py`, `python/time_series.py`, `python/version.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- **Light Curves → Ensemble Reference Stars: up to 20 rows** (before: 5). Five rows are shown at first; **+ Add Star** shows the next one (disabled at 20, "N of max. 20 rows shown"). All 20 rows exist from the start (values saved in the session and target setups as `ts_ref_0…19_*`); the number shown is `ts_ref_count` (saved as well, default 5).
+- Per row: **Reset** (empties the row, row stays) and **Remove** (rows below move up one place with name, magnitudes, coordinates, *Use* and check-star setting; one row fewer shown; confirmation for a filled row; at least one row stays). *Use* (on/off) and *Check* as before. Hidden rows are always empty and never used.
+
+### Changed
+- Everything that filled or read 5 rows now handles the rows shown / up to 20: Generate Light Curve (ensemble and check star from the rows shown), FITS Viewer (stars marked there → rows, more than 20 → status message; snapshot of configured stars for keeping names/magnitudes), Get AAVSO Ref Stars (up to 20 selected stars imported, the rest reported), Data Mining *Send to Light Curves*, *Reset Ensemble* (all rows, back to 5), rounding of magnitudes in rows 10–20 (`tidy_numbers` pattern `ts_ref_\d+_`).
+- **Open Target Setup** clears all rows first: a setup holds only its own rows (earlier setups: 5), so stars of the previous target can no longer remain in rows 6–20. After loading a session or setup every filled row (and the check star) is shown.
+- Light-curve preview: the *Ref:* toggles wrap after 6 per line; plot colours for 20 comparison stars (8 named colours as before, then tab20).
+
+### Tests
+- GUI checked by driving the real window (separate user folder): 5 rows at start, 20 rows/Remove/Reset buttons, Add up to 20 and disabled, Remove moves rows up (values, *Use*, check star follows its star; removing the check star → no check star), Reset, at least one row; session with 12 rows → 12 shown; opening an old 5-row setup over 12 rows leaves exactly its 5 stars (17 + 6 checks). Unit tests: 75 passed.
+
+---
+
 ## [5.0.1] — 2026-11-18 — Local catalogues really first, Landolt CDS tables, Windows fixes, no FITSFixedWarning
 
 Changed files: `python/__init__.py`, `python/calibration.py`, `python/local_catalogs.py`, `python/field_variables.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
