@@ -1785,6 +1785,9 @@ def test_stetson_standard_fields(tmp_path, monkeypatch):
     assert by['N7790-D15']['cat_source'] == 'local copy' and abs(by['N7790-D15']['U_mag'] - 13.809) < 1e-9
     assert abs(by['N7790-D15']['R_mag'] - 12.912) < 1e-9 and np.isnan(by['N7790-D16']['B_mag'])
     assert any('NGC7790 (2)' in l for l in lc.summary_lines())
+    # v5.5.2: the pipeline loads reference stars through get_ref_stars - the name must not be taken for a file
+    via_pipeline = cal.get_ref_stars("Stetson Standard Fields", 359.69, 61.21, radius_arcmin=10, verbose=False)
+    assert {s['cat_id'] for s in via_pipeline} >= {'N7790-D15', 'N7790-D16'}
     # a second field with another band order (B V R I only), added later
     (d / "FIELD2.pos").write_text("144.5 +44.5 x x x x x x x x x F2-1\n")
     (d / "FIELD2.pho").write_text("   B sigma N n   V sigma N n   R sigma N n   I sigma N n\n"
@@ -1901,3 +1904,25 @@ def test_transformation_coefficients(tmp_path):
     t = inst.load("MWT test")['transforms']['coeffs']
     assert 'Tv_bv' in t and 'Ti_vi' in t and 'Tl_bv' in t
     assert tr.colour_index({'V_mag': 12.0, 'R_mag': 11.6}, 'R') == pytest.approx(0.4)
+
+
+def test_apass_blocked_by_browser_check(tmp_path, monkeypatch):
+    """v5.5.3: AAVSO archive behind a Cloudflare browser check (403/405) - clear message with the
+    download page, field and APASS folder; automatic downloads pause afterwards."""
+    import urllib.error
+    from python import apass_dr10 as ad
+    def blocked(params, timeout):
+        raise urllib.error.HTTPError(ad.URL, 405, "Method Not Allowed", {}, None)
+    monkeypatch.setattr(ad, "_http_post", blocked)
+    monkeypatch.setattr(ad, "_RUNTIME", {'last': 0.0, 'failed_at': 0.0, 'failed_msg': ''})
+    with pytest.raises(RuntimeError) as ei:
+        ad.download_field(347.2141, 17.2158, 0.514, folder=str(tmp_path), force=True, log=lambda *a: None)
+    msg = str(ei.value)
+    assert "browser check" in msg and ad.PAGE in msg and str(tmp_path) in msg and "23:08:51" in msg
+    assert ad._RUNTIME['failed_at'] > 0
+    def challenge(params, timeout):
+        return b"<html><title>Just a moment...</title></html>", ""
+    monkeypatch.setattr(ad, "_http_post", challenge)
+    with pytest.raises(RuntimeError) as ei:
+        ad.download_field(10.0, 10.0, 0.3, folder=str(tmp_path), force=True, log=lambda *a: None)
+    assert "browser check" in str(ei.value)

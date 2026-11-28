@@ -198,6 +198,11 @@ def process_file(fits_filename, config):
     print(f"Filtered out {original_count - filtered_count} questionable/faint detections (SNR < 3 or negative flux). Remaining: {filtered_count}")
 
     # 4. Zero Point Calibration
+    # v5.5.1: without a WCS the stars have no sky positions - no catalogue match, no combining
+    if results and not any(str(rs.get('ra_deg', '')).strip() for rs in results):
+        print(f"WARNING: {os.path.basename(fits_filename)} has no plate solution (WCS): no sky positions, so it "
+              f"cannot be calibrated against the catalogue or combined with other frames. Plate-solve it first "
+              f"(Pre-processing > Plate Solving; the solved copy gets the suffix '_wcs') and load that file.")
     filter_name = header.get('FILTER', 'V')
     # v5.3: U, B, V, R, I calibrated in their own band; L and unknown filters against V (as before)
     band = classify_band(filter_name, config.get('filter_v_keyword', 'Vmag'), config.get('filter_b_keyword', 'Bmag'),
@@ -398,6 +403,7 @@ def combine_processed(processed_results, cfg):
             hdr = {}
         ra_c, dec_c = mfr.frame_centre(csv_path)
         if not np.isfinite(ra_c):
+            print(f"Not combined: {os.path.basename(src or csv_path)} has no sky positions (no plate solution / WCS).")
             continue
         frames.append({'csv': csv_path, 'fits': src, 'band_filter': filt, 'ra': ra_c, 'dec': dec_c,
                        'object': str(hdr.get('OBJECT', '') or '').strip(), 'header': hdr,

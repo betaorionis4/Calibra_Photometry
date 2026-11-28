@@ -106,6 +106,16 @@ def already_downloaded(ra_deg, dec_deg, radius_deg):
     return None
 
 
+def blocked_message(ra_s, dec_s, radius_deg, folder, err):
+    """v5.5.3: the AAVSO archive answers programs with a Cloudflare browser check (since Nov 2026:
+    403 'Just a moment...' for the form page, 405 for the download script) - downloads only in a
+    browser; Calibra uses the saved CSV unchanged from the local APASS folder."""
+    return (f"APASS DR10: the AAVSO archive now asks for a browser check (Cloudflare; answer: {err}), so "
+            f"Calibra cannot download automatically. Download in your browser instead: {PAGE} - "
+            f"RA {ra_s}, Dec {dec_s}, radius {radius_deg:g} deg, output CSV - and save the file in {folder} "
+            f"(the APASS folder of the local catalogues); Calibra uses it unchanged.")
+
+
 def _http_post(params, timeout):
     data = urllib.parse.urlencode(params).encode()
     req = urllib.request.Request(URL, data=data, headers={'User-Agent': USER_AGENT, 'Referer': PAGE})
@@ -132,8 +142,15 @@ def download_field(ra_deg, dec_deg, radius_deg, folder=None, timeout=300, log=pr
     try:
         body, disp = _http_post({'ra': ra_s, 'dec': dec_s, 'radius': f"{radius_deg:g}", 'outtype': '1'}, timeout)
     except Exception as e:
+        code = getattr(e, 'code', None)
+        if code in (403, 405, 503) or 'just a moment' in str(getattr(e, 'msg', '')).lower():
+            _RUNTIME['failed_at'] = time.time()          # no further automatic attempts for a while
+            raise RuntimeError(blocked_message(ra_s, dec_s, radius_deg, folder or target_folder(), e))
         raise RuntimeError(f"APASS DR10 download failed: {e}")
     text = body.decode('utf-8', errors='replace')
+    if 'just a moment' in text[:3000].lower() or 'cf-chl' in text[:5000].lower():
+        _RUNTIME['failed_at'] = time.time()
+        raise RuntimeError(blocked_message(ra_s, dec_s, radius_deg, folder or target_folder(), "browser check"))
     first = text.lstrip().split('\n', 1)[0].lower()
     if not first.startswith('radeg') or 'decdeg' not in first:
         snippet = re.sub(r'<[^>]+>', ' ', text[:400])

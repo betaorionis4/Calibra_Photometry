@@ -597,7 +597,7 @@ class FITSViewer:
                         except Exception as e:
                             print(f"FITS Viewer: '{it['name']}' could not be resolved ({e}) - not marked.")
             cat = (self.ref_catalog or '').upper()
-            if any(k in cat for k in ("ATLAS", "APASS", "GAIA", "LANDOLT")):
+            if any(k in cat for k in ("ATLAS", "APASS", "GAIA", "LANDOLT", "STETSON")):
                 from python import local_catalogs as _lc
                 from python.calibration import stars_from_local_rows
                 ra, dec, rad = self._frame_circle()
@@ -1189,7 +1189,7 @@ class FITSViewer:
                         'source': src
                     }
 
-        if not self.ref_catalog or not any(k in self.ref_catalog.upper() for k in ["ATLAS", "APASS", "GAIA", "LANDOLT"]):
+        if not self.ref_catalog or not any(k in self.ref_catalog.upper() for k in ["ATLAS", "APASS", "GAIA", "LANDOLT", "STETSON"]):
             return None
 
         # v4.34: the frame's stars from the local catalogue copy - no query at all

@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.5 — 2026-11-28  
+**Version:** 5.5.3 — 2026-11-28  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,19 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.5.3 (2026-11-28)
+
+- *Get AAVSO Ref Stars*: AAVSO chart values are the default (choice remembered); the catalogue option shows which catalogue really answers (e.g. local RefCat2 outside the Stetson/Landolt fields).
+- APASS DR10: the AAVSO archive now requires a browser check, so Calibra cannot download automatically - clear message, buttons to open the download page and the APASS folder (downloaded CSV files are used unchanged).
+
+## What's new in v5.5.2 (2026-11-28)
+
+- Fix: *Stetson Standard Fields* as reference catalogue in the analysis pipeline (was taken for a file name: "Reference catalog not found").
+
+## What's new in v5.5.1 (2026-11-28)
+
+- Clearer pipeline messages: frames without plate solution are reported (they cannot be calibrated or combined); the note about U/R/I/L zero points appears once per run.
 
 ## What's new in v5.5 (2026-11-28)
 

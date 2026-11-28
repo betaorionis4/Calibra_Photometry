@@ -1496,6 +1496,7 @@ def run_config_gui(pipeline_callback=None):
                             last_zp_v = None
                             last_zp_b = None
                             summary_lines = []
+                            other_bands_ = set()
                             for idx, res in enumerate(results):
                                 csv_path = res[0]
                                 filt = res[1]
@@ -1514,8 +1515,7 @@ def run_config_gui(pipeline_callback=None):
                                     root.after(0, lambda p=csv_path: vars_dict['color_v_csv'][0].set(p))
                                     last_zp_v = zp_val
                                 else:
-                                    print(f"Note: filter '{filt}' is neither B nor V (U/R/I/L or other, see Settings > "
-                                          f"Filter mapping); its zero point is not stored as a default.")
+                                    other_bands_.add(lb_ or str(filt))      # v5.5.1: one note per band, after the loop
                                 
                                 # Build summary info for this file
                                 f_name = os.path.basename(csv_path).replace("targets_auto_", "")
@@ -1544,6 +1544,9 @@ def run_config_gui(pipeline_callback=None):
                                         line += "  • Shift Analysis: No matching catalog stars found (verify FITS has valid WCS).\n"
                                 summary_lines.append(line)
                             
+                            if other_bands_:
+                                print(f"Note: frames in {', '.join(sorted(other_bands_))} were calibrated in their own band; "
+                                      f"only the B and V zero points are kept as defaults (Settings > Default Zero Point).")
                             full_summary = f"Pipeline execution completed successfully on {len(results)} file(s).\n\n"
                             full_summary += "\n".join(summary_lines)
                             root.after(0, lambda: update_pipeline_results_display(full_summary))
@@ -3312,6 +3315,13 @@ def run_config_gui(pipeline_callback=None):
             threading.Thread(target=worker, daemon=True).start()
         bot = tk.Frame(pop); bot.pack(fill="x", padx=10, pady=(0, 8))
         go_btn = ttk.Button(bot, text="Download", command=go); go_btn.pack(side=tk.LEFT)
+        # v5.5.3: the AAVSO archive now requires a browser check - download there, save into the APASS folder
+        ttk.Button(bot, text="Open APASS Download Page", command=lambda: __import__('webbrowser').open(_ad.PAGE)).pack(side=tk.LEFT, padx=(12, 4))
+        def _open_apass_folder():
+            d_ = _ad.target_folder()
+            os.makedirs(d_, exist_ok=True)
+            open_path(d_)
+        ttk.Button(bot, text="Open APASS Folder", command=_open_apass_folder).pack(side=tk.LEFT, padx=4)
         ttk.Button(bot, text="Close", command=pop.destroy).pack(side=tk.RIGHT)
     vars_dict['apass_dr10_dialog'] = apass_dr10_dialog
     ttk.Button(_apass_row, text="Download APASS DR10...", command=apass_dr10_dialog).pack(side=tk.LEFT, padx=10)
@@ -5249,6 +5259,7 @@ def run_config_gui(pipeline_callback=None):
                         s['cat_v'] = match.get('V_mag', np.nan)
                         s['cat_b'] = match.get('B_mag', np.nan)
                         s['cat_match'] = True
+                        s['cat_src'] = match.get('cat_source', '')          # v5.5.3: which catalogue answered
                         from python.calibration import band_mag as _bm      # v5.3: U/R/I for those bands
                         s['cat_mags'] = {b_: _bm(match, b_) for b_ in ('U', 'R', 'I')}
                     else:
@@ -5370,13 +5381,23 @@ def run_config_gui(pipeline_callback=None):
                 cat_v_str, cat_b_str, f"{s['ra']:.4f}", f"{s['dec']:.4f}"
             ))
             
-        # Source Selection
-        source_var = tk.StringVar(value="catalog")
+        # Source Selection - v5.5.3: choice remembered (session), default AAVSO chart values; the
+        # catalogue option says which catalogue really answered (e.g. local RefCat2 outside the
+        # Stetson / Landolt fields)
+        if "aavso_import_source" not in vars_dict:
+            vars_dict["aavso_import_source"] = (tk.StringVar(value="aavso"), str)
+        source_var = vars_dict["aavso_import_source"][0]
+        srcs_ = {}
+        for s_ in stars:
+            if s_.get('cat_match') and s_.get('cat_src'):
+                srcs_[s_['cat_src']] = srcs_.get(s_['cat_src'], 0) + 1
+        used_ = max(srcs_, key=srcs_.get) if srcs_ else ""
+        cat_lbl = cat_name + (f" - here: {used_}" if used_ and used_ != "local copy" else "")
         src_frame = ttk.Frame(pop)
         src_frame.pack(fill="x", padx=20, pady=5)
         tk.Label(src_frame, text="Magnitude Source to Import:", font=("Arial", 9, "bold")).pack(side=tk.LEFT, padx=10)
-        ttk.Radiobutton(src_frame, text=f"Use User Catalog ({cat_name})", variable=source_var, value="catalog").pack(side=tk.LEFT, padx=10)
         ttk.Radiobutton(src_frame, text="Use AAVSO Chart Values", variable=source_var, value="aavso").pack(side=tk.LEFT, padx=10)
+        ttk.Radiobutton(src_frame, text=f"Use Catalogue Values ({cat_lbl})", variable=source_var, value="catalog").pack(side=tk.LEFT, padx=10)
 
         def do_import():
             selected_items = tree_stars.selection()
@@ -5433,7 +5454,8 @@ def run_config_gui(pipeline_callback=None):
             ts_ref_show_at_least(count)
             tidy_numbers()
             left_out = len(selected_items) - count
-            ts_status_var.set(f"Imported {count} stars to ensemble."
+            ts_status_var.set(f"Imported {count} stars to ensemble ("
+                              + ("AAVSO chart values" if not use_catalog else f"catalogue values: {cat_lbl}") + ")."
                               + (f" {len(no_band)} without a {ts_filter_var.get()} magnitude in {cat_name} left out."
                                  if no_band else "")
                               + (f" {left_out - len(no_band)} not imported (max. {TS_MAX_REFS} rows)."

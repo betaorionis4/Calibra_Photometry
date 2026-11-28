@@ -4,6 +4,48 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.5.3] — 2026-11-28 — AAVSO chart values by default; APASS behind a browser check
+
+Changed files: `gui.py`, `python/apass_dr10.py`, `python/version.py`, `tests/test_calibra.py`, `README.md`.
+
+### Changed
+- *Get AAVSO Ref Stars*: the magnitude source is remembered (session key `aavso_import_source`) and **defaults to the AAVSO chart values** (before: always the user catalogue). The catalogue option names the catalogue that really answered (e.g. "Stetson Standard Fields - here: local ATLAS copy instead of STETSON" for a variable outside the Stetson fields - this is what Stephan saw as "Stetson values"); the status line says which source was imported. The transformation coefficients of the instrument setup do not depend on this choice (they describe the instrument; any comparison-star source on the standard system can be used with them).
+- APASS DR10 download: since November 2026 archive.aavso.org answers programs with a Cloudflare browser check (form page 403 "Just a moment...", download script 405). Calibra cannot pass it (and does not try); instead of "HTTP Error 405: Method Not Allowed" it explains this and gives the download page, the field (RA, Dec, radius) and the APASS folder to save the CSV in (used unchanged); automatic downloads pause after such an answer. Download dialog: buttons *Open APASS Download Page* and *Open APASS Folder*.
+
+### Checked
+- Real server: 405 / 403 with `Cf-Mitigated: challenge` - new message shown. `test_apass_blocked_by_browser_check` (405 and challenge page, pause). GUI driven by script with Stephan's stored V1090 Per sequence and *Stetson Standard Fields*: default AAVSO chart values, label shows the RefCat2 substitute, imported magnitudes = chart V values (11.070, 11.322), choice kept (4 checks). 82 unit tests pass.
+
+---
+
+## [5.5.2] — 2026-11-28 — Fix: Stetson Standard Fields in the pipeline
+
+Changed files: `python/calibration.py`, `python/fits_viewer.py`, `python/version.py`, `tests/test_calibra.py`, `README.md`.
+
+### Fixed
+- The analysis pipeline loads reference stars through `get_ref_stars`, which recognised catalogue names only by the keywords ATLAS, APASS, GAIA, LANDOLT - *Stetson Standard Fields* was taken for a file name ("Error: Reference catalog not found at Stetson Standard Fields", default zero point). STETSON added there and in the two same lists of the FITS Viewer (frame catalogue, per-star look-up). The tests of v5.4/5.5 called `fetch_online_catalog` directly and did not catch it; `test_stetson_standard_fields` now also goes through `get_ref_stars` (fails without the fix).
+
+### Checked
+- MWT NGC 7790 with *Stetson Standard Fields*: B 60 s - 94 standards, zero point 23.420 ± 0.008; U 60 s - calibrated against Stetson U (only 1 standard bright enough in one 60 s U frame). 81 unit tests pass.
+
+---
+
+## [5.5.1] — 2026-11-28 — Clearer pipeline messages (first NGC 7790 run)
+
+Changed files: `calibra.py`, `gui.py`, `python/version.py`, `README.md`.
+
+### Background
+Stephan's first run on all MWT NGC 7790 frames (U, B, V, R, I; 3×10 s, 2×30 s, 1×60 s) printed "filter 'R' is neither B nor V ... its zero point is not stored as a default" once per frame. In that run the 10 s U and I frames had not been plate-solved yet (their `_wcs` copies were made 11 minutes later): their stars got no sky positions, so they were neither calibrated nor combined - silently (U and I combined from 3 instead of 6 frames).
+
+### Changed
+- The note about zero points of U/R/I/L frames (only B and V are kept as defaults) appears once per run, listing the bands.
+- WARNING when a frame has no plate solution (no sky positions: no calibration, no combining - plate-solve and load the `_wcs` copy); the combining step names frames it leaves out for this reason.
+
+### Checked
+- Zero points of the run scale with the exposure time as expected (each frame has its own zero point - running all exposures together is correct): B 21.517 / 22.708 / 23.457, V 21.839 / 23.022 / 23.775, R 21.256 / 22.427 / 23.180 for 10 / 30 / 60 s; steps +1.19 and +0.75 = 2.5·log(3) and 2.5·log(2); equal exposures agree within ±0.004.
+- Full chain on all 30 NGC 7790 frames (plate-solved versions, Stetson standards, combining, transformation coefficients; separate user folder): U/B/V/R/I combined from 6 frames each; 139 Stetson standards measured. S/N ≥ 20 (≥ 50): Tv_bv +0.021 ± 0.006 (+0.018), Tb_bv +0.086 ± 0.012 (+0.092), **Tr_vr −0.173 ± 0.013** (−0.172), Ti_vi +0.009 ± 0.007 (+0.014), Tbv 1.083 ± 0.013, Tvr 1.272 ± 0.019, Tri 0.838 ± 0.011, Tvi 1.011 ± 0.007; check +0.7σ (+0.4σ). U: only 12 of 166 Stetson U standards detected, S/N 3-16 after combining 6 frames - Tu_ub +0.28 ± 0.27 (S/N ≥ 5, 10 stars), not usable; U needs much longer exposures (and U flats). 81 unit tests pass.
+
+---
+
 ## [5.5] — 2026-11-28 — Transformation coefficients U B V R I, L to V (step C)
 
 Changed files: `python/transforms.py` (new), `gui.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

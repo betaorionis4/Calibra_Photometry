@@ -633,7 +633,7 @@ def get_ref_stars(ref_catalog_file, center_ra=None, center_dec=None, radius_arcm
     ref_catalog_file = paths.translate_legacy(ref_catalog_file)   # v5.0: old relative paths
     cat_upper = ref_catalog_file.upper()
     is_online = (not os.path.isfile(ref_catalog_file)
-                 and any(k in cat_upper for k in ["ATLAS", "APASS", "GAIA", "LANDOLT"]))
+                 and any(k in cat_upper for k in ["ATLAS", "APASS", "GAIA", "LANDOLT", "STETSON"]))
 
     if is_online and center_ra is not None and center_dec is not None:
         cat_name = cat_upper # Normalized inside fetch_online_catalog
