@@ -46,13 +46,14 @@ import numpy as np
 
 DATA_EXT = ('.csv', '.txt', '.dat', '.tsv', '.rc2', '.cat', '.tab', '.ecsv', '.psv')
 
-CATALOGS = ('ATLAS', 'GAIA_DR3', 'APASS', 'VSX', 'LANDOLT', 'GCVS')
+CATALOGS = ('ATLAS', 'GAIA_DR3', 'APASS', 'VSX', 'LANDOLT', 'STETSON', 'GCVS')
 _NAME_HINTS = {
     'ATLAS': ('atlas', 'refcat'),
     'GAIA_DR3': ('gaia',),
     'APASS': ('apass',),
     'VSX': ('vsx',),
     'LANDOLT': ('landolt',),
+    'STETSON': ('stetson',),
     'GCVS': ('gcvs',),
 }
 
@@ -68,6 +69,17 @@ _COLS = {
     'V': ('johnson_v', 'vmag', 'v', 'v_mag', 'mag_v'),
     'B': ('johnson_b', 'bmag', 'b', 'b_mag', 'mag_b'),
     'BV': ('b-v', 'b_v', 'bv'),
+    # v5.3: further bands / colours (Johnson-Cousins; 'rmag'/'imag' stay Sloan/Pan-STARRS)
+    'i_sdss': ('i', 'imag', 'i_mag', 'sloan_i', 'i_psf'),
+    'z_sdss': ('z', 'zmag', 'z_mag', 'sloan_z', 'z_psf'),
+    'u_sdss': ('u', 'sloan_u', 'u_psf'),
+    'U': ('johnson_u', 'u_johnson', 'mag_u', 'ujmag'),
+    'R': ('cousins_r', 'rc', 'rcmag', 'r_c', 'mag_rc', 'johnson_r'),
+    'I': ('cousins_i', 'ic', 'icmag', 'i_c', 'mag_ic', 'johnson_i'),
+    'UB': ('u-b', 'u_b', 'ub'),
+    'VR': ('v-r', 'v_r', 'vr', 'v-rc'),
+    'RI': ('r-i', 'r_i', 'ri', 'rc-ic'),
+    'VI': ('v-i', 'v_i', 'vi', 'v-ic'),
     'id': ('source_id', 'source', 'objid', 'designation', 'name', 'star', 'recno', 'id', 'auid', 'oid'),
     'type': ('type', 'vartype', 'var_type'),
     'max': ('max', 'magmax', 'mag_max'),
@@ -109,6 +121,19 @@ def _load_config():
                       use_local=cfg.get('use_local', True), allow_online=cfg.get('allow_online', True),
                       apass_auto=cfg.get('apass_auto', False), prefer_offline=cfg.get('prefer_offline', True))
     except (OSError, ValueError):
+        pass
+    # v5.3: a Stetson folder added to the catalogue folder later is found without a rescan
+    try:
+        root = _STATE.get('root')
+        if root and os.path.isdir(root) and 'STETSON' not in _STATE['catalogs']:
+            for d in sorted(os.listdir(root)):
+                if 'stetson' in d.lower() and os.path.isdir(os.path.join(root, d)):
+                    info = _describe_stetson(os.path.join(root, d))
+                    if info:
+                        _STATE['catalogs']['STETSON'] = info
+                        _save_config()
+                    break
+    except OSError:
         pass
 
 
@@ -192,7 +217,7 @@ def query_best(catalog_name, ra, dec, radius_arcmin, verbose=False, substitute=T
     rows = query(catalog_name, ra, dec, radius_arcmin, verbose=verbose)
     if rows is not None:
         return rows, cat
-    if substitute and cat in ('GAIA_DR3', 'APASS', 'LANDOLT') and cat != OFFLINE_SUBSTITUTE:
+    if substitute and cat in ('GAIA_DR3', 'APASS', 'LANDOLT', 'STETSON') and cat != OFFLINE_SUBSTITUTE:
         rows = query(OFFLINE_SUBSTITUTE, ra, dec, radius_arcmin, verbose=verbose)
         if rows is not None:
             if verbose:
@@ -225,6 +250,8 @@ def normalize_name(catalog_name):
         return 'VSX'
     if 'LANDOLT' in c:
         return 'LANDOLT'
+    if 'STETSON' in c:
+        return 'STETSON'
     return None
 
 
@@ -369,6 +396,14 @@ def detect_catalogs(root):
         if 'gcvs' in dl:
             continue
         cat = next((c for c, hints in _NAME_HINTS.items() if any(h in dl for h in hints)), None)
+        if cat == 'STETSON':                    # v5.3: .pos/.pho pairs (not ordinary tables)
+            if cat not in found:
+                info = _describe_stetson(os.path.join(root, d))
+                if info:
+                    found[cat] = info
+                    continue
+            unassigned.append(d)
+            continue
         if cat and cat not in found:
             info = _describe(os.path.join(root, d))
             if info:
@@ -408,7 +443,7 @@ def summary_lines():
     """Human-readable list of the detected catalogues (for the GUI)."""
     _load_config()
     names = {'ATLAS': 'ATLAS-RefCat2', 'GAIA_DR3': 'Gaia DR3', 'APASS': 'APASS (DR9/DR10)', 'VSX': 'AAVSO VSX',
-             'LANDOLT': 'Landolt', 'GCVS': 'GCVS list'}
+             'LANDOLT': 'Landolt', 'STETSON': 'Stetson standard fields', 'GCVS': 'GCVS list'}
     out = []
     for cat in CATALOGS:
         info = _STATE['catalogs'].get(cat)
@@ -421,6 +456,13 @@ def summary_lines():
                 extra = (f"{info['n_files']} tile files" + (f" in {len(info.get('mag_dirs', []))} magnitude folders"
                                                              if len(info.get('mag_dirs', [])) > 1 else "")
                          if info['layout'] == 'tiles' else f"{info['n_files']} table file(s)")
+            if info['layout'] == 'stetson':                         # v5.3
+                try:
+                    fl = stetson_fields(info['path'])
+                except Exception:
+                    fl = {}
+                extra = (f"{len(fl)} field(s): " + ", ".join(f"{k} ({v})" for k, v in sorted(fl.items()))
+                         if fl else "no .pos/.pho pair found")
             if cat == 'LANDOLT' and info['layout'] == 'table':     # v5.0.1: CDS tables
                 try:
                     n_l = len(landolt_stars(info['path']))
@@ -581,6 +623,15 @@ def build_indexes(progress=None):
 
 # ------------------------------------------------------------------ Landolt (CDS tables)
 _LANDOLT_CACHE = {}
+_COLOUR_KEYS = {'u-b': 'UB', 'v-r': 'VR', 'r-i': 'RI', 'v-i': 'VI'}
+
+
+def _flt(v):
+    try:
+        x = float(str(v).strip())
+        return x if np.isfinite(x) else np.nan
+    except (TypeError, ValueError):
+        return np.nan
 
 
 def _readme_year(folder):
@@ -599,8 +650,8 @@ def _readme_year(folder):
 
 def _cds_pipe_table(path):
     """Stars of a CDS/VizieR download ('#Table: ...', columns separated by '|', header
-    rows above a '---|---' line). [(name, ra, dec, V, B-V)] or None if not this format or
-    without V and B-V columns."""
+    rows above a '---|---' line). [{name, ra, dec, V, BV, UB, VR, RI, VI, nobs}] (colours nan if
+    absent) or None if not this format or without V and B-V columns."""
     from python.field_variables import parse_coordinates
     try:
         with open(path, encoding='latin-1') as fh:
@@ -618,10 +669,14 @@ def _cds_pipe_table(path):
     def col(test):
         return next((c for c, n in enumerate(names) if test(n.replace(' ', '').lower())), None)
     c_pos = col(lambda n: 'ah' in n and ('ed' in n or 'de' in n))
-    c_v = col(lambda n: n.replace('<', '').replace('>', '') == 'vmag')
-    c_bv = col(lambda n: n.replace('<', '').replace('>', '') == 'b-v')
+    clean = lambda n: n.replace('<', '').replace('>', '')
+    c_v = col(lambda n: clean(n) == 'vmag')
+    c_bv = col(lambda n: clean(n) == 'b-v')
     if c_pos is None or c_v is None or c_bv is None:
         return None
+    # v5.3: further colours (U-B, V-R, R-I, V-I) and the number of observations, if present
+    c_col = {k: col(lambda n, k=k: clean(n) == k) for k in ('u-b', 'v-r', 'r-i', 'v-i')}
+    c_n = col(lambda n: clean(n) in ('o_vmag', 'no', 'n'))
     out = []
     for l in lines[sep + 1:]:
         t = l.split('|')
@@ -633,13 +688,17 @@ def _cds_pipe_table(path):
             v, bv = float(t[c_v]), float(t[c_bv])
         except (ValueError, IndexError):
             continue
-        out.append((t[0].strip(), ra, dec, v, bv))
+        star = {'name': t[0].strip(), 'ra': ra, 'dec': dec, 'V': v, 'BV': bv}
+        for k, c in c_col.items():
+            star[_COLOUR_KEYS[k]] = _flt(t[c]) if c is not None else np.nan
+        star['nobs'] = _flt(t[c_n]) if c_n is not None else np.nan
+        out.append(star)
     return out
 
 
 def _cds_raw_table(path):
     """Stars of a raw CDS table (fixed width, e.g. table2.dat) described in a ReadMe in the
-    same folder (astropy 'cds' reader). [(name, ra, dec, V, B-V)] or None."""
+    same folder (astropy 'cds' reader). [{name, ra, dec, V, BV, UB, VR, RI, VI, nobs}] or None."""
     readme = next(iter(glob.glob(os.path.join(os.path.dirname(path), 'ReadMe*'))), None)
     if readme is None:
         return None
@@ -657,6 +716,8 @@ def _cds_raw_table(path):
         return None
     name_c = tab.colnames[0]
     sign_c = cols.get('de-')
+    c_col = {k: cols.get(k) for k in ('u-b', 'v-r', 'r-i', 'v-i')}     # v5.3
+    c_n = cols.get('o_vmag') or cols.get('no') or cols.get('n')
     out = []
     for row in tab:
         try:
@@ -668,7 +729,11 @@ def _cds_raw_table(path):
         except (ValueError, TypeError):
             continue
         if np.isfinite(v) and np.isfinite(bv):
-            out.append((str(row[name_c]).strip(), ra, dec, v, bv))
+            star = {'name': str(row[name_c]).strip(), 'ra': ra, 'dec': dec, 'V': v, 'BV': bv}
+            for k, c in c_col.items():
+                star[_COLOUR_KEYS[k]] = _flt(row[c]) if c is not None else np.nan
+            star['nobs'] = _flt(row[c_n]) if c_n is not None else np.nan
+            out.append(star)
     return out
 
 
@@ -681,7 +746,8 @@ def landolt_stars(folder):
     is kept once, from the newest publication. 1992 positions can be up to ~30" off (rounded,
     proper motion) and some stars were renamed (92 311 -> 92 312): same star = same name
     (without 'BD'/'HD') within 60", or V within 0.03 mag within 30", or any two within 2".
-    Returns a list of dicts (name, ra, dec, V, BV, year, file); [] if nothing readable.
+    Returns a list of dicts (name, ra, dec, V, BV, UB, VR, RI, VI, nobs, year, file); [] if nothing
+    readable (v5.3: colours U-B, V-R, R-I, V-I nan where the table has none).
     """
     files = sorted(p for p in glob.glob(os.path.join(folder, '**', '*'), recursive=True)
                    if os.path.isfile(p) and not os.path.basename(p).lower().startswith('readme')
@@ -696,8 +762,9 @@ def landolt_stars(folder):
             got = _cds_raw_table(p)
         if got:
             yr = _readme_year(os.path.dirname(p))
-            found += [{'name': n, 'ra': r, 'dec': d, 'V': v, 'BV': bv, 'year': yr, 'file': p}
-                      for n, r, d, v, bv in got]
+            for st_ in got:
+                st_.update(year=yr, file=p)
+            found += got
     found.sort(key=lambda s: -s['year'])
     kept = []
     if found:
@@ -735,9 +802,133 @@ def _landolt_query(info, ra, dec, rdeg):
         d2 = np.radians(s['dec'])
         cosang = np.sin(d1) * np.sin(d2) + np.cos(d1) * np.cos(d2) * np.cos(np.radians(s['ra'] - ra))
         if np.degrees(np.arccos(np.clip(cosang, -1, 1))) <= rdeg:
-            rows.append({'name': s['name'], 'vmag': f"{s['V']:.3f}", 'b-v': f"{s['BV']:.3f}",
-                         'ref': f"Landolt {s['year']}" if s['year'] else 'Landolt', '_ra': s['ra'], '_dec': s['dec']})
+            row = {'name': s['name'], 'vmag': f"{s['V']:.3f}", 'b-v': f"{s['BV']:.3f}",
+                   'ref': f"Landolt {s['year']}" if s['year'] else 'Landolt', '_ra': s['ra'], '_dec': s['dec']}
+            for k, col_name in (('UB', 'u-b'), ('VR', 'v-r'), ('RI', 'r-i'), ('VI', 'v-i')):   # v5.3
+                if np.isfinite(s.get(k, np.nan)):
+                    row[col_name] = f"{s[k]:.3f}"
+            rows.append(row)
     return rows or None
+
+
+# ------------------------------------------------------------------ Stetson standard fields
+_STETSON_CACHE = {}
+STETSON_MIN_N = 5          # nights per band (Stetson's own criterion for standards)
+STETSON_MAX_SIGMA = 0.02   # standard error of the mean magnitude
+STETSON_MAX_VARY = 0.1     # variability index ('vary?' column); larger = suspected variable
+STETSON_URL = "https://www.canfar.net/storage/list/STETSON/Standards"
+
+
+def _stetson_pairs(folder):
+    """[(field name, pos path, pho path)] of the .pos/.pho pairs in folder (and subfolders)."""
+    pho = {}
+    pos = {}
+    for p in glob.glob(os.path.join(folder, '**', '*'), recursive=True):
+        base, ext = os.path.splitext(os.path.basename(p))
+        if ext.lower() == '.pho':
+            pho[base.upper()] = p
+        elif ext.lower() == '.pos':
+            pos[base.upper()] = p
+    return [(k, pos[k], pho[k]) for k in sorted(pho) if k in pos]
+
+
+def _describe_stetson(folder):
+    pairs = _stetson_pairs(folder)
+    if not pairs:
+        return None
+    return {'path': folder, 'layout': 'stetson', 'n_files': 2 * len(pairs)}
+
+
+def _read_stetson_field(pos_path, pho_path):
+    """Stars of one Stetson field: [{name, ra, dec, U, B, V, R, I (nan if missing or not a
+    good standard value), sU..sI, nU..nI, vary, field}]."""
+    names_pos = {}
+    with open(pos_path, encoding='latin-1') as f:
+        for line in f:
+            t = line.split()
+            if len(t) < 3:
+                continue
+            try:
+                ra, dec = float(t[0]), float(t[1])
+            except ValueError:
+                continue
+            names_pos[t[-1]] = (ra, dec)
+    bands, has_vary, out = [], False, []
+    with open(pho_path, encoding='latin-1') as f:
+        for line in f:
+            t = line.split()
+            if not t:
+                continue
+            if not bands and 'sigma' in [x.lower() for x in t]:          # header: 'U sigma N n B sigma N n ... vary?'
+                bands = [x.upper() for x in t if x.upper() in ('U', 'B', 'V', 'R', 'I')]
+                has_vary = any('vary' in x.lower() for x in t)
+                continue
+            if not bands or t[0] not in names_pos:
+                continue
+            vals = t[1:]
+            if len(vals) < 4 * len(bands):
+                continue
+            star = {'name': t[0], 'ra': names_pos[t[0]][0], 'dec': names_pos[t[0]][1],
+                    'field': os.path.splitext(os.path.basename(pho_path))[0]}
+            try:
+                for k, b in enumerate(bands):
+                    m, s_, N = float(vals[4 * k]), float(vals[4 * k + 1]), float(vals[4 * k + 2])
+                    good = m < 90 and N >= STETSON_MIN_N and s_ <= STETSON_MAX_SIGMA
+                    star[b] = m if good else np.nan
+                    star['s' + b] = s_ if good else np.nan
+                    star['n' + b] = N
+                star['vary'] = float(vals[4 * len(bands)]) if has_vary and len(vals) > 4 * len(bands) else np.nan
+            except ValueError:
+                continue
+            for b in ('U', 'B', 'V', 'R', 'I'):
+                star.setdefault(b, np.nan)
+            if np.isfinite(star['vary']) and star['vary'] > STETSON_MAX_VARY:
+                continue
+            out.append(star)
+    return out
+
+
+def stetson_stars(folder):
+    """v5.3: all stars of the Stetson standard fields in folder (each field a .pos + .pho pair as
+    downloaded from the Stetson standards page, see STETSON_URL); a band value is used only
+    with >= STETSON_MIN_N nights and sigma <= STETSON_MAX_SIGMA, stars with a variability index
+    > STETSON_MAX_VARY are left out. Fields added later are read automatically."""
+    pairs = _stetson_pairs(folder)
+    key = (folder, tuple((n, os.path.getmtime(a), os.path.getmtime(b)) for n, a, b in pairs))
+    if _STETSON_CACHE.get('key') == key:
+        return _STETSON_CACHE['stars']
+    stars = []
+    for name, pos_p, pho_p in pairs:
+        try:
+            stars += _read_stetson_field(pos_p, pho_p)
+        except OSError as e:
+            print(f"Stetson field {name} could not be read: {e}")
+    _STETSON_CACHE.update(key=key, stars=stars)
+    return stars
+
+
+def stetson_fields(folder):
+    """{field name: number of standard stars}."""
+    out = {}
+    for s in stetson_stars(folder):
+        out[s['field']] = out.get(s['field'], 0) + 1
+    return out
+
+
+def _stetson_query(folder, ra, dec, rdeg):
+    d1 = np.radians(dec)
+    rows = []
+    for s in stetson_stars(folder):
+        d2 = np.radians(s['dec'])
+        cosang = np.sin(d1) * np.sin(d2) + np.cos(d1) * np.cos(d2) * np.cos(np.radians(s['ra'] - ra))
+        if np.degrees(np.arccos(np.clip(cosang, -1, 1))) > rdeg:
+            continue
+        row = {'name': s['name'], 'ref': f"Stetson {s['field']}", '_ra': s['ra'], '_dec': s['dec']}
+        for b, col in (('U', 'johnson_u'), ('B', 'johnson_b'), ('V', 'johnson_v'), ('R', 'cousins_r'), ('I', 'cousins_i')):
+            if np.isfinite(s[b]):
+                row[col] = f"{s[b]:.4f}"
+        rows.append(row)
+    return rows or None       # no standard star in this field -> not covered
 
 
 def query(catalog_name, ra, dec, radius_arcmin, verbose=False):
@@ -789,6 +980,11 @@ def query(catalog_name, ra, dec, radius_arcmin, verbose=False):
         if unread:                     # v4.45: tile files that exist but give no stars at all
             print(f"Local {cat}: {len(unread)} tile file(s) could not be read (format not recognised): "
                   + ", ".join(unread[:5]) + (" ..." if len(unread) > 5 else ""))
+    elif info['layout'] == 'stetson':      # v5.3: Stetson standard fields (.pos + .pho)
+        rows = _stetson_query(info['path'], ra, dec, rdeg)
+        if verbose:
+            print(f"Local {cat}: {len(rows or [])} standard stars within {radius_arcmin:.1f}' ({time.time() - t0:.2f} s)")
+        return rows
     else:
         if cat == 'LANDOLT':               # v5.0.1: original CDS tables (fixed width / '|' downloads)
             if landolt_stars(info['path']):
@@ -848,7 +1044,7 @@ def value(row, key):
         v = float(str(row[cols[i]]).strip())
     except ValueError:
         return np.nan
-    if key in ('max', 'min', 'period', 'BV'):
+    if key in ('max', 'min', 'period', 'BV', 'UB', 'VR', 'RI', 'VI'):   # colours may be negative
         return v if np.isfinite(v) else np.nan
     if abs(v) >= 100:                  # RefCat2 integer millimag
         v = v / 1000.0

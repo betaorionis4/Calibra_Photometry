@@ -42,12 +42,14 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
         elif "GAIA" in cat_upper: catalog_id = viz_map["GAIA_DR3"]
         elif "APASS" in cat_upper: catalog_id = viz_map["APASS"]
         elif "LANDOLT" in cat_upper: catalog_id = viz_map["LANDOLT"]
+        elif "STETSON" in cat_upper: catalog_id = None      # v5.3: local files only
         else:
             print(f"Error: Unknown catalog {catalog_name}. Defaulting to ATLAS.")
             catalog_id = viz_map["ATLAS"]
     
     # Internal normalization for logic branches
-    if "ATLAS" in cat_upper: catalog_name = "ATLAS"
+    if "STETSON" in cat_upper: catalog_name = "STETSON"   # v5.3: local only (no VizieR table)
+    elif "ATLAS" in cat_upper: catalog_name = "ATLAS"
     elif "GAIA" in cat_upper: catalog_name = "GAIA_DR3"
     elif "APASS" in cat_upper: catalog_name = "APASS"
     elif "LANDOLT" in cat_upper: catalog_name = "LANDOLT"
@@ -84,6 +86,12 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
     got = _local(substitute=False)                                    # 1
     if got is not None:
         return got
+    if catalog_name == "STETSON":       # v5.3: Stetson standard fields exist only as local files
+        got = _local(substitute=True)
+        if got is None:
+            print("Stetson standard fields: no standard star of the local Stetson folder in this field, and no "
+                  "local ATLAS-RefCat2 copy covers it.")
+        return got or []
     if use_cache:                                                     # 2
         try:
             cached = get_cached_catalog(ra_deg, dec_deg, radius_arcmin, cache_name, verbose=verbose)
@@ -167,6 +175,13 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
                     try: return float(val)
                     except: return np.nan
 
+                def first_val(*names):          # v5.3: first column that exists and has a value
+                    for n_ in names:
+                        v_ = get_val(n_)
+                        if np.isfinite(v_):
+                            return v_
+                    return np.nan
+                u_mag = r_mag = i_mag = np.nan
                 if catalog_name == "ATLAS":
                     ra = float(row['RA_ICRS'])
                     dec = float(row['DE_ICRS'])
@@ -177,6 +192,9 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
                     
                     if 'Vmag' in cols and not np.isnan(float(row['Vmag'])): v_mag = float(row['Vmag'])
                     if 'Bmag' in cols and not np.isnan(float(row['Bmag'])): b_mag = float(row['Bmag'])
+                    r_mag, i_mag = gaia_to_ri(first_val('Gmag', 'Gaia'), first_val('BPmag', 'BP'), first_val('RPmag', 'RP'))
+                    if not np.isfinite(r_mag):
+                        r_mag, i_mag = ps1_to_ri(g, r, first_val('imag'))
 
                 elif catalog_name == "GAIA_DR3":
                     ra = float(row['RA_ICRS'])
@@ -187,6 +205,7 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
                     rp = get_val('RPmag')
                 
                     v_mag, b_mag = gaia_to_vb(g, bp, rp)
+                    r_mag, i_mag = gaia_to_ri(g, bp, rp)
 
                 elif catalog_name == "LANDOLT":
                     ra = float(row['_RAJ2000']) if '_RAJ2000' in cols else float(row['RAJ2000'])
@@ -201,12 +220,17 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
                     else: b_v = np.nan
                     
                     b_mag = v_mag + b_v if not np.isnan(v_mag) and not np.isnan(b_v) else np.nan
+                    ub, vr, vi = first_val('U-B', '<U-B>'), first_val('V-R', '<V-R>'), first_val('V-I', '<V-I>')
+                    u_mag = b_mag + ub if _fin(b_mag, ub) else np.nan
+                    r_mag = v_mag - vr if _fin(v_mag, vr) else np.nan
+                    i_mag = v_mag - vi if _fin(v_mag, vi) else np.nan
 
                 else: # Default/APASS
                     ra = float(row['RAJ2000'])
                     dec = float(row['DEJ2000'])
                     v_mag = get_val('Vmag')
                     b_mag = get_val('Bmag')
+                    r_mag, i_mag = sdss_to_ri(first_val("r'mag", 'rmag'), first_val("i'mag", 'imag'))
 
                 if not np.isnan(v_mag) and v_mag < 18.0:
                     # Capture a natural identifier for the star
@@ -236,6 +260,7 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
                         'dec_deg': dec,
                         'V_mag': v_mag,
                         'B_mag': b_mag,
+                        'U_mag': u_mag, 'R_mag': r_mag, 'I_mag': i_mag,     # v5.3
                         'raw_g': g if catalog_name == "ATLAS" else np.nan,
                         'raw_r': r if catalog_name == "ATLAS" else np.nan,
                         'raw_G': g if catalog_name == "GAIA_DR3" else np.nan,
@@ -266,6 +291,52 @@ def atlas_to_vb(g, r):
             g + 0.199 + 0.540 * color + 0.016 * color ** 2)
 
 
+def _fin(*xs):
+    return all(x is not None and np.isfinite(x) for x in xs)
+
+
+def gaia_to_ri(G, bp, rp):
+    """v5.3: Cousins R, I from Gaia G, BP, RP (Riello et al. 2021, Table C2). Checked against
+    880 Landolt standards (local RefCat2): R median +0.008, I -0.008 mag, scatter 0.022/0.026."""
+    if not _fin(G, bp, rp):
+        return np.nan, np.nan
+    c = bp - rp
+    R = G - (-0.02275 + 0.3961 * c - 0.1243 * c ** 2 - 0.01396 * c ** 3 + 0.003775 * c ** 4)
+    I = G - (0.01753 + 0.76 * c - 0.0991 * c ** 2)
+    return R, I
+
+
+def ps1_to_ri(g, r, i):
+    """v5.3: Cousins R, I from Pan-STARRS g, r, i (Tonry et al. 2012, Table 6). Against 883
+    Landolt standards: R +0.023, I +0.017 mag (fallback when RefCat2 has no Gaia colours)."""
+    if not _fin(g, r, i):
+        return np.nan, np.nan
+    x = g - r
+    return r - 0.137 - 0.108 * x - 0.029 * x ** 2, i - 0.366 - 0.136 * x - 0.018 * x ** 2
+
+
+def sdss_to_ri(r, i):
+    """v5.3: Cousins R, I from Sloan r, i (Lupton 2005) - for APASS DR10. Approximate: against
+    38 Landolt stars in APASS fields R -0.044, I -0.078 mag (APASS V/B themselves -0.03/+0.03)."""
+    if not _fin(r, i):
+        return np.nan, np.nan
+    return r - 0.2936 * (r - i) - 0.1439, r - 1.2444 * (r - i) - 0.3820
+
+
+BAND_KEYS = {'U': 'U_mag', 'B': 'B_mag', 'V': 'V_mag', 'R': 'R_mag', 'I': 'I_mag', 'L': 'V_mag'}
+
+
+def band_mag(star, band):
+    """v5.3: catalogue magnitude of a reference star in a band ('U','B','V','R','I'; 'L' and
+    unknown bands -> V, as before). nan if the catalogue has no value in that band."""
+    try:
+        v = star.get(BAND_KEYS.get(str(band or 'V').upper(), 'V_mag'), np.nan)
+        v = float(v)
+        return v if np.isfinite(v) else np.nan
+    except (TypeError, ValueError):
+        return np.nan
+
+
 def gaia_to_vb(G, bp, rp):
     """Johnson V, B from Gaia G, BP, RP (Gaia DR3 documentation polynomials)."""
     if any(x is None or np.isnan(x) for x in (G, bp, rp)):
@@ -284,6 +355,7 @@ def stars_from_local_rows(rows, catalog_name):
     for row in rows:
         ra, dec = row['_ra'], row['_dec']
         g = r = G = bp = rp = np.nan
+        u_mag = r_mag = i_mag = np.nan            # v5.3: Johnson U, Cousins R, I
         if cat == 'ATLAS':
             g, r = lc.value(row, 'g_sdss'), lc.value(row, 'r_sdss')
             G, bp, rp = lc.value(row, 'G'), lc.value(row, 'BP'), lc.value(row, 'RP')   # v4.46: Gaia part of RefCat2
@@ -291,19 +363,34 @@ def stars_from_local_rows(rows, catalog_name):
             V_, B_ = lc.value(row, 'V'), lc.value(row, 'B')      # explicit V/B columns, if present
             if not np.isnan(V_): v_mag = V_
             if not np.isnan(B_): b_mag = B_
+            r_mag, i_mag = gaia_to_ri(G, bp, rp)               # Gaia part of RefCat2 (best, see gaia_to_ri)
+            if not np.isfinite(r_mag):
+                r_mag, i_mag = ps1_to_ri(g, r, lc.value(row, 'i_sdss'))
         elif cat == 'GAIA_DR3':
             G, bp, rp = lc.value(row, 'G'), lc.value(row, 'BP'), lc.value(row, 'RP')
             v_mag, b_mag = gaia_to_vb(G, bp, rp)
+            r_mag, i_mag = gaia_to_ri(G, bp, rp)
         elif cat == 'LANDOLT':
             v_mag = lc.value(row, 'V')
             bv = lc.value(row, 'BV')
             b_mag = v_mag + bv if not (np.isnan(v_mag) or np.isnan(bv)) else lc.value(row, 'B')
+            ub, vr, vi = lc.value(row, 'UB'), lc.value(row, 'VR'), lc.value(row, 'VI')
+            u_mag = b_mag + ub if _fin(b_mag, ub) else np.nan
+            r_mag = v_mag - vr if _fin(v_mag, vr) else np.nan
+            i_mag = v_mag - vi if _fin(v_mag, vi) else np.nan
+        elif cat == 'STETSON':                 # v5.3: U B V R I directly (explicit columns below)
+            v_mag, b_mag = lc.value(row, 'V'), lc.value(row, 'B')
         else:  # APASS
             v_mag, b_mag = lc.value(row, 'V'), lc.value(row, 'B')
+            r_mag, i_mag = sdss_to_ri(lc.value(row, 'r_sdss'), lc.value(row, 'i_sdss'))
+        U_, R_, I_ = lc.value(row, 'U'), lc.value(row, 'R'), lc.value(row, 'I')   # explicit columns win
+        u_mag = U_ if np.isfinite(U_) else u_mag
+        r_mag = R_ if np.isfinite(R_) else r_mag
+        i_mag = I_ if np.isfinite(I_) else i_mag
         if np.isnan(v_mag) or v_mag >= 18.0:
             continue
         ident = lc.text(row, 'id')
-        prefix = {'GAIA_DR3': 'Gaia', 'ATLAS': 'ATLAS', 'APASS': 'APASS', 'LANDOLT': ''}.get(cat, '')
+        prefix = {'GAIA_DR3': 'Gaia', 'ATLAS': 'ATLAS', 'APASS': 'APASS', 'LANDOLT': '', 'STETSON': ''}.get(cat, '')
         if ident:
             cat_id = f"{prefix} {ident}".strip()
         else:
@@ -315,7 +402,7 @@ def stars_from_local_rows(rows, catalog_name):
             except Exception:
                 cat_id = f"{prefix}_{len(out)}"
         out.append({'id': f"online_{len(out)}", 'cat_id': cat_id, 'ra_deg': ra, 'dec_deg': dec,
-                    'V_mag': v_mag, 'B_mag': b_mag,
+                    'V_mag': v_mag, 'B_mag': b_mag, 'U_mag': u_mag, 'R_mag': r_mag, 'I_mag': i_mag,
                     'raw_g': g if cat == 'ATLAS' else np.nan, 'raw_r': r if cat == 'ATLAS' else np.nan,
                     'raw_G': G, 'raw_BP': bp, 'raw_RP': rp})
     return out
@@ -459,7 +546,11 @@ def get_cached_catalog(ra, dec, radius, catalog_name, cache_dir=None, verbose=Tr
                     'raw_r': float(row['raw_r']) if row.get('raw_r') and row['raw_r'] != 'nan' else np.nan,
                     'raw_G': float(row['raw_G']) if row.get('raw_G') and row['raw_G'] != 'nan' else np.nan,
                     'raw_BP': float(row['raw_BP']) if row.get('raw_BP') and row['raw_BP'] != 'nan' else np.nan,
-                    'raw_RP': float(row['raw_RP']) if row.get('raw_RP') and row['raw_RP'] != 'nan' else np.nan
+                    'raw_RP': float(row['raw_RP']) if row.get('raw_RP') and row['raw_RP'] != 'nan' else np.nan,
+                    # v5.3 (older cache files: nan)
+                    'U_mag': float(row['U_mag']) if row.get('U_mag') and row['U_mag'] != 'nan' else np.nan,
+                    'R_mag': float(row['R_mag']) if row.get('R_mag') and row['R_mag'] != 'nan' else np.nan,
+                    'I_mag': float(row['I_mag']) if row.get('I_mag') and row['I_mag'] != 'nan' else np.nan,
                 })
         return ref_stars
     return None
@@ -470,7 +561,8 @@ def save_to_cache(ref_stars, ra, dec, radius, catalog_name, cache_dir=None, verb
         os.makedirs(cache_dir)
     
     cache_file = os.path.join(cache_dir, f"{catalog_name}_{ra:.3f}_{dec:.3f}_{float(radius):.1f}.csv")
-    fieldnames = ['id', 'cat_id', 'gaia_id', 'auid', 'vsx_name', 'ra_deg', 'dec_deg', 'V_mag', 'B_mag', 'raw_g', 'raw_r', 'raw_G', 'raw_BP', 'raw_RP']
+    fieldnames = ['id', 'cat_id', 'gaia_id', 'auid', 'vsx_name', 'ra_deg', 'dec_deg', 'V_mag', 'B_mag', 'raw_g', 'raw_r', 'raw_G', 'raw_BP', 'raw_RP',
+                  'U_mag', 'R_mag', 'I_mag']   # v5.3
     with open(cache_file, 'w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
@@ -882,10 +974,25 @@ def match_and_calibrate(results, ref_catalog_file, filter_name, tolerance_arcsec
         
     # v4.15: band decided by the central filter classifier (was: 'B' in FILTER,
     # which treated e.g. "Bessell V" as B).
-    if band not in ('B', 'V'):
+    if band not in ('U', 'B', 'V', 'R', 'I'):      # v5.3: U, R, I calibrated in their own band
         from python.filters import filter_band
         band = filter_band(filter_name)
-    mag_key = 'B_mag' if band == 'B' else 'V_mag'
+    mag_key = BAND_KEYS.get(band, 'V_mag')
+    # v5.3: only reference stars with a magnitude in this band (B may be missing, U exists
+    # only in Landolt / standard-field lists, R/I not in every catalogue)
+    n_all = len(valid_ref_stars)
+    valid_ref_stars = [s for s in valid_ref_stars if np.isfinite(band_mag(s, band))]
+    if len(valid_ref_stars) < n_all:
+        print(f"{n_all - len(valid_ref_stars)} of {n_all} reference stars have no {band} magnitude in the catalogue.")
+    if not valid_ref_stars:
+        print(f"WARNING: the reference catalogue ({ref_catalog_file}) has no {band} magnitudes for this field "
+              f"({'U: Landolt or a standard-field list needed' if band == 'U' else 'choose another catalogue'}). "
+              f"Applying the default zero point {default_zp:.3f}.")
+        for rs in results:
+            ok_ = 'mag_inst' in rs and not np.isnan(rs['mag_inst'])
+            rs['mag_calibrated'] = rs['mag_inst'] + default_zp if ok_ else np.nan
+            rs['mag_calibrated_err'] = rs.get('mag_inst_err', np.nan) if ok_ else np.nan
+        return
     
     # Identify Source
     source_name = ref_catalog_file

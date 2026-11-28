@@ -554,15 +554,25 @@ def run_config_gui(pipeline_callback=None):
         return classify_filter(filt, v_key, b_key)
 
     def lband_of(filt):
-        """v4.23: 'V', 'B', 'L' (luminance) or None - used where light curves are made."""
+        """v4.23: 'V', 'B', 'L' (luminance) or None - used where light curves are made.
+        v5.3: also 'U', 'R', 'I' (Johnson-Cousins; RGB 'Red'/'Blue' and Sloan filters are not)."""
         from python.filters import classify_band
-        try:
-            v_key = vars_dict["filter_v_keyword"][0].get() if "filter_v_keyword" in vars_dict else "Vmag"
-            b_key = vars_dict["filter_b_keyword"][0].get() if "filter_b_keyword" in vars_dict else "Bmag"
-            l_key = vars_dict["filter_l_keyword"][0].get() if "filter_l_keyword" in vars_dict else "L"
-        except tk.TclError:
-            v_key, b_key, l_key = "Vmag", "Bmag", "L"
-        return classify_band(filt, v_key, b_key, l_key)
+        def kw(key, default):
+            try:
+                return vars_dict[key][0].get() if key in vars_dict else default
+            except tk.TclError:
+                return default
+        return classify_band(filt, kw("filter_v_keyword", "Vmag"), kw("filter_b_keyword", "Bmag"),
+                             kw("filter_l_keyword", "L"), kw("filter_u_keyword", "U"),
+                             kw("filter_r_keyword", "R"), kw("filter_i_keyword", "I"))
+
+    def extinction_k(filt):
+        """v5.3: extinction coefficient of a band from Settings (U, B, V, R, I; L and others: k_V)."""
+        key = {'U': 'extinction_ku', 'B': 'extinction_kb', 'R': 'extinction_kr', 'I': 'extinction_ki'}.get(
+            str(filt or '').upper(), 'extinction_kv')
+        if key not in vars_dict:
+            key = 'extinction_kv'
+        return float(vars_dict[key][0].get())
 
     def aavso_band(filt):
         """AAVSO filter code: L (luminance) photometry reduced with V comparison magnitudes is 'CV'."""
@@ -1108,6 +1118,10 @@ def run_config_gui(pipeline_callback=None):
                     'annulus_width': float(vars_dict["annulus_width"][0].get()),
                     'filter_v_keyword': vars_dict["filter_v_keyword"][0].get() if "filter_v_keyword" in vars_dict else "Vmag",
                     'filter_b_keyword': vars_dict["filter_b_keyword"][0].get() if "filter_b_keyword" in vars_dict else "Bmag",
+                    'filter_l_keyword': vars_dict["filter_l_keyword"][0].get() if "filter_l_keyword" in vars_dict else "L",   # v5.3
+                    'filter_u_keyword': vars_dict["filter_u_keyword"][0].get() if "filter_u_keyword" in vars_dict else "U",   # v5.3
+                    'filter_r_keyword': vars_dict["filter_r_keyword"][0].get() if "filter_r_keyword" in vars_dict else "R",   # v5.3
+                    'filter_i_keyword': vars_dict["filter_i_keyword"][0].get() if "filter_i_keyword" in vars_dict else "I",   # v5.3
                 }
                 
                 # 2. Gather INITIAL STARS from Light Curves tab
@@ -1409,10 +1423,16 @@ def run_config_gui(pipeline_callback=None):
                 'default_zp_b': vars_vals.pop('default_zp_b'),
                 'filter_v_keyword': vars_vals.pop('filter_v_keyword'),
                 'filter_b_keyword': vars_vals.pop('filter_b_keyword'),
+                # v5.3: further bands for the pipeline (classify_band)
+                'filter_l_keyword': vars_vals.pop('filter_l_keyword', 'L'),
+                'filter_u_keyword': vars_vals.pop('filter_u_keyword', 'U'),
+                'filter_r_keyword': vars_vals.pop('filter_r_keyword', 'R'),
+                'filter_i_keyword': vars_vals.pop('filter_i_keyword', 'I'),
                 'calib_snr_threshold': vars_vals.pop('calib_snr_threshold'),
                 'catalog_search_radius': vars_vals.pop('catalog_search_radius'),
                 'run_new_calibration': vars_vals.pop('run_new_calibration'),
                 'run_shift_analysis': vars_vals.pop('run_shift_analysis'),
+                'combine_frames': vars_vals.pop('combine_frames', True),          # v5.3
                 'ccd_gain': vars_vals.pop('ccd_gain'),
                 'ccd_read_noise': vars_vals.pop('ccd_read_noise'),
                 'ccd_dark_current': vars_vals.pop('ccd_dark_current'),
@@ -1491,12 +1511,14 @@ def run_config_gui(pipeline_callback=None):
                                     root.after(0, lambda p=csv_path: vars_dict['color_v_csv'][0].set(p))
                                     last_zp_v = zp_val
                                 else:
-                                    print(f"Note: filter '{filt}' is neither B nor V (see Settings > Filter mapping); "
-                                          f"its zero point is not stored as a default.")
+                                    print(f"Note: filter '{filt}' is neither B nor V (U/R/I/L or other, see Settings > "
+                                          f"Filter mapping); its zero point is not stored as a default.")
                                 
                                 # Build summary info for this file
                                 f_name = os.path.basename(csv_path).replace("targets_auto_", "")
                                 line = f"File {idx+1}: {f_name}\n"
+                                if len(res) >= 7 and res[6]:      # v5.3: combined list of several frames
+                                    line = f"Combined ({res[6]} frames, weighted mean per star): {f_name}\n"
                                 line += f"  • Output CSV: {os.path.abspath(csv_path)}\n"
                                 if zp_val is not None:
                                     line += f"  • Filter: {filt}  |  Calculated Zero Point: {zp_val:.4f}\n"
@@ -2249,6 +2271,7 @@ def run_config_gui(pipeline_callback=None):
             b_key = "BMAG"
 
         v_count = 0
+        uri_count = {'U': 0, 'R': 0, 'I': 0}   # v5.3
         b_count = 0
         l_count = 0
         for f in loaded_files:
@@ -2259,8 +2282,12 @@ def run_config_gui(pipeline_callback=None):
                 b_count += 1
             elif band == 'L':
                 l_count += 1
+            elif band in ('U', 'R', 'I'):          # v5.3
+                uri_count[band] += 1
 
-        status_text = f"Loaded: {len(loaded_files)} files ({v_count}× V, {b_count}× B" + (f", {l_count}× L)" if l_count else ")")
+        status_text = (f"Loaded: {len(loaded_files)} files ({v_count}× V, {b_count}× B"
+                       + "".join(f", {n}× {b}" for b, n in (('L', l_count), ('U', uri_count['U']), ('R', uri_count['R']),
+                                                           ('I', uri_count['I'])) if n) + ")")
         file_manager_status.set(status_text)
         
         # Update light curve filter dropdown with unique translated filters
@@ -3072,7 +3099,7 @@ def run_config_gui(pipeline_callback=None):
     tk.Label(lf_files, text="Ref Catalog:").grid(row=0, column=0, sticky=tk.W, padx=10, pady=5)
     cat_var = tk.StringVar(value="ATLAS refcat2")
     vars_dict["reference_catalog"] = (cat_var, str)
-    cat_cb = ttk.Combobox(lf_files, textvariable=cat_var, values=["ATLAS refcat2", "APASS DR9", "Landolt Standard Star Catalogue", "GAIA_DR3", paths.REFERENCE_STARS_FILE], width=62)
+    cat_cb = ttk.Combobox(lf_files, textvariable=cat_var, values=["ATLAS refcat2", "APASS DR9", "Landolt Standard Star Catalogue", "Stetson Standard Fields", "GAIA_DR3", paths.REFERENCE_STARS_FILE], width=62)
     cat_cb.grid(row=0, column=1, sticky=tk.W, padx=10, pady=5)
     
     # v4.26: local copies of the catalogues. The user only points to the folder that holds
@@ -3293,17 +3320,47 @@ def run_config_gui(pipeline_callback=None):
         else localcat_show())
     localcat_show()
 
+    # v5.3: standard-field photometry (Stetson) - link kept here for downloads
+    STETSON_URL = "https://www.canfar.net/storage/list/STETSON/Standards"
+    vars_dict['stetson_url'] = STETSON_URL
+    lf_std = tk.Frame(sub_astro)
+    lf_std.pack(fill="x", padx=10, pady=(0, 6))
+    tk.Label(lf_std, text="Standard fields (Stetson, BVRI - e.g. NGC 7790):", font=("Arial", 9)).pack(side=tk.LEFT, padx=(2, 4))
+    ttk.Button(lf_std, text="Open Stetson Standards Page", command=lambda: __import__('webbrowser').open(STETSON_URL)).pack(side=tk.LEFT)
+
+    def open_stetson_folder():
+        """v5.3: the Stetson folder of the local catalogue folder (created if missing) - save the
+        downloaded .pos and .pho files of a field there; they are used automatically."""
+        cfg_ = _lcat.get_config()
+        d_ = (cfg_.get('catalogs', {}).get('STETSON') or {}).get('path')
+        if not d_:
+            root_ = cfg_.get('root')
+            if not root_:
+                messagebox.showinfo("Stetson standard fields", "Choose the local catalogue folder first (above).")
+                return
+            d_ = os.path.join(root_, "Stetson")
+            os.makedirs(d_, exist_ok=True)
+        open_path(d_)
+    ttk.Button(lf_std, text="Open Stetson Folder", command=open_stetson_folder).pack(side=tk.LEFT, padx=4)
+    tk.Label(lf_std, text=STETSON_URL, fg="#1a3a5f", font=("Arial", 8)).pack(side=tk.LEFT, padx=6)
+
     # Filter Keyword Mapping
     lf_map = tk.LabelFrame(sub_astro, text="Filter Keyword Mapping")
     lf_map.pack(fill="x", padx=10, pady=10)
-    tk.Label(lf_map, text="Define keywords in your FITS headers that identify the B, V and L filters.", 
+    tk.Label(lf_map, text="Define keywords in your FITS headers that identify the U, B, V, R, I and L filters.", 
               fg="#555", font=("Arial", 8, "italic")).grid(row=0, column=0, columnspan=4, padx=10, pady=(0, 10))
     add_entry(lf_map, "B-Filter Keyword:", "filter_b_keyword", "Bmag", 1, col_offset=0, vtype=str)
     add_entry(lf_map, "V-Filter Keyword:", "filter_v_keyword", "Vmag", 1, col_offset=1, vtype=str)
     add_entry(lf_map, "L-Filter Keyword:", "filter_l_keyword", "L", 2, col_offset=0, vtype=str)
+    # v5.3: Johnson-Cousins U, R, I (e.g. MWT Baader UBVRI); RGB filters ('Red', 'Blue') are not these
+    add_entry(lf_map, "U-Filter Keyword:", "filter_u_keyword", "U", 2, col_offset=1, vtype=str)
+    add_entry(lf_map, "R-Filter Keyword:", "filter_r_keyword", "R", 3, col_offset=0, vtype=str)
+    add_entry(lf_map, "I-Filter Keyword:", "filter_i_keyword", "I", 3, col_offset=1, vtype=str)
     tk.Label(lf_map, text="L (luminance) is used for light curves (Light Curves, Field Variables): magnitudes on the V scale "
-                          "of the comparison stars; 'L', 'Lum', 'Luminance' are recognised automatically.",
-             fg="#555", font=("Arial", 8, "italic"), wraplength=600, justify=tk.LEFT).grid(row=3, column=0, columnspan=4, sticky=tk.W, padx=10)
+                          "of the comparison stars; 'L', 'Lum', 'Luminance' are recognised automatically. "
+                          "U, R, I = Johnson-Cousins (also 'Rc', 'Ic', 'Bessell R', ...); RGB filters ('Red', 'Green', 'Blue') "
+                          "and Sloan filters ('Sloan r', \"r'\") are never taken for them.",
+             fg="#555", font=("Arial", 8, "italic"), wraplength=600, justify=tk.LEFT).grid(row=4, column=0, columnspan=4, sticky=tk.W, padx=10)
 
     # Region Selection (from old TAB 1)
     lf_filt = tk.LabelFrame(sub_astro, text="Region Selection")
@@ -3964,6 +4021,8 @@ def run_config_gui(pipeline_callback=None):
     add_check(lf_pipe_cfg, "Run Star Detection (DAOStarFinder)", "run_star_detection", True, 0, col_offset=0)
     add_check(lf_pipe_cfg, "Perform Zero-Point Calibration", "run_new_calibration", True, 0, col_offset=1)
     add_check(lf_pipe_cfg, "Run Positional Shift Analysis", "run_shift_analysis", False, 1, col_offset=0)
+    # v5.3: multi-frame photometry instead of stacking
+    add_check(lf_pipe_cfg, "Combine frames of the same filter and field (weighted mean per star)", "combine_frames", True, 1, col_offset=1)
     
     tk.Label(lf_pipe_cfg, text="* Tip: Disable 'ZP Calibration' if using pre-calibrated magnitudes.", fg="#555", font=("Arial", 8, "italic")).grid(row=2, column=0, columnspan=4, sticky=tk.W, padx=10, pady=(2, 5))
 
@@ -4699,8 +4758,15 @@ def run_config_gui(pipeline_callback=None):
                     
                 star = stars[match_idx]
                 filt = ts_filter_var.get().upper()
-                mag = star['B_mag'] if filt == 'B' else star['V_mag']
+                from python.calibration import band_mag
+                mag = band_mag(star, filt)           # v5.3: U/B/V/R/I; L and others -> V
                 bv = star['B_mag'] - star['V_mag']
+                if not np.isfinite(bv):
+                    bv = 0.0
+                if not np.isfinite(mag):
+                    ts_status_var.set(f"{cat_name} has no {filt} magnitude for this star "
+                                      f"({'U: Landolt or a standard-field list' if filt == 'U' else 'try another catalogue'}).")
+                    return
                 
                 mag_v.set(round(mag, 3))
                 bv_v.set(round(bv, 3))
@@ -5022,7 +5088,7 @@ def run_config_gui(pipeline_callback=None):
         """Catalogue V/B for the AAVSO sequence stars (cat_v, cat_b, cat_match) - local copy first."""
         from python.calibration import fetch_online_catalog
         cat_map = {"ATLAS refcat2": "ATLAS", "APASS DR9": "APASS",
-                   "Landolt Standard Star Catalogue": "LANDOLT", "GAIA_DR3": "GAIA_DR3"}
+                   "Landolt Standard Star Catalogue": "LANDOLT", "Stetson Standard Fields": "STETSON", "GAIA_DR3": "GAIA_DR3"}
         internal_cat_name = cat_map.get(cat_name, "ATLAS")
         try:
             center_ra = stars[0]['ra']
@@ -5040,6 +5106,8 @@ def run_config_gui(pipeline_callback=None):
                         s['cat_v'] = match.get('V_mag', np.nan)
                         s['cat_b'] = match.get('B_mag', np.nan)
                         s['cat_match'] = True
+                        from python.calibration import band_mag as _bm      # v5.3: U/R/I for those bands
+                        s['cat_mags'] = {b_: _bm(match, b_) for b_ in ('U', 'R', 'I')}
                     else:
                         s['cat_v'] = np.nan; s['cat_b'] = np.nan; s['cat_match'] = False
                 return True
@@ -5174,6 +5242,7 @@ def run_config_gui(pipeline_callback=None):
                 return
                 
             count = 0
+            no_band = []                                 # v5.3: stars without a U/R/I catalogue value
             from astropy.coordinates import SkyCoord
             import astropy.units as u
             use_catalog = (source_var.get() == "catalog")
@@ -5193,10 +5262,19 @@ def run_config_gui(pipeline_callback=None):
                     b_to_use = star_data['cat_b']
                     src_label = cat_name.split()[0] # Short name
                 
+                # v5.3: U/R/I - the AAVSO chart values here are B and V only -> catalogue value of the matched star
+                lc_band = ts_filter_var.get().upper()
+                if lc_band in ('U', 'R', 'I'):
+                    m_ = (star_data.get('cat_mags') or {}).get(lc_band, np.nan)
+                    if not np.isfinite(m_):
+                        no_band.append(star_data['auid'])
+                        continue
+                    band_to_use, src_label = m_, cat_name.split()[0]
+                else:
+                    # v4.23: B light curves need the B magnitudes of the comparison stars (V and L use V)
+                    band_to_use = b_to_use if lc_band == 'B' else v_to_use
                 vars_dict[f"ts_ref_{count}_name"][0].set(star_data['auid'])
-                # v4.23: B light curves need the B magnitudes of the comparison stars (V and L use V)
-                use_b = ts_filter_var.get().upper() == 'B'
-                vars_dict[f"ts_ref_{count}_mag"][0].set(b_to_use if use_b else v_to_use)
+                vars_dict[f"ts_ref_{count}_mag"][0].set(band_to_use)
                 vars_dict[f"ts_ref_{count}_bv"][0].set(round(b_to_use - v_to_use, 3))
                 vars_dict[f"ts_ref_{count}_ra"][0].set(star_data['ra'])
                 vars_dict[f"ts_ref_{count}_dec"][0].set(star_data['dec'])
@@ -5213,7 +5291,10 @@ def run_config_gui(pipeline_callback=None):
             tidy_numbers()
             left_out = len(selected_items) - count
             ts_status_var.set(f"Imported {count} stars to ensemble."
-                              + (f" {left_out} not imported (max. {TS_MAX_REFS} rows)." if left_out > 0 else ""))
+                              + (f" {len(no_band)} without a {ts_filter_var.get()} magnitude in {cat_name} left out."
+                                 if no_band else "")
+                              + (f" {left_out - len(no_band)} not imported (max. {TS_MAX_REFS} rows)."
+                                 if left_out - len(no_band) > 0 else ""))
             pop.destroy()
             
         btn_frame = ttk.Frame(pop)
@@ -5724,7 +5805,7 @@ def run_config_gui(pipeline_callback=None):
         flux_per_second = bool(ts_per_second_var.get()) and lc_mode == "raw"
         lc_stack_mode = vars_dict["stack_mode"][0].get() if "stack_mode" in vars_dict else "average"
         try:
-            lc_k_coeff = float(vars_dict["extinction_kb" if ts_filter_var.get().upper() == "B" else "extinction_kv"][0].get())
+            lc_k_coeff = extinction_k(ts_filter_var.get())
         except (KeyError, tk.TclError, ValueError):
             lc_k_coeff = 0.2
         try:
@@ -6931,6 +7012,10 @@ def run_config_gui(pipeline_callback=None):
                     'annulus_width': float(vars_dict["annulus_width"][0].get()),
                     'filter_v_keyword': vars_dict["filter_v_keyword"][0].get(),
                     'filter_b_keyword': vars_dict["filter_b_keyword"][0].get(),
+                    'filter_l_keyword': vars_dict["filter_l_keyword"][0].get() if "filter_l_keyword" in vars_dict else "L",   # v5.3
+                    'filter_u_keyword': vars_dict["filter_u_keyword"][0].get() if "filter_u_keyword" in vars_dict else "U",   # v5.3
+                    'filter_r_keyword': vars_dict["filter_r_keyword"][0].get() if "filter_r_keyword" in vars_dict else "R",   # v5.3
+                    'filter_i_keyword': vars_dict["filter_i_keyword"][0].get() if "filter_i_keyword" in vars_dict else "I",   # v5.3
                 }
                 # v4.15: pass the configured catalogue and the matching default ZP
                 dm_band = band_of(loaded_files[int(selected_iids[0])].get('filter', ''))
@@ -7166,6 +7251,10 @@ def run_config_gui(pipeline_callback=None):
     lf_ext.pack(fill="x", padx=10, pady=10)
     add_entry(lf_ext, "k_V (Visual):", "extinction_kv", 0.20, 0)
     add_entry(lf_ext, "k_B (Blue):", "extinction_kb", 0.35, 1)
+    # v5.3: further Johnson-Cousins bands (typical values; L uses k_V)
+    add_entry(lf_ext, "k_U:", "extinction_ku", 0.55, 0, col_offset=1)
+    add_entry(lf_ext, "k_R:", "extinction_kr", 0.12, 1, col_offset=1)
+    add_entry(lf_ext, "k_I:", "extinction_ki", 0.08, 2, col_offset=1)
 
     # Observer Information (Global)
     lf_obs = tk.LabelFrame(sub_ops, text="Observer Information")
@@ -7659,7 +7748,7 @@ def run_config_gui(pipeline_callback=None):
                 sky_noise_factor=float(vars_dict["sky_noise_factor"][0].get()) if "sky_noise_factor" in vars_dict else 1.0,
                 coeff_term=float(ts_coeff_var.get()) if ts_do_trans_var.get() else 0.0)
             try:
-                settings['k_coeff'] = float(vars_dict["extinction_kb" if filt == "B" else "extinction_kv"][0].get())
+                settings['k_coeff'] = extinction_k(filt)
             except (KeyError, tk.TclError, ValueError):
                 settings['k_coeff'] = 0.2
         except (tk.TclError, ValueError) as e:

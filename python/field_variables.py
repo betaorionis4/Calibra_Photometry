@@ -521,7 +521,8 @@ def choose_catalog_comparisons(target, catalog, variables=(), wcs=None, shape=No
     import astropy.units as u
     if not catalog:
         return [], None, None, None
-    mag_key = 'B_mag' if str(band).upper() == 'B' else 'V_mag'
+    from python.calibration import BAND_KEYS
+    mag_key = BAND_KEYS.get(str(band).upper(), 'V_mag')      # v5.3: U/B/V/R/I; L and others -> V
     cra = np.array([c['ra_deg'] for c in catalog], float)
     cdec = np.array([c['dec_deg'] for c in catalog], float)
     cm = np.array([c.get(mag_key, np.nan) for c in catalog], float)

@@ -71,19 +71,58 @@ _L_NAMES = ('L', 'LMAG', 'L_MAG', 'LUM', 'LUMINANCE', 'LUMINANCEFILTER', 'LRGB_L
             'UVIR-CUT', 'UV-IR-CUT', 'UVIRCUTFILTER')
 
 
-def classify_band(filt, v_key="Vmag", b_key="Bmag", l_key="L"):
+BANDS = ('U', 'B', 'V', 'R', 'I')       # v5.3: Johnson-Cousins bands Calibra calibrates
+# names that are NOT Johnson-Cousins although they contain a band letter
+_NOT_JC = re.compile(r"SLOAN|SDSS|PAN-?STARRS|\bPS1\b|'|\bRED\b|\bGREEN\b|\bBLUE\b|H-?ALPHA|\bHA\b|OIII|SII|"
+                     r"\bRP\b|\bGP\b|\bIP\b|\bUP\b|\bZP\b|\bSR\b|\bSI\b|\bSU\b|\bSG\b|\bSZ\b")
+
+
+def _classify_uri(f, u_key, r_key, i_key):
+    """v5.3: 'U', 'R', 'I' or None for an upper-case filter name (Johnson-Cousins only;
+    MWT 'Red' is the RGB red filter, 'Sloan r' / "r'" are Sloan filters)."""
+    keys = {'U': str(u_key or '').strip().upper(), 'R': str(r_key or '').strip().upper(),
+            'I': str(i_key or '').strip().upper()}
+    for b, k in keys.items():                   # 1. exact keyword
+        if k and f == k:
+            return b
+    if _NOT_JC.search(f):
+        return None
+    if f in ('U', 'R', 'I', 'RC', 'IC', 'RJ', 'IJ'):  # 2. single letter / Cousins Rc, Ic
+        return f[0]
+    hits = [b for b, k in keys.items() if k and len(k) >= 2 and k in f]   # 3. keyword contained
+    if len(hits) == 1:
+        return hits[0]
+    tokens = [t for t in _SPLIT.split(f) if t]  # 4. separate word: 'Baader R', 'Johnson-U', 'Cousins Ic'
+    found = {t[0] for t in tokens if t in ('U', 'R', 'I', 'RC', 'IC')}
+    if len(found) == 1:
+        return found.pop()
+    for prefix in ('JOHNSON', 'BESSELL', 'BESSEL', 'COUSINS'):   # 5. JohnsonU / BessellR / CousinsI
+        if f.startswith(prefix) and f[len(prefix):] in ('U', 'R', 'I', 'RC', 'IC'):
+            return f[len(prefix)]
+    return None
+
+
+def classify_band(filt, v_key="Vmag", b_key="Bmag", l_key="L", u_key="U", r_key="R", i_key="I"):
     """
-    v4.23: like classify_filter, but also recognises the luminance (L) filter:
-    'V', 'B', 'L' or None. L = the user's L keyword (Settings), or names such as
-    'L', 'Lum', 'Luminance', 'UV/IR-cut' (also as a separate word, e.g. 'Baader L').
+    v4.23: like classify_filter, but also recognises the luminance (L) filter.
+    v5.3: also the Johnson-Cousins U, R, I filters. Returns 'U', 'B', 'V', 'R', 'I', 'L' or None.
+    L = the user's L keyword (Settings), or names such as 'L', 'Lum', 'Luminance',
+    'UV/IR-cut' (also as a separate word, e.g. 'Baader L'). RGB filters ('Red', 'Green',
+    'Blue') and Sloan filters ('Sloan r', "r'") are not Johnson-Cousins bands (None).
     classify_filter itself is unchanged (it is used where only B/V make sense).
     """
-    band = classify_filter(filt, v_key, b_key)
-    if band:
-        return band
     f = str(filt or '').strip().upper()
     if not f:
         return None
+    uri = _classify_uri(f, u_key, r_key, i_key)
+    if uri and any(str(k or '').strip().upper() == f for k in (u_key, r_key, i_key)):
+        return uri                             # the user's own U/R/I keyword wins
+    if not _NOT_JC.search(f) or f in (str(v_key or '').upper(), str(b_key or '').upper()):
+        band = classify_filter(filt, v_key, b_key)
+        if band:
+            return band
+    if uri:
+        return uri
     lk = str(l_key or '').strip().upper()
     if lk and (f == lk or (len(lk) >= 2 and lk in f)):
         return 'L'

@@ -27,6 +27,14 @@ from scipy.spatial import cKDTree
 from python.calibration import get_cached_catalog, save_to_cache, fetch_online_catalog, get_vsx_stars
 from python.gui_utils import add_copy_context_menu, SelectableLabel
 
+
+
+def _band_mag_or_none(star, band):
+    """v5.3: catalogue magnitude in band (U/B/V/R/I) or None if the catalogue has none."""
+    from python.calibration import band_mag
+    v = band_mag(star, band)
+    return float(v) if np.isfinite(v) else None
+
 class FITSViewer:
     """
     An interactive FITS image viewer with star inspection, Gaussian fitting,
@@ -840,12 +848,15 @@ class FITSViewer:
             return np.nan
 
     def _band(self):
-        """'B' or 'V' for this image, using the central classifier and the
-        filter keywords from Settings (passed in the viewer config)."""
-        from python.filters import filter_band
-        return filter_band(self.header.get('FILTER', 'V'),
-                           self.config.get('filter_v_keyword', 'Vmag'),
-                           self.config.get('filter_b_keyword', 'Bmag'))
+        """'U', 'B', 'V', 'R' or 'I' for this image (v5.3; before 'B'/'V'), using the central
+        classifier and the filter keywords from Settings (passed in the viewer config).
+        L and unknown filters -> 'V' (V scale)."""
+        from python.filters import classify_band
+        c = self.config
+        b = classify_band(self.header.get('FILTER', 'V'), c.get('filter_v_keyword', 'Vmag'),
+                          c.get('filter_b_keyword', 'Bmag'), c.get('filter_l_keyword', 'L'),
+                          c.get('filter_u_keyword', 'U'), c.get('filter_r_keyword', 'R'), c.get('filter_i_keyword', 'I'))
+        return b if b in ('U', 'B', 'V', 'R', 'I') else 'V'
 
     def _selection_signature(self):
         """Compact description of the current star selection (roles + positions)."""
@@ -1394,7 +1405,7 @@ class FITSViewer:
             'dec_deg': cat_star['dec_deg'],
             'ra_hms': c_ref.ra.to_string(unit='hour', sep=':', precision=1, pad=True),
             'dec_dms': c_ref.dec.to_string(unit='deg', sep=':', precision=1, alwayssign=True, pad=True),
-            'cat_mag': cat_star.get('B_mag') if self._band() == 'B' else cat_star.get('V_mag'),
+            'cat_mag': _band_mag_or_none(cat_star, self._band()),     # v5.3: magnitude in the image's band
             'cat_bv': cat_star.get('B_V') or (cat_star.get('B_mag') - cat_star.get('V_mag') if cat_star.get('B_mag') is not None and cat_star.get('V_mag') is not None else 0.5),
             'inst_mag': inst_mag,
             'is_variable': cat_star.get('is_variable', False),

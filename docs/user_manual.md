@@ -20,7 +20,7 @@ Version 4.12 (May 25, 2026) has improved data mining accuracy by implementing ce
 Version 4.13 (May 28, 2026) implements immediate WCS projected variable star markings in the FITS Viewer, adds dynamic Max Mag magnitude limits and Min Amp filters to FITS Viewer variable markings.
 Version 4.14 (November 4, 2026) adds selectable **Light Curve Modes**: besides calibrated magnitudes, light curves can now be produced as **Raw ADU** (target only, no reference or check stars needed) or as **Relative flux** (reference stars used only through their measured ADU, catalogue magnitudes ignored), all with propagated uncertainties (see Section 6.6).
 Version 4.27 (November 7, 2026) builds master bias/flat (and optional dark) frames from a folder of calibration frames, selects the matching masters automatically and calibrates on the fly or into files (Section 3.3).
-Version 5.2 (November 28, 2026): new tab *AAVSO Data* - observations downloaded from the AAVSO International Database: plot, compare with own light curves, send to Period Analysis (Section 7b2). Version 5.1 (November 28, 2026): up to 20 comparison stars in the Light Curves tab, with *+ Add Star*, *Reset* and *Remove* per row (Section 6.1). Version 5.0.1 (November 18, 2026): no more `FITSFixedWarning` messages; the original Landolt CDS tables are read from the local catalogue folder; known variables come from the local GCVS list before VizieR when *Prefer local catalogues* is on; local catalogue copies that cannot be read are skipped (Section 3.6a); local GCVS lists load in about 1 s instead of about 30 s. Version 4.46 (November 17, 2026) puts the offline catalogues first: local copy, cache of earlier queries, then the local ATLAS-RefCat2 copy in place of a catalogue that is not available locally, and only then VizieR (Section 3.6a). Version 4.45 (November 15, 2026) reads local ATLAS-RefCat2 tiles completely (before, tiles whose first star had hexadecimal flags were skipped). Version 4.26 (November 7, 2026) uses local copies of the catalogues (ATLAS-RefCat2, Gaia DR3, APASS, VSX, a GCVS list) and goes online only for what is not available locally (Section 3.6a); Field Variables adds the variables of a local GCVS list automatically (Section 7a).
+Version 5.4 (November 28, 2026): Stetson standard fields from a local folder (e.g. NGC 7790, U B V R I); several frames of the same filter and field combined per star instead of stacking (Section 4.1). Version 5.3 (November 28, 2026): Johnson-Cousins **U, R, I** filters recognised and calibrated in their own band (catalogue magnitudes from Landolt, RefCat2/Gaia, APASS), extinction k_U/k_R/k_I, filter keywords; RGB 'Red'/'Blue' kept apart (Section 3.4). Version 5.2 (November 28, 2026): new tab *AAVSO Data* - observations downloaded from the AAVSO International Database: plot, compare with own light curves, send to Period Analysis (Section 7b2). Version 5.1 (November 28, 2026): up to 20 comparison stars in the Light Curves tab, with *+ Add Star*, *Reset* and *Remove* per row (Section 6.1). Version 5.0.1 (November 18, 2026): no more `FITSFixedWarning` messages; the original Landolt CDS tables are read from the local catalogue folder; known variables come from the local GCVS list before VizieR when *Prefer local catalogues* is on; local catalogue copies that cannot be read are skipped (Section 3.6a); local GCVS lists load in about 1 s instead of about 30 s. Version 4.46 (November 17, 2026) puts the offline catalogues first: local copy, cache of earlier queries, then the local ATLAS-RefCat2 copy in place of a catalogue that is not available locally, and only then VizieR (Section 3.6a). Version 4.45 (November 15, 2026) reads local ATLAS-RefCat2 tiles completely (before, tiles whose first star had hexadecimal flags were skipped). Version 4.26 (November 7, 2026) uses local copies of the catalogues (ATLAS-RefCat2, Gaia DR3, APASS, VSX, a GCVS list) and goes online only for what is not available locally (Section 3.6a); Field Variables adds the variables of a local GCVS list automatically (Section 7a).
 Version 4.25 (November 7, 2026) adds an editable, savable phase-plot window and moves the plot selector above the plots (Section 7b.6).
 Version 4.24 (November 6, 2026) extends the Period Analysis with a fit-quality check, residuals vs time, times of maximum and the O–C diagram (Section 7b.6); a detailed practical guide is in `docs/period_analysis_guide.md`.
 Version 4.23 (November 6, 2026) adds L (luminance) light curves (Section 3.4), reads target lists exported from GCVS searches of the SAAF variable-star section (Section 7a) and lets you choose the curve in the phase plot (Section 7b.5).
@@ -187,7 +187,24 @@ Calibra reads the `FILTER` keyword from the FITS header and classifies it as **V
 3. The keyword (≥ 2 characters) is contained in the filter name (e.g. `Vmag_2`).
 4. The filter name contains `V` or `B` as a separate word (e.g. `Bessell V`, `Baader V`, `Johnson-B`).
 
-Anything else (e.g. `L`, `R`, `Master_L`) is *other*: such files are skipped by the batch calibration (no matching flat), their zero point is not stored as a default, and the pipeline calibrates them against catalogue V magnitudes with a warning.
+Anything else (e.g. `L`, `Red`, `Master_L`) is *other*: such files are skipped by the batch calibration (no matching flat), their zero point is not stored as a default, and the pipeline calibrates them against catalogue V magnitudes with a warning.
+
+**U, R, I (Johnson-Cousins, v5.3).** Calibra also recognises the **U**, **R** and **I** filters of a photometric UBVRI set (e.g. the Baader UBVRI filters of the MWT): the *U-/R-/I-Filter Keyword* in *Settings → Filter Keyword Mapping* (defaults `U`, `R`, `I`), the plain letters, Cousins `Rc`/`Ic`, and names such as `Johnson U`, `Bessell R`, `Baader I`, `Cousins Ic`, `BessellR`. **RGB filters** (`Red`, `Green`, `Blue`, `Tri-Color Red`) and **Sloan filters** (`Sloan r`, `r'`, `SR`) are never taken for Johnson-Cousins bands. Such frames are
+- calibrated in the pipeline against catalogue magnitudes **in their own band** (before: against V); only reference stars with a magnitude in that band are used, and if the catalogue has none (e.g. U with ATLAS-RefCat2) Calibra says so and applies the default zero point;
+- offered as light-curve filters (comparison stars get their catalogue magnitude in that band with *Fetch*; *Get AAVSO Ref Stars* takes the U/R/I value of the matching catalogue star, because the AAVSO chart values used here are B and V only; AAVSO codes U, R, I);
+- given their own extinction coefficients *k_U*, *k_R*, *k_I* (*Settings → Atmospheric Extinction*; typical defaults 0.55, 0.12, 0.08 - adjust to your site).
+
+Catalogue magnitudes for U, R, I (checked against the Landolt standards, see 3.6):
+
+| Catalogue | U | R, I |
+| :--- | :--- | :--- |
+| Landolt (local CDS tables) | B + (U−B) | V − (V−R), V − (V−I) |
+| ATLAS-RefCat2 | – | from its **Gaia** G, BP, RP (Riello et al. 2021); Pan-STARRS g, r, i (Tonry et al. 2012) if Gaia is missing |
+| Gaia DR3 | – | Riello et al. 2021 |
+| APASS DR10 | – | from Sloan r, i (Lupton 2005) - approximate |
+| own list / standard-field file | column `U` | columns `Rc`/`Ic` (or `Cousins_R`, ...) |
+
+Transformation coefficients for U, R, I (colour terms) follow in a later version; until then U/R/I magnitudes are on the catalogue scale without colour correction (like B and V without *Apply Color Transformation*).
 
 **L (luminance) light curves (v4.23).** For light curves (Light Curves and Field Variables tabs) a third band **L** is recognised: the *L-Filter Keyword* in *Settings → Filter Keyword Mapping* (default `L`) and names such as `L`, `Lum`, `Luminance`, `Lmag`, `Baader L`, `UV/IR-cut`. Choose `L` as the light-curve filter.
 - *Relative flux* and *Raw ADU* light curves work exactly as for V or B - often the best choice for L data (periods, times of minimum, amplitudes in the instrumental system).
@@ -237,6 +254,10 @@ Based on **GAIA DR3 Documentation,Table 5.9**, which provides coefficients for V
 - $B = G - 0.01448 + 0.6874 \cdot C + 0.3604 \cdot C^2 - 0.06718 \cdot C^3 + 0.006061 \cdot C^4$
 - *where $C = G_{BP} - G_{RP}$*
 
+**U, R, I from the catalogues - checked against Landolt (v5.3).** Conversions to Johnson-Cousins were compared with the Landolt standards that lie in the local ATLAS-RefCat2 copy (883 stars, median difference / scatter per star): from Gaia G, BP, RP (Riello et al. 2021) R +0.008 / 0.022, I −0.008 / 0.026; from Pan-STARRS g, r, i (Tonry et al. 2012) R +0.023 / 0.022, I +0.017 / 0.024 - Calibra therefore takes R and I from the Gaia part of RefCat2. V and B from g, r (Kostov & Bonev 2017, used since v4.x) +0.009 / 0.023 and −0.007 / 0.039. APASS DR10 (38 Landolt stars in its local files): V −0.03, B +0.03; R and I from Sloan r, i −0.04 and −0.08 (approximate). U is only available from Landolt (and standard-field lists).
+
+**Standard fields.** *Settings → Astro & Catalog* has a button that opens Stetson's photometric standard fields (BVRI, e.g. NGC 7790): https://www.canfar.net/storage/list/STETSON/Standards
+
 ## 3.6a Local copies of the catalogues (v4.26)
 
 Catalogue queries over the internet take time and need a connection. Calibra can use local copies instead. Put them into **one folder with one subfolder per catalogue** and select that folder once: *Settings → Astro & Catalog → Reference Catalog Selection → Local catalogue folder → Browse Folder…*. Calibra finds the subfolders itself and remembers the choice (`config/local_catalogs.json` in the user folder), also for the next start. *Rescan* repeats the search (e.g. after adding a catalogue). The box below shows what was found.
@@ -248,6 +269,7 @@ Catalogue queries over the internet take time and need a connection. Calibra can
 | APASS DR9 / DR10 | folder name containing `apass`, or columns `Johnson_V`/`Johnson_B` | tables with RA/Dec and V, B (`radeg, decdeg, Johnson_V, Johnson_B` or `RAJ2000, DEJ2000, Vmag, Bmag`); the CSV files of the APASS DR10 download page (`Johnson_V (V)` …, missing values `NA`) since v4.31 |
 | AAVSO VSX (optional) | folder name containing `vsx` | table with name, RA, Dec, type, max, min, period |
 | Landolt (optional) | folder name containing `landolt` | the original CDS tables as downloaded (v5.0.1): raw `table2.dat` with its `ReadMe` in the same folder, or VizieR/CDS downloads starting with `#Table:` (columns separated by `|`); one subfolder per publication (e.g. `1992`, `2009`, `2013`) - or a table with RA, Dec, V, B−V |
+| Stetson standard fields (v5.4) | folder name containing `stetson` | the `.pos` and `.pho` file of each field as downloaded from Stetson's standards page (*Settings → Astro & Catalog → Open Stetson Standards Page*; *Open Stetson Folder* opens this folder). Every pair in the folder is used - fields added later are found automatically. U, B, V, R, I; a value only with ≥ 5 nights and σ ≤ 0.02 mag, stars with a variability index > 0.1 left out. Choose *Stetson Standard Fields* as reference catalogue; outside the fields the local ATLAS-RefCat2 copy is used |
 | GCVS list (optional) | file name containing `gcvs` (in the folder itself or in a `GCVS` subfolder) | same format as the target lists of Field Variables, e.g. the GCVS export of the SAAF variable-star section (`GCVS_selected.csv`) |
 
 RA/Dec columns are recognised under the usual names (`ra`, `RA_ICRS`, `RAJ2000`, `radeg`, …; `dec`, `DE_ICRS`, `DEJ2000`, `decdeg`, …) and must be in degrees. Folders with other names are recognised from the column names of their files.
@@ -350,6 +372,18 @@ A specialized post-processing tool for deriving instrumental **Color Terms**.
 - **Reporting**: Generates a regression report and three diagnostic plots showing color residuals and the statistical cleaning process.
 
 ---
+
+### 4.1 Combining several frames of the same filter (v5.4)
+
+With *Combine frames of the same filter and field (weighted mean per star)* (Analysis & Calibration → Pipeline Configuration, on by default) the pipeline combines the results of all selected frames that have the same band and pointing (centres within 10′) - **instead of stacking the images** (e.g. in Siril):
+
+1. every frame is measured on its own as before (star detection, centroids, WCS positions, aperture photometry - no fixed x, y);
+2. the stars are matched between the frames by position;
+3. each frame is put on the scale of a reference frame (the one with the most good stars): its offset is the weighted median of the magnitude differences of the stars measured well in both (absorbs exposure time, transparency, airmass and aperture differences); the console lists exposure, airmass, number of good stars and offset ± error of every frame;
+4. per star the good measurements (not saturated, not blended, below the peak limit) are averaged with weights 1/σ² (σ includes the offset error and 0.005 mag); measurements more than 3σ from the weighted median are rejected (from 3 frames on); the error is the larger of the formal error and the scatter between the frames;
+5. the combined list is calibrated against the reference catalogue like a frame and saved as `combined_<object>_<band>_<n>frames_<date>.csv` (pipeline format plus `n_frames`, `n_measured`, `n_rejected`, `chi2`, `frames_used`).
+
+Frames with the same exposure time are all used (the same signal-to-noise gain as a stack, without resampling the images); with different exposure times a bright star saturated in the long frames comes from the short ones and a faint star is dominated by the long ones. The combined B and V lists are entered automatically as the B/V inputs of the colour-coefficient fit and Differential Photometry (they come last in the run). Example (MWT, SA 92, 10/30/60 s): V from 3 frames - 1218 stars (85 in all three frames), zero point from 29 Landolt stars, calibrated − Landolt median −0.002 mag.
 
 ## 5. Differential Photometry
 

@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.2 — 2026-11-28  
+**Version:** 5.4 — 2026-11-28  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,15 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.4 (2026-11-28)
+
+- **Stetson standard fields** (e.g. NGC 7790, U B V R I) are read from a `Stetson` folder in the local catalogue folder - every downloaded field is used, only good standard values.
+- **Several frames of the same filter and field are combined per star** (weighted mean with outlier rejection, frame offsets measured from the stars) instead of stacking the images; the combined B/V lists feed the colour fit and Differential Photometry.
+
+## What's new in v5.3 (2026-11-28)
+
+- Johnson-Cousins **U, R, I** filters (e.g. the MWT's UBVRI set) are recognised and calibrated in their own band, in the pipeline and in light curves; RGB filters ('Red', 'Blue') and Sloan filters are kept apart. Catalogue magnitudes for U (Landolt) and R, I (Landolt; RefCat2 via its Gaia photometry; APASS) - checked against 883 Landolt standards. Extinction k_U, k_R, k_I.
 
 ## What's new in v5.2 (2026-11-28)
 

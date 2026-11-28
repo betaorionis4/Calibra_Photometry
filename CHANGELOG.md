@@ -4,6 +4,44 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.4] — 2026-11-28 — Stetson standard fields, combining frames (step B)
+
+Changed files: `python/multiframe.py` (new), `calibra.py`, `python/local_catalogs.py`, `python/calibration.py`, `gui.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- **Stetson standard fields** as a local catalogue (`local_catalogs.stetson_stars`, `stetson_fields`): a folder with `stetson` in its name in the catalogue folder (Stephan: `C:\Astro\Catalogues\Stetson`), each field a `.pos` + `.pho` pair as downloaded from https://www.canfar.net/storage/list/STETSON/Standards; every pair is used (fields added later automatically; also added to an existing configuration without a rescan); band order from the `.pho` header; a value only with ≥ 5 nights and σ ≤ 0.02 mag, stars with variability index > 0.1 left out. Reference catalogue *Stetson Standard Fields* (local only; outside the fields the local RefCat2 copy). NGC 7790: 444 standards (U 166, B 391, V 444, R 443, I 389); 317 with V < 18 used as reference stars. *Settings*: *Open Stetson Folder* next to *Open Stetson Standards Page* (CANFAR's file services do not answer automated downloads - 404/503 - so fields are downloaded with the browser).
+- **Multi-frame photometry** (`python/multiframe.py`, `calibra.combine_processed`): option *Combine frames of the same filter and field (weighted mean per star)* in the pipeline configuration (default on). Frames with the same band and pointing (≤ 10′, RA 0/360 handled) are combined: stars matched by position, frame offsets to the reference frame (most good stars) from the weighted median of the common good stars, weighted mean per star (1/σ², σ incl. offset error and 0.005 mag floor) without saturated/blended/over-peak measurements, rejection > 3σ from the weighted median (≥ 3 frames), error = max(formal, scatter). Output `combined_<object>_<band>_<n>frames_<date>.csv` in the pipeline format plus `n_frames`, `n_measured`, `n_rejected`, `chi2`, `frames_used`; calibrated against the catalogue like a frame (calibration report). Combined B/V lists become the inputs of the colour fit and Differential Photometry; run summary labels them. `process_file` also returns the FITS path.
+
+### Tests
+- `test_stetson_standard_fields` (detection, quality cuts, variability, band order, later fields, substitute, existing configuration), `test_multiframe_combination` (offsets recovered independent of the reference frame, saturated measurements and an outlier left out, single-frame star kept, errors, grouping incl. RA 0/360). An outlier test showed that clipping around the mean failed for bright stars (all points looked like outliers) - now around the weighted median. 80 unit tests pass; GUI tests pass.
+- MWT SA 92 (U 30+60 s, B and V 10+30+60 s) against the local Landolt tables: offsets B 30 s +0.443 ± 0.004 (55 stars), 10 s +1.535 ± 0.005; V 30 s +0.477, 10 s +1.154 (not simply the exposure ratios - aperture differences between frames are absorbed too). Combined B: 2115 stars (64 from 3 frames), zero point from 24 Landolt stars, scatter 0.050 (single 60 s frame 0.070), calibrated − Landolt −0.000 (robust sd 0.052); V: 1218 stars, 29 stars, −0.002 (0.038); U: 4 Landolt stars instead of 2-3 (U remains weak: zero point ~5.5 mag below B).
+
+---
+
+## [5.3] — 2026-11-28 — U, R, I filters (step A of the UBVRI plan)
+
+Changed files: `python/filters.py`, `python/calibration.py`, `python/local_catalogs.py`, `python/fits_viewer.py`, `python/field_variables.py`, `python/instruments.py`, `calibra.py`, `gui.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Background
+Stephan's MWT frames include photometric Johnson-Cousins filters (Baader U, B, V, R, I) besides RGB ('Red', 'Blue'); standard fields SA 92 (Landolt) and NGC 7790 (Stetson). Until now Calibra knew only B, V and L; U/R/I frames were calibrated against catalogue V. Plan agreed: A) bands U, B, V, R, I with catalogue magnitudes, B) multi-frame photometry instead of stacking, C) UBVRI transformation coefficients per instrument setup from standard fields (+ L to V).
+
+### Added
+- `filters.classify_band` returns 'U', 'B', 'V', 'R', 'I', 'L' or None: user keywords (*Settings → Filter Keyword Mapping*: new U-, R-, I-Filter Keyword, stored per instrument setup), plain letters, Cousins `Rc`/`Ic`, `Johnson U`, `Bessell R`, `Baader I`, `CousinsI`...; RGB (`Red`, `Green`, `Blue`, `Tri-Color Red`) and Sloan (`Sloan r`, `r'`, `SR`) are never Johnson-Cousins. `classify_filter` (B/V only) unchanged.
+- Reference stars carry `U_mag`, `R_mag`, `I_mag` (local copies, VizieR, cache files - older cache files: no value): Landolt B+(U−B), V−(V−R), V−(V−I) (the Landolt reader now keeps U−B, V−R, R−I, V−I and the number of observations); ATLAS-RefCat2 R, I from its Gaia G/BP/RP (`gaia_to_ri`, Riello et al. 2021), else Pan-STARRS g/r/i (`ps1_to_ri`, Tonry et al. 2012); Gaia DR3 Riello; APASS DR10 from Sloan r, i (`sdss_to_ri`, Lupton 2005); explicit `U`/`Rc`/`Ic` columns of own lists win. `band_mag(star, band)`, `BAND_KEYS`.
+- Extinction coefficients k_U, k_R, k_I (Settings; defaults 0.55 / 0.12 / 0.08; per instrument setup).
+- *Settings → Astro & Catalog*: button and link to Stetson's standard fields (https://www.canfar.net/storage/list/STETSON/Standards).
+
+### Changed
+- Pipeline (`calibra.py`, `match_and_calibrate`): U/R/I frames calibrated against catalogue magnitudes in their own band; L stated as V scale; only reference stars with a magnitude in the band are used (also fixes a NaN zero point when B was missing for some stars); clear message and default zero point if the catalogue has no value in that band (e.g. U with RefCat2).
+- Light Curves: *Fetch* takes the catalogue magnitude in the light-curve band (message if missing); *Get AAVSO Ref Stars* takes U/R/I from the matched catalogue star (AAVSO chart values are B/V only); extinction per band; File Manager counts U/R/I. FITS Viewer: band of the image incl. U/R/I, exported catalogue magnitude in that band. Field Variables: comparison stars in the band of the frames. AAVSO codes U, B, V, R, I (L: CV) as before.
+
+### Checked
+- Conversions against the Landolt standards in the local RefCat2 copy (883 stars; median / robust scatter): Gaia→R +0.008/0.022, Gaia→I −0.008/0.026 (used); Pan-STARRS→R +0.023/0.022, →I +0.017/0.024 (fallback); current V/B from g, r +0.009/0.023, −0.007/0.039. APASS DR10 (38 stars): V −0.032, B +0.027, R −0.044, I −0.078 (Lupton; approximate).
+- Pipeline on MWT SA 92 frames (60 s) against the local Landolt tables: B 24 stars, calibrated − Landolt median −0.002 (scatter 0.056, no colour terms yet); V 26 stars −0.003 (0.041); V against RefCat2 −0.027; U: zero point 5 mag below B, only 2 Landolt stars measurable in 60 s (U needs longer / more frames); U against RefCat2: message, default zero point.
+- Tests: `test_classify_band_ubvri`, `test_catalogue_ri_conversions` (Riello/Tonry/Lupton formulas, Landolt colours incl. negative ones, `band_mag`); `test_classify_band_luminance` updated ('R' is now Cousins R, 'Red' is not). 78 unit tests pass; GUI tests (comparison-star rows, setups, AAVSO tab) pass.
+
+---
+
 ## [5.2] — 2026-11-28 — AAVSO Data tab
 
 Changed files: `python/aavso_data.py` (new), `python/aavso_tab.py` (new), `gui.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

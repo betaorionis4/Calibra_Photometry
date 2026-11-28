@@ -21,7 +21,7 @@ from python.aperture_phot import perform_aperture_photometry
 from python.calibration import match_and_calibrate
 from python.shift_analysis import generate_shift_report
 from python.image_calibration import calibrate_image
-from python.filters import classify_filter
+from python.filters import classify_filter, classify_band
 from python import paths
 import csv
 import sys
@@ -199,15 +199,21 @@ def process_file(fits_filename, config):
 
     # 4. Zero Point Calibration
     filter_name = header.get('FILTER', 'V')
-    band = classify_filter(filter_name, config.get('filter_v_keyword', 'Vmag'), config.get('filter_b_keyword', 'Bmag'))
-    if band is None:
-        print(f"Warning: filter '{filter_name}' is not recognised as B or V (Settings > Filter mapping). "
+    # v5.3: U, B, V, R, I calibrated in their own band; L and unknown filters against V (as before)
+    band = classify_band(filter_name, config.get('filter_v_keyword', 'Vmag'), config.get('filter_b_keyword', 'Bmag'),
+                         config.get('filter_l_keyword', 'L'), config.get('filter_u_keyword', 'U'),
+                         config.get('filter_r_keyword', 'R'), config.get('filter_i_keyword', 'I'))
+    if band == 'L':
+        print(f"Filter '{filter_name}' = luminance: calibrated against catalogue V magnitudes (V scale, not transformed).")
+        band = 'V'
+    elif band is None:
+        print(f"Warning: filter '{filter_name}' is not recognised as U, B, V, R, I or L (Settings > Filter mapping). "
               f"Calibrating against catalogue V magnitudes.")
         band = 'V'
     if band == 'B':
         def_zp = config.get('default_zp_b', 24.0)
-    else:
-        def_zp = config.get('default_zp_v', 24.0)
+    else:   # U/R/I: no default of their own - only used when no catalogue star can be matched
+        def_zp = config.get(f'default_zp_{band.lower()}', config.get('default_zp_v', 24.0))
 
     output_report = os.path.join(paths.OUTPUT_DIR, f'calibration_report_{base_name}.md')
 
@@ -323,7 +329,7 @@ def process_file(fits_filename, config):
     print("Done!\n")
     if hasattr(sys.stdout, 'set_log_file'):
         sys.stdout.set_log_file(None)
-    return output_csv, filt, calc_zp, shift_stats, det_limit
+    return output_csv, filt, calc_zp, shift_stats, det_limit, fits_filename   # v5.3: FITS path for combining
 
 def run_pipeline(cfg):
     input_pattern = cfg['input_pattern']
@@ -359,7 +365,114 @@ def run_pipeline(cfg):
                 processed_results.append(res)
         if n_failed:
             print(f"\n{n_failed} of {len(files_to_process)} file(s) failed - see the messages above.")
+        if cfg.get('combine_frames', False) and len(processed_results) > 1:
+            try:
+                processed_results += combine_processed(processed_results, cfg)
+            except Exception as e:
+                import traceback
+                print(f"\nERROR while combining frames: {e}")
+                traceback.print_exc()
     return processed_results
+
+
+def _band_for_calibration(filter_name, cfg):
+    band = classify_band(filter_name, cfg.get('filter_v_keyword', 'Vmag'), cfg.get('filter_b_keyword', 'Bmag'),
+                         cfg.get('filter_l_keyword', 'L'), cfg.get('filter_u_keyword', 'U'),
+                         cfg.get('filter_r_keyword', 'R'), cfg.get('filter_i_keyword', 'I'))
+    return band
+
+
+def combine_processed(processed_results, cfg):
+    """v5.3 (step B): combine the results of frames with the same filter and pointing
+    (python/multiframe.py) - weighted mean per star instead of stacking. Returns pipeline-style
+    result tuples (csv, filter, zp, None, None) of the combined lists (groups of >= 2 frames)."""
+    from python import multiframe as mfr
+    from python.calibration import match_and_calibrate
+    frames = []
+    for res in processed_results:
+        csv_path, filt = res[0], res[1]
+        src = res[5] if len(res) > 5 else None          # FITS path (added by process_file since v5.3)
+        try:
+            hdr = fits.getheader(src) if src else {}
+        except Exception:
+            hdr = {}
+        ra_c, dec_c = mfr.frame_centre(csv_path)
+        if not np.isfinite(ra_c):
+            continue
+        frames.append({'csv': csv_path, 'fits': src, 'band_filter': filt, 'ra': ra_c, 'dec': dec_c,
+                       'object': str(hdr.get('OBJECT', '') or '').strip(), 'header': hdr,
+                       'name': os.path.splitext(os.path.basename(src or csv_path))[0],
+                       'airmass': float(hdr.get('AIRMASS', np.nan) or np.nan) if hdr else np.nan,
+                       'exptime': float(hdr.get('EXPTIME', hdr.get('EXPOSURE', np.nan)) or np.nan) if hdr else np.nan})
+    groups = mfr.group_frames(frames, lambda f: _band_for_calibration(f, cfg))
+    out = []
+    for g in groups:
+        if len(g['frames']) < 2:
+            continue
+        fr = g['frames']
+        print(f"\n=================================================================")
+        print(f"COMBINING {len(fr)} FRAMES: {g['object'] or 'field'}  band {g['band']}  "
+              f"(RA {g['ra']:.4f}, Dec {g['dec']:+.4f})")
+        print(f"=================================================================")
+        res = mfr.combine(fr, tol_arcsec=min(float(cfg.get('match_tolerance_arcsec', 2.0)), 3.0),
+                          peak_limit=cfg.get('calib_peak_limit', None))
+        ref = fr[res['ref']]
+        for k, f_ in enumerate(fr):
+            mark = "  <- reference" if k == res['ref'] else ""
+            print(f"  {f_['name'][:60]:60s} exp {f_['exptime']:6.1f} s  X {f_['airmass']:.3f}  good stars "
+                  f"{res['n_good'][k]:4d}  offset {res['offsets'][k]:+.4f} ± {res['offset_err'][k]:.4f} "
+                  f"({res['n_offset'][k]} stars){mark}")
+        stars = res['stars']
+        nf = np.array([s['n_frames'] for s in stars])
+        print(f"  {len(stars)} stars combined: " + ", ".join(f"{int((nf == k).sum())} from {k} frame(s)"
+                                                         for k in sorted(set(nf.tolist()), reverse=True)[:6]))
+        # calibrate the combined list like a frame (reference frame's header: airmass, WCS, filter)
+        hdr = ref['header']
+        filter_name = hdr.get('FILTER', ref['band_filter']) if hdr else ref['band_filter']
+        band = _band_for_calibration(filter_name, cfg)
+        band = band if band in ('U', 'B', 'V', 'R', 'I') else 'V'
+        def_zp = cfg.get('default_zp_b', 24.0) if band == 'B' else cfg.get(f'default_zp_{band.lower()}',
+                                                                              cfg.get('default_zp_v', 24.0))
+        radius = float(cfg.get('catalog_search_radius', 15.0) or 0)
+        if radius <= 0:
+            try:
+                from astropy.wcs import WCS as _WCS
+                from astropy.wcs.utils import proj_plane_pixel_scales
+                w_ = _WCS(hdr)
+                scale = float(np.mean(proj_plane_pixel_scales(w_.celestial))) * 60.0
+                radius = round(0.5 * np.hypot(hdr['NAXIS1'], hdr['NAXIS2']) * scale + 1.0, 1)
+            except Exception:
+                radius = 15.0
+        # match_and_calibrate recomputes mag_inst from net_flux: give the equivalent flux of the
+        # combined magnitude (on the reference frame's scale)
+        results = [{'id': k + 1, 'ra_deg': s['ra_deg'], 'dec_deg': s['dec_deg'], 'mag_inst': s['mag_inst'],
+                    'net_flux': 10 ** (-0.4 * s['mag_inst']), 'mag_inst_err': s['mag_inst_err'], 'snr': s['snr']}
+                   for k, s in enumerate(stars)]
+        label = "".join(ch if ch.isalnum() or ch in '-_' else '_' for ch in (g['object'] or 'field'))
+        date = str(hdr.get('DATE-OBS', '') or '')[:10] if hdr else ''
+        base = f"combined_{label}_{g['band']}_{len(fr)}frames" + (f"_{date}" if date else '')
+        zp = None
+        if cfg.get('run_new_calibration', True):
+            zp_res = match_and_calibrate(results, cfg['reference_catalog'], filter_name,
+                                         cfg.get('match_tolerance_arcsec', 2.0), default_zp=def_zp,
+                                         run_new_calibration=True,
+                                         output_report=os.path.join(paths.OUTPUT_DIR, f"calibration_report_{base}.md"),
+                                         center_ra=g['ra'], center_dec=g['dec'],
+                                         snr_threshold=cfg.get('calib_snr_threshold', 10.0),
+                                         print_to_console=cfg.get('print_detailed_calibration', False), header=hdr,
+                                         radius_arcmin=radius, band=band, peak_limit=None,
+                                         exclude_blended=False)
+            zp = zp_res[0] if zp_res else def_zp
+            for s, r in zip(stars, results):
+                s['mag_calibrated'] = r.get('mag_calibrated', np.nan)
+                s['mag_calibrated_err'] = r.get('mag_calibrated_err', np.nan)
+                s['is_variable'] = r.get('is_variable', False)
+        os.makedirs(paths.OUTPUT_DIR, exist_ok=True)
+        out_csv = os.path.join(paths.OUTPUT_DIR, base + ".csv")
+        mfr.write_combined_csv(out_csv, stars, ref['airmass'] if np.isfinite(ref['airmass']) else 1.0)
+        print(f"  Combined list: {out_csv}")
+        out.append((out_csv, filter_name, zp, None, None, None, len(fr)))
+    return out
 
 def main():
     # run_config_gui now handles its own loop and calls run_pipeline in a thread

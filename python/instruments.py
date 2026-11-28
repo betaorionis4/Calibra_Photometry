@@ -28,13 +28,14 @@ import time
 # Calibra settings (vars_dict keys) that belong to an instrument setup
 SETTING_KEYS = (
     'filter_v_keyword', 'filter_b_keyword', 'filter_l_keyword',
+    'filter_u_keyword', 'filter_r_keyword', 'filter_i_keyword',          # v5.3
     'ccd_gain', 'ccd_read_noise', 'ccd_dark_current', 'saturation_limit', 'sky_noise_factor',
     'detect_sigma', 'detect_fwhm', 'dao_sharplo', 'dao_sharphi', 'dao_roundlo', 'dao_roundhi',
     'centroid_initial_radius', 'centroid_tracking_shift', 'box_size',
     'use_flexible_aperture', 'aperture_fwhm_factor', 'annulus_inner_gap', 'annulus_width',
     'aperture_radius', 'annulus_inner', 'annulus_outer',
     'match_tolerance_arcsec', 'default_zp_v', 'default_zp_b', 'calib_snr_threshold',
-    'catalog_search_radius', 'calib_peak_limit', 'extinction_kv', 'extinction_kb',
+    'catalog_search_radius', 'calib_peak_limit', 'extinction_kv', 'extinction_kb', 'extinction_ku', 'extinction_kr', 'extinction_ki',
     'ts_lat', 'ts_lon', 'ts_coeff', 'ts_k', 'diff_tbv', 'diff_tvbv', 'diff_tbbv',
     'plate_radius', 'plate_fov', 'xy_x_min', 'xy_x_max', 'xy_y_min', 'xy_y_max',
     'cal_bias_folder', 'cal_flat_folder', 'cal_dark_folder', 'cal_frames_folder', 'cal_mode',

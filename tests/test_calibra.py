@@ -513,9 +513,44 @@ def test_classify_band_luminance():
     from python.filters import classify_band
     for f in ('L', 'Lum', 'Luminance', 'Baader L', 'Lmag', 'UV/IR-cut'):
         assert classify_band(f, 'Vmag', 'Bmag', 'L') == 'L', f
-    assert classify_band('Vmag') == 'V' and classify_band('Bmag') == 'B' and classify_band('R') is None
+    assert classify_band('Vmag') == 'V' and classify_band('Bmag') == 'B' and classify_band('Red') is None   # v5.3: 'R' is Cousins R
     assert classify_band('Clear', 'Vmag', 'Bmag', 'Clear') == 'L'          # user keyword
     assert classify_filter('L', 'Vmag', 'Bmag') is None                    # B/V-only function unchanged
+
+
+def test_classify_band_ubvri():
+    """v5.3: Johnson-Cousins U, R, I recognised; RGB ('Red', 'Blue') and Sloan filters are not."""
+    from python.filters import classify_band
+    cases = {"U": "U", "B": "B", "V": "V", "R": "R", "I": "I", "Rc": "R", "Ic": "I", "Johnson U": "U",
+             "Bessell R": "R", "Baader I": "I", "Cousins Ic": "I", "BessellR": "R", "Lum": "L",
+             "Red": None, "Green": None, "Blue": None, "Tri-Color Red": None, "Sloan r": None, "r'": None,
+             "SR": None, "Sloan i": None, "Ha": None, "OIII": None, "Clear": None, "IR": None, "Grating": None}
+    for name, want in cases.items():
+        assert classify_band(name) == want, name
+    assert classify_band("Uj", u_key="Uj") == "U" and classify_band("Astrodon-R", r_key="Astrodon") == "R"
+
+
+def test_catalogue_ri_conversions():
+    """v5.3: R, I from Gaia (Riello 2021), Pan-STARRS (Tonry 2012), Sloan (Lupton 2005), Landolt
+    colours; band_mag() picks the band (L -> V)."""
+    from python import calibration as cal
+    R, I = cal.gaia_to_ri(12.0, 12.5, 11.7)             # BP-RP = 0.8
+    c = 0.8
+    assert abs(R - (12.0 - (-0.02275 + 0.3961 * c - 0.1243 * c ** 2 - 0.01396 * c ** 3 + 0.003775 * c ** 4))) < 1e-12
+    assert abs(I - (12.0 - (0.01753 + 0.76 * c - 0.0991 * c ** 2))) < 1e-12
+    assert 11.5 < R < 12.0 and 11.0 < I < R
+    R2, I2 = cal.ps1_to_ri(12.6, 12.1, 11.9)
+    assert abs(R2 - (12.1 - 0.137 - 0.108 * 0.5 - 0.029 * 0.25)) < 1e-12
+    assert all(np.isnan(x) for x in cal.gaia_to_ri(np.nan, 1, 1) + cal.ps1_to_ri(1, None, 1) + cal.sdss_to_ri(np.nan, 1))
+    rows = [{'name': '92 409', 'vmag': '10.627', 'b-v': '1.138', 'u-b': '1.136', 'v-r': '0.734', 'v-i': '1.361',
+             '_ra': 13.8, '_dec': 0.9},
+            {'name': 'blue', 'vmag': '12.000', 'b-v': '-0.200', 'u-b': '-1.100', 'v-r': '-0.100', 'v-i': '-0.250',
+             '_ra': 13.81, '_dec': 0.9}]
+    st = cal.stars_from_local_rows(rows, 'LANDOLT')
+    assert abs(st[0]['U_mag'] - (10.627 + 1.138 + 1.136)) < 1e-9 and abs(st[0]['R_mag'] - (10.627 - 0.734)) < 1e-9
+    assert abs(st[1]['U_mag'] - (11.8 - 1.1)) < 1e-9 and abs(st[1]['I_mag'] - 12.25) < 1e-9   # negative colours kept
+    assert cal.band_mag(st[0], 'I') == st[0]['I_mag'] and cal.band_mag(st[0], 'L') == st[0]['V_mag']
+    assert np.isnan(cal.band_mag({'V_mag': 10.0}, 'U'))
 
 
 # ---------------------------------------------------------------- v4.24: fit quality, O-C
@@ -1715,3 +1750,108 @@ def test_aavso_download_files(tmp_path):
     assert ad.write_csv(sel, str(out), 53.28, 48.07) == 3
     lc = pam.read_light_curve(str(out))
     assert lc['time_col'] == 'hjd' and lc['value_col'] == 'mag' and 'mag_err' in lc['columns']
+
+
+def test_stetson_standard_fields(tmp_path, monkeypatch):
+    """v5.3: Stetson standard fields (.pos + .pho pairs in a 'Stetson' folder of the catalogue
+    folder): detected (also added to an existing configuration), U B V R I read, only good values
+    (>= 5 nights, sigma <= 0.02), suspected variables (vary? > 0.1) left out, any band order,
+    fields added later used, field without standards -> local RefCat2 substitute."""
+    monkeypatch.chdir(tmp_path)
+    from python import local_catalogs as lc, calibration as cal
+    root, ra_, dec_, g_, r_ = _make_local_root(tmp_path)
+    d = root / "Stetson"; d.mkdir()
+    (d / "NGC7790.pos").write_text(
+        "359.60001000563  +61.21666619195  23 58 24.00 +61 13 -0.0        0.00      0.00    6648.0   4703.0  Reference\n"
+        "359.70296049118  +61.20958076371  23 58 48.71 +61 12 34.5      178.49    -25.37    7540.5   4576.2  N7790-D15\n"
+        "359.68426043193  +61.20573393292  23 58 44.22 +61 12 20.6      146.09    -39.26    7378.4   4506.7  N7790-D16\n"
+        "359.67292307218  +61.20151355002  23 58 41.50 +61 12 05.4      126.45    -54.48    7280.2   4430.6  N7790-VAR\n")
+    (d / "NGC7790.pho").write_text(
+        "                  U    sigma    N    n     B    sigma    N    n     V    sigma    N    n     R    sigma    N    n     I    sigma    N    n   vary?\n"
+        " N7790-D15     13.809 0.0020    9    9  13.699 0.0049   29   62  13.194 0.0031   38   75  12.912 0.0026   29   60  12.596 0.0026   33   73  -0.127\n"
+        " N7790-D16     99.999 9.9999    0    0  14.818 0.0300   36   79  14.254 0.0015   41   87  13.896 0.0012    3   73  13.519 0.0012   33   87  -0.064\n"
+        " N7790-VAR     14.698 0.0022   10   21  14.861 0.0016   39   82  14.410 0.0015   45   91  14.129 0.0016   34   78  13.839 0.0014   37   90   0.250\n")
+    monkeypatch.setattr(lc, "_STATE", {'root': None, 'catalogs': {}, 'use_local': True, 'allow_online': False,
+                                       'apass_auto': False, 'loaded': True})
+    found = lc.set_root(str(root))
+    assert found['STETSON']['layout'] == 'stetson'
+    st = {s['name']: s for s in lc.stetson_stars(str(d))}
+    assert set(st) == {'N7790-D15', 'N7790-D16'}                      # suspected variable left out
+    assert st['N7790-D15']['U'] == 13.809 and st['N7790-D15']['I'] == 12.596
+    s16 = st['N7790-D16']
+    assert np.isnan(s16['U']) and np.isnan(s16['B']) and np.isnan(s16['R']) and s16['V'] == 14.254   # 99.999, sigma, N
+    ref = cal.fetch_online_catalog(359.69, 61.21, 10, "Stetson Standard Fields", verbose=False)
+    by = {s['cat_id']: s for s in ref}
+    assert by['N7790-D15']['cat_source'] == 'local copy' and abs(by['N7790-D15']['U_mag'] - 13.809) < 1e-9
+    assert abs(by['N7790-D15']['R_mag'] - 12.912) < 1e-9 and np.isnan(by['N7790-D16']['B_mag'])
+    assert any('NGC7790 (2)' in l for l in lc.summary_lines())
+    # a second field with another band order (B V R I only), added later
+    (d / "FIELD2.pos").write_text("144.5 +44.5 x x x x x x x x x F2-1\n")
+    (d / "FIELD2.pho").write_text("   B sigma N n   V sigma N n   R sigma N n   I sigma N n\n"
+                                  " F2-1  12.600 0.003 8 9  12.000 0.002 8 9  11.640 0.003 8 9  11.300 0.003 8 9\n")
+    assert lc.stetson_fields(str(d)) == {'NGC7790': 2, 'FIELD2': 1}
+    rows = lc.query("STETSON", 144.5, 44.5, 5)
+    assert rows and rows[0]['name'] == 'F2-1' and 'johnson_u' not in rows[0]
+    # no standard star -> local ATLAS-RefCat2 copy
+    sub = cal.fetch_online_catalog(144.25, 44.25, 5, "Stetson Standard Fields", verbose=False)
+    assert sub and sub[0]['cat_source'].startswith("local ATLAS copy instead of")
+    # a Stetson folder added to an existing configuration is found without a rescan
+    cfg = dict(lc._STATE); cfg['catalogs'] = {k: v for k, v in cfg['catalogs'].items() if k != 'STETSON'}
+    monkeypatch.setattr(lc, "_STATE", dict(cfg, loaded=False))
+    import json
+    json.dump({'root': str(root), 'catalogs': cfg['catalogs'], 'use_local': True, 'allow_online': False},
+              open(paths.LOCAL_CATALOGS_FILE, 'w'))
+    assert 'STETSON' in lc.get_config()['catalogs']
+
+
+def test_multiframe_combination():
+    """v5.3 (step B): frames of the same filter combined per star - frame offsets recovered,
+    saturated measurements and outliers left out, weighted mean, errors from the scatter,
+    stars seen in one frame kept, result usable as a pipeline CSV."""
+    from python import multiframe as mfr
+    rng = np.random.default_rng(7)
+    n = 60
+    ra = 10.0 + rng.uniform(0, 0.3, n); dec = 20.0 + rng.uniform(0, 0.3, n)
+    true = rng.uniform(-12, -6, n)                       # instrumental magnitudes of the reference frame
+    offsets = [0.0, 0.75, 1.95]                          # e.g. 60 s, 30 s, 10 s
+    frames = []
+    for k, off in enumerate(offsets):
+        err = 0.003 + 0.02 * np.exp((true + off + 6) * 0.9)          # fainter -> larger error
+        m = true + off + rng.normal(0, err)
+        ms = []
+        for i in range(n):
+            if k == 2 and true[i] > -7:                  # faint stars not detected in the short frame
+                continue
+            s = {'ra': ra[i] + rng.normal(0, 1e-5), 'dec': dec[i], 'm': m[i], 'e': err[i], 'peak': np.nan, 'bad': False}
+            if k == 0 and true[i] < -11.5:               # bright stars saturated in the long frame
+                s['bad'] = True
+            if k == 1 and i == 5:                        # one outlier (cosmic ray / satellite)
+                s['m'] += 0.8
+            ms.append(s)
+        if k == 2:
+            ms.append({'ra': 10.5, 'dec': 20.5, 'm': -9.0, 'e': 0.01, 'peak': np.nan, 'bad': False})   # only here
+        frames.append({'meas': ms, 'name': f"f{k}"})
+    res = mfr.combine(frames, tol_arcsec=2.0)
+    r0 = offsets[res['ref']]                             # reference = frame with the most good stars
+    for k in range(3):
+        assert abs(res['offsets'][k] - (offsets[k] - r0)) < 0.01, k
+    st = res['stars']
+    assert len(st) == n + 1
+    for i in range(n):
+        s = min(st, key=lambda s_: (s_['ra_deg'] - ra[i]) ** 2 + (s_['dec_deg'] - dec[i]) ** 2)
+        assert abs(s['mag_inst'] - (true[i] + r0)) < 5 * s['mag_inst_err'] + 0.01, i
+        if true[i] < -11.5:
+            assert 'f0' not in s['frames_used'].split(';')          # saturated measurement not used
+    s5 = min(st, key=lambda s_: (s_['ra_deg'] - ra[5]) ** 2 + (s_['dec_deg'] - dec[5]) ** 2)
+    if s5['n_measured'] == 3:
+        assert s5['n_rejected'] == 1 and 'f1' not in s5['frames_used']
+    only = [s for s in st if abs(s['ra_deg'] - 10.5) < 1e-6]
+    assert len(only) == 1 and only[0]['n_frames'] == 1 and abs(only[0]['mag_inst'] - (-9.0 - 1.95 + r0)) < 0.02
+    # bright stars measured in 2-3 frames have smaller errors than in a single frame
+    multi = [s for s in st if s['n_frames'] >= 2]
+    assert multi and np.median([s['mag_inst_err'] for s in multi]) < 0.01
+    # grouping by band and pointing (RA 0/360 handled)
+    g = mfr.group_frames([{'band_filter': 'V', 'ra': 359.95, 'dec': 61.2}, {'band_filter': 'V', 'ra': 0.05, 'dec': 61.2},
+                          {'band_filter': 'B', 'ra': 0.0, 'dec': 61.2}, {'band_filter': 'V', 'ra': 10.0, 'dec': 61.2}],
+                         lambda f: f)
+    assert sorted(len(x['frames']) for x in g) == [1, 1, 2]
