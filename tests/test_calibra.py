@@ -1855,3 +1855,49 @@ def test_multiframe_combination():
                           {'band_filter': 'B', 'ra': 0.0, 'dec': 61.2}, {'band_filter': 'V', 'ra': 10.0, 'dec': 61.2}],
                          lambda f: f)
     assert sorted(len(x['frames']) for x in g) == [1, 1, 2]
+
+
+def test_transformation_coefficients(tmp_path):
+    """v5.5 (step C): band and colour coefficients recovered from synthetic standards
+    (incl. L -> V), not determined with too few stars / too small colour range, stored in
+    the instrument setup without losing coefficients of earlier fits."""
+    from python import transforms as tr, instruments as inst
+    rng = np.random.default_rng(3)
+    n = 40
+    V = rng.uniform(10, 14, n); BV = rng.uniform(-0.2, 1.6, n); VR = 0.55 * BV + rng.normal(0, 0.02, n)
+    U = V + BV + rng.uniform(-1.0, 1.2, n)
+    T = {'v': -0.05, 'b': 0.08, 'l': 0.12, 'r': 0.03}
+    Z = {'v': 23.0, 'b': 22.5, 'l': 24.0, 'r': 22.8}
+    matched = []
+    for i in range(n):
+        std = {'V_mag': V[i], 'B_mag': V[i] + BV[i], 'R_mag': V[i] - VR[i], 'U_mag': U[i], 'I_mag': np.nan}
+        e = 0.005
+        meas = {'V': {'m0': V[i] - T['v'] * BV[i] - Z['v'] + rng.normal(0, e), 'e': e},
+                'B': {'m0': V[i] + BV[i] - T['b'] * BV[i] - Z['b'] + rng.normal(0, e), 'e': e},
+                'L': {'m0': V[i] - T['l'] * BV[i] - Z['l'] + rng.normal(0, e), 'e': e},
+                'R': {'m0': V[i] - VR[i] - T['r'] * VR[i] - Z['r'] + rng.normal(0, e), 'e': e}}
+        if i < 3:
+            meas['U'] = {'m0': U[i] - 21.0, 'e': e}             # too few U stars
+        matched.append({'std': std, 'meas': meas})
+    c = tr.fit_transforms(matched, cat_error=0.0)
+    assert abs(c['Tv_bv']['value'] - T['v']) < 0.01 and abs(c['Tb_bv']['value'] - T['b']) < 0.01
+    assert abs(c['Tl_bv']['value'] - T['l']) < 0.01 and abs(c['Tr_vr']['value'] - T['r']) < 0.02
+    assert abs(c['Tl_bv']['zp'] - Z['l']) < 0.01
+    # colour coefficient: (b-v)0 = (B-V)(1 - Tb + Tv) - const  ->  Tbv = 1/(1 - Tb + Tv)
+    assert abs(c['Tbv']['value'] - 1.0 / (1 - T['b'] + T['v'])) < 0.01
+    assert not c['Tu_ub']['ok'] and 'only 3' in c['Tu_ub']['why']
+    assert 'Ti_vi' not in c                                  # no I list
+    narrow = [{'std': dict(m['std'], B_mag=m['std']['V_mag'] + 0.6), 'meas': m['meas']} for m in matched]
+    assert not tr.fit_transforms(narrow, cat_error=0.0)['Tv_bv']['ok']      # no colour range
+    # stored per instrument setup; a later fit keeps coefficients it did not redetermine
+    s = inst.template("MWT test"); inst.save(s)
+    res = {'coeffs': c, 'n_standards': n, 'n_matched': n, 'catalog': 'Landolt', 'cat_source': 'local copy',
+           'field': {'ra': 13.9, 'dec': 0.8, 'radius': 25}, 'files': {}, 'n_measured': {}, 'k': {}, 'date': '2026-11-28'}
+    tr.save_result(res, "MWT test")
+    assert tr.setup_coeff("MWT test", "L") == (pytest.approx(c['Tl_bv']['value']), 'B-V')
+    assert tr.setup_coeff("MWT test", "R")[1] == 'V-R' and tr.setup_coeff("MWT test", "I")[0] is None
+    res2 = dict(res, coeffs={'Ti_vi': dict(c['Tv_bv'], colour='V-I')})
+    tr.save_result(res2, "MWT test")
+    t = inst.load("MWT test")['transforms']['coeffs']
+    assert 'Tv_bv' in t and 'Ti_vi' in t and 'Tl_bv' in t
+    assert tr.colour_index({'V_mag': 12.0, 'R_mag': 11.6}, 'R') == pytest.approx(0.4)

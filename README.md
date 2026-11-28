@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.4 — 2026-11-28  
+**Version:** 5.5 — 2026-11-28  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,10 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.5 (2026-11-28)
+
+- **Transformation coefficients** U B V R I and **L (luminance) to V** from a standard field (Landolt or Stetson standards only), stored per instrument setup and used by Light Curves (L light curves on the V scale) and Differential Photometry.
 
 ## What's new in v5.4 (2026-11-28)
 

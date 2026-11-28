@@ -4,6 +4,22 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.5] — 2026-11-28 — Transformation coefficients U B V R I, L to V (step C)
+
+Changed files: `python/transforms.py` (new), `gui.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- `python/transforms.py`: band coefficients Tv_bv, Tb_bv (B−V), Tu_ub (U−B), Tr_vr (V−R), Ti_vi (V−I), **Tl_bv (luminance to V: V − l₀ = Tl_bv·(B−V) + Z)** and colour coefficients Tbv, Tub, Tvr, Tri, Tvi (fit of the instrumental colour against the standard colour, inverted - AAVSO convention as in `color_calibration.py`); weighted robust fits; only standards of the chosen catalogue, matched by position, not saturated/blended, S/N ≥ limit, known variables excluded; extinction-corrected instrumental magnitudes; reasons when a coefficient cannot be determined (too few stars, colour range); consistency check Tbv vs 1/(1 − Tb_bv + Tv_bv); plots.
+- *Analysis & Calib → Color*: section **Transformation Coefficients from a Standard Field** - result list per band (filled automatically by the pipeline, combined lists last), standard catalogue (Landolt / Stetson / ATLAS / APASS), min. S/N, search radius from the extent of the measured stars; result window with table, check and plots; **Save to Instrument Setup** (`setup['transforms']`, coefficients not redetermined are kept; JSON in `output/transforms`); *Show Coefficients of Setup*.
+- Light Curves: *Load Last Coeffs* takes the coefficient of the light-curve band from the active instrument setup (also Tl_bv for L - light curve on the V scale, AAVSO code CV) and switches *Apply Color Transformation* on; otherwise the B/V file as before. Colour column of the comparison stars and target colour follow the band (U−B, B−V, V−R, V−I); *Fetch* fills them in.
+- Differential Photometry: *Load Last Coefficients* takes Tbv, Tb_bv, Tv_bv of the active instrument setup first.
+
+### Checked
+- `test_transformation_coefficients`: coefficients recovered from synthetic standards (Tv_bv, Tb_bv, Tl_bv incl. zero point, Tr_vr, Tbv = 1/(1 − Tb_bv + Tv_bv)), refusal with 3 stars / no colour range, storage in a setup keeping earlier coefficients, colour index per band. 81 unit tests pass.
+- MWT SA 92 (U 2, B 3, V 3, Lum 2 frames combined; local Landolt): Tl_bv = +0.048 ± 0.013 (25 stars, rms 0.022; +0.053 ± 0.014 with a 25′ radius), Tbv = 1.057 ± 0.023 (1.067 with 25′); Tv_bv = +0.068 ± 0.034, Tb_bv = +0.043 ± 0.031 (−0.017 / +0.017 with 25′ - poorly determined: ~25 standards, B−V 0.3 … 1.4); consistency check +1.7σ; U: 1 standard star with S/N ≥ 20. GUI driven by script: compute, save to setup, Light Curves L loads Tl_bv, R shows V−R (7 checks).
+
+---
+
 ## [5.4] — 2026-11-28 — Stetson standard fields, combining frames (step B)
 
 Changed files: `python/multiframe.py` (new), `calibra.py`, `python/local_catalogs.py`, `python/calibration.py`, `gui.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

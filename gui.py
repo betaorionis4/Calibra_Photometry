@@ -1504,6 +1504,9 @@ def run_config_gui(pipeline_callback=None):
                                 det_val = res[4] if len(res) >= 5 else None
                                 
                                 band = classify_filter(filt, config_run.get('filter_v_keyword', 'Vmag'), config_run.get('filter_b_keyword', 'Bmag'))
+                                lb_ = lband_of(filt)                  # v5.5: lists per band for the transformation section
+                                if lb_ in ('U', 'B', 'V', 'R', 'I', 'L') and f"trans_csv_{lb_}" in vars_dict:
+                                    root.after(0, lambda p=csv_path, b_=lb_: vars_dict[f"trans_csv_{b_}"][0].set(p))
                                 if band == 'B':
                                     root.after(0, lambda p=csv_path: vars_dict['color_b_csv'][0].set(p))
                                     last_zp_b = zp_val
@@ -4152,6 +4155,111 @@ def run_config_gui(pipeline_callback=None):
             elif band == 'V': v_count += 1
         return b_count, v_count
 
+    # --- v5.5 (step C): transformation coefficients U B V R I and L -> V from a standard field ---
+    lf_trans = tk.LabelFrame(sub_color, text="Transformation Coefficients from a Standard Field (U B V R I, L to V)")
+    lf_trans.pack(fill="x", padx=10, pady=10)
+    tk.Label(lf_trans, justify=tk.LEFT, fg="#555", font=("Arial", 8, "italic"), wraplength=900,
+             text="Result lists of ONE field, one per band (best: the combined lists of several frames - filled in "
+                  "automatically by the last pipeline run). Only the standard stars of the chosen catalogue are used "
+                  "(Landolt for SA fields, Stetson for e.g. NGC 7790; for L to V also any catalogue with V and B-V). "
+                  "The coefficients are stored in the active instrument setup and used by Light Curves "
+                  "('Load Coeffs') and Differential Photometry ('Load Last Coefficients').").grid(
+        row=0, column=0, columnspan=4, sticky=tk.W, padx=10, pady=(2, 6))
+    for k_, b_ in enumerate(('U', 'B', 'V', 'R', 'I', 'L')):
+        add_file_selector(lf_trans, f"{b_} results (CSV):", f"trans_csv_{b_}", "", k_ + 1, initial_dir=paths.OUTPUT_DIR)
+    tr_row = tk.Frame(lf_trans)
+    tr_row.grid(row=8, column=0, columnspan=4, sticky=tk.W, padx=10, pady=6)
+    tk.Label(tr_row, text="Standard catalogue:").pack(side=tk.LEFT)
+    trans_cat_var = tk.StringVar(value="Landolt Standard Star Catalogue")
+    vars_dict["trans_catalog"] = (trans_cat_var, str)
+    ttk.Combobox(tr_row, textvariable=trans_cat_var, state="readonly", width=32,
+                 values=["Landolt Standard Star Catalogue", "Stetson Standard Fields", "ATLAS refcat2", "APASS DR9"]).pack(side=tk.LEFT, padx=4)
+    tk.Label(tr_row, text="min. S/N:").pack(side=tk.LEFT, padx=(10, 2))
+    trans_snr_var = tk.DoubleVar(value=20.0)
+    vars_dict["trans_min_snr"] = (trans_snr_var, float)
+    ttk.Entry(tr_row, textvariable=trans_snr_var, width=6).pack(side=tk.LEFT)
+    trans_status_var = tk.StringVar(value="")
+
+    def on_compute_transforms():
+        from python import transforms as _tr
+        from python import multiframe as _mfr
+        lists = {b_: vars_dict[f"trans_csv_{b_}"][0].get().strip() for b_ in ('U', 'B', 'V', 'R', 'I', 'L')}
+        lists = {b_: p_ for b_, p_ in lists.items() if p_ and os.path.exists(p_)}
+        if not lists:
+            messagebox.showinfo("Transformation Coefficients", "Select at least one result list (CSV).")
+            return
+        cs = [(_mfr.frame_centre(p_)) for p_ in lists.values()]
+        ra_ = np.radians([c[0] for c in cs])
+        ra_c = float(np.degrees(np.arctan2(np.mean(np.sin(ra_)), np.mean(np.cos(ra_)))) % 360.0)
+        dec_c = float(np.mean([c[1] for c in cs]))
+        k_ = {b_: extinction_k('V' if b_ == 'L' else b_) for b_ in lists}
+        # search radius = extent of the measured stars (+1')
+        rad_ = 5.0
+        for p_ in lists.values():
+            for m_ in _mfr.read_frame_csv(p_)[::5]:
+                d_ = np.hypot((((m_['ra'] - ra_c) + 180) % 360 - 180) * np.cos(np.radians(dec_c)), m_['dec'] - dec_c) * 60
+                rad_ = max(rad_, d_ + 1.0)
+        trans_status_var.set("Computing ...")
+        root.update_idletasks()
+        try:
+            res = _tr.compute(lists, trans_cat_var.get(), ra_c, dec_c, rad_, k=k_, min_snr=float(trans_snr_var.get()),
+                              tol_arcsec=float(vars_dict["match_tolerance_arcsec"][0].get()) if "match_tolerance_arcsec" in vars_dict else 2.0)
+        except Exception as e:
+            import traceback; traceback.print_exc()
+            messagebox.showerror("Transformation Coefficients", f"Could not compute the coefficients:\n{e}")
+            trans_status_var.set("")
+            return
+        n_ok = sum(1 for c in res['coeffs'].values() if c.get('ok'))
+        trans_status_var.set(f"{n_ok} coefficient(s) determined from {res['n_matched']} standard stars.")
+        show_transform_result(res)
+
+    def show_transform_result(res):
+        from python import transforms as _tr
+        from matplotlib.figure import Figure as _Fig
+        win = tk.Toplevel(root)
+        win.title("Transformation Coefficients")
+        win.geometry("1000x780")
+        txt = scrolledtext.ScrolledText(win, height=11, font=("Consolas", 9))
+        txt.pack(fill="x", padx=8, pady=6)
+        txt.insert("1.0", "\n".join(_tr.summary_lines(res)))
+        add_copy_context_menu(txt)
+        fig_ = _Fig(figsize=(9.5, 5.5), dpi=90)
+        _tr.plot(res, fig_)
+        cv_ = FigureCanvasTkAgg(fig_, master=win)
+        cv_.get_tk_widget().pack(fill="both", expand=True)
+        cv_.draw()
+        bar = tk.Frame(win); bar.pack(fill="x", pady=6)
+        setup_ = vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else ""
+
+        def save_():
+            p_ = _tr.save_result(res, setup_ or None)
+            if setup_:
+                trans_status_var.set(f"Saved to instrument setup '{setup_}' and {os.path.basename(p_)}.")
+                messagebox.showinfo("Transformation Coefficients",
+                                    f"Coefficients stored in instrument setup '{setup_}'.\n(File: {p_})", parent=win)
+            else:
+                messagebox.showinfo("Transformation Coefficients", f"Saved: {p_}\n(no active instrument setup)", parent=win)
+            win.destroy()
+        tk.Button(bar, text=f"Save to Instrument Setup '{setup_}'" if setup_ else "Save", command=save_,
+                  bg="#00796b", fg="white", font=("Arial", 10, "bold")).pack(side=tk.LEFT, padx=10)
+        tk.Button(bar, text="Close", command=win.destroy).pack(side=tk.LEFT)
+
+    tk.Button(tr_row, text="Compute Coefficients", command=on_compute_transforms, bg="#1a3a5f", fg="white",
+              font=("Arial", 9, "bold")).pack(side=tk.LEFT, padx=12)
+    tk.Label(lf_trans, textvariable=trans_status_var, fg="#1a3a5f", font=("Arial", 9)).grid(
+        row=9, column=0, columnspan=4, sticky=tk.W, padx=10, pady=(0, 6))
+
+    def show_setup_transforms():
+        from python import instruments as _inst_
+        setup_ = vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else ""
+        t_ = ((_inst_.load(setup_) or {}).get('transforms') or {}) if setup_ else {}
+        if not t_.get('coeffs'):
+            trans_status_var.set(f"Instrument setup '{setup_}' has no transformation coefficients yet.")
+            return
+        trans_status_var.set(f"'{setup_}' ({t_.get('date', '?')}, {t_.get('catalog', '?')}): " + ", ".join(
+            f"{n} {c['value']:+.3f}±{c['err']:.3f}" for n, c in sorted(t_['coeffs'].items())))
+    tk.Button(tr_row, text="Show Coefficients of Setup", command=show_setup_transforms).pack(side=tk.LEFT, padx=4)
+
     # --- Differential Photometry Section ---
     lf_diff = tk.LabelFrame(sub_diff, text="1. Select Photometry Results & Color Coefficients")
     lf_diff.pack(fill="x", padx=10, pady=10)
@@ -4398,6 +4506,19 @@ def run_config_gui(pipeline_callback=None):
 
     def load_color_coefficients():
         import json
+        # v5.5: Tbv, Tb_bv, Tv_bv of the active instrument setup (step C) first
+        from python import instruments as _inst_
+        setup_ = vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else ""
+        tc_ = (((_inst_.load(setup_) or {}).get('transforms') or {}).get('coeffs', {})) if setup_ else {}
+        if all(k_ in tc_ for k_ in ('Tbv', 'Tb_bv', 'Tv_bv')):
+            diff_tbv_var.set(round(float(tc_['Tbv']['value']), 4))
+            diff_tbbv_var.set(round(float(tc_['Tb_bv']['value']), 4))
+            diff_tvbv_var.set(round(float(tc_['Tv_bv']['value']), 4))
+            for k_ in ('Tbv', 'Tb_bv', 'Tv_bv'):
+                diff_coeff_err[k_] = float(tc_[k_].get('err', 0.0) or 0.0)
+            diff_status_var.set(f"Loaded coefficients of instrument setup '{setup_}' (±{diff_coeff_err['Tbv']:.3f}, "
+                                f"±{diff_coeff_err['Tb_bv']:.3f}, ±{diff_coeff_err['Tv_bv']:.3f}).")
+            return
         json_path = os.path.join(paths.OUTPUT_DIR, "color_coefficients.json")
         if os.path.exists(json_path):
             try:
@@ -4517,6 +4638,22 @@ def run_config_gui(pipeline_callback=None):
             ts_filter_note.config(text="")
     ts_filter_var.trace_add("write", _ts_filter_changed)
 
+    def _ts_colour_labels(*_):
+        """v5.5: colour index shown in the comparison-star rows and for the target follows the band."""
+        from python.transforms import COLOUR_NAME
+        cn = COLOUR_NAME.get(ts_filter_var.get().upper(), 'B-V')
+        for lbl in ts_colour_labels:
+            try:
+                lbl.config(text=f"{cn}:")
+            except tk.TclError:
+                pass
+        try:
+            ts_target_colour_lbl.config(text=f"Target ({cn}) [assumed]:")
+        except (NameError, tk.TclError):
+            pass
+    ts_filter_var.trace_add("write", _ts_colour_labels)
+    vars_dict['ts_colour_labels_update'] = _ts_colour_labels
+
     # --- Light Curve Mode (v4.14) ---
     lf_ts_mode = tk.LabelFrame(ts_container, text="Light Curve Mode")
     lf_ts_mode.pack(fill="x", padx=10, pady=5)
@@ -4614,6 +4751,7 @@ def run_config_gui(pipeline_callback=None):
     # rows below up and clears the last one).
     TS_MAX_REFS = 20
     TS_DEFAULT_REFS = 5
+    ts_colour_labels = []          # v5.5: 'B-V:' / 'V-R:' ... labels of the rows
     ts_ref_count_var = tk.IntVar(value=TS_DEFAULT_REFS)
     vars_dict["ts_ref_count"] = (ts_ref_count_var, int)
     ts_ref_rows = []
@@ -4636,7 +4774,9 @@ def run_config_gui(pipeline_callback=None):
         vars_dict[f"ts_ref_{idx}_mag"] = (mag_v, float)
         ttk.Entry(row_f, textvariable=mag_v, width=6).pack(side=tk.LEFT, padx=2)
         
-        tk.Label(row_f, text="B-V:").pack(side=tk.LEFT, padx=2)
+        colour_lbl = tk.Label(row_f, text="B-V:")      # v5.5: colour index of the band (U-B, B-V, V-R, V-I)
+        colour_lbl.pack(side=tk.LEFT, padx=2)
+        ts_colour_labels.append(colour_lbl)
         bv_v = tk.DoubleVar(value=0.5)
         vars_dict[f"ts_ref_{idx}_bv"] = (bv_v, float)
         ttk.Entry(row_f, textvariable=bv_v, width=6).pack(side=tk.LEFT, padx=2)
@@ -4760,7 +4900,8 @@ def run_config_gui(pipeline_callback=None):
                 filt = ts_filter_var.get().upper()
                 from python.calibration import band_mag
                 mag = band_mag(star, filt)           # v5.3: U/B/V/R/I; L and others -> V
-                bv = star['B_mag'] - star['V_mag']
+                from python.transforms import colour_index
+                bv = colour_index(star, filt)          # v5.5: U-B / B-V / V-R / V-I for the band
                 if not np.isfinite(bv):
                     bv = 0.0
                 if not np.isfinite(mag):
@@ -5075,9 +5216,11 @@ def run_config_gui(pipeline_callback=None):
                 dist_arcsec = d2d.arcsec[0] if hasattr(d2d.arcsec, "__len__") else d2d.arcsec
                 if dist_arcsec < 10.0:
                     star = stars[match_idx]
-                    bv = star['B_mag'] - star['V_mag']
-                    ts_target_bv_var.set(round(bv, 3))
-                    bv_str = f", B-V: {bv:.3f}"
+                    from python.transforms import colour_index, COLOUR_NAME
+                    bv = colour_index(star, ts_filter_var.get())      # v5.5: colour index of the band
+                    if np.isfinite(bv):
+                        ts_target_bv_var.set(round(bv, 3))
+                        bv_str = f", {COLOUR_NAME.get(ts_filter_var.get().upper(), 'B-V')}: {bv:.3f}"
             
             ts_target_coord_display_var.set(f"({ra_hms}, {dec_dms}){bv_str}")
             ts_status_var.set(f"Target {name} resolved.")
@@ -5333,7 +5476,8 @@ def run_config_gui(pipeline_callback=None):
     ttk.Entry(lf_ts_target, textvariable=ts_target_ra_var, width=12).grid(row=1, column=1, sticky=tk.W, padx=2)
     ttk.Entry(lf_ts_target, textvariable=ts_target_dec_var, width=12).grid(row=1, column=2, sticky=tk.W, padx=2)
     
-    tk.Label(lf_ts_target, text="Target (B-V) [assumed]:").grid(row=2, column=0, sticky=tk.W, padx=10, pady=2)
+    ts_target_colour_lbl = tk.Label(lf_ts_target, text="Target (B-V) [assumed]:")      # v5.5: follows the band
+    ts_target_colour_lbl.grid(row=2, column=0, sticky=tk.W, padx=10, pady=2)
     ts_target_bv_var = tk.DoubleVar(value=0.5)
     vars_dict["ts_target_bv"] = (ts_target_bv_var, float)
     ttk.Entry(lf_ts_target, textvariable=ts_target_bv_var, width=8).grid(row=2, column=1, sticky=tk.W, padx=2)
@@ -5377,7 +5521,23 @@ def run_config_gui(pipeline_callback=None):
 
     def load_ts_coefficients():
         import json
+        # v5.5: coefficient of the light-curve band from the active instrument setup (step C), e.g.
+        # Tv_bv, Tr_vr, Tl_bv (L -> V scale); otherwise the last B/V colour fit as before
+        from python.transforms import setup_coeff, BAND_COEFF
+        filt_ = ts_filter_var.get().upper()
+        setup_ = vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else ""
+        val_, colour_ = setup_coeff(setup_, filt_)
+        if val_ is not None:
+            ts_coeff_var.set(round(val_, 4))
+            ts_do_trans_var.set(True)
+            ts_status_var.set(f"Loaded {BAND_COEFF.get(filt_, '?')} = {val_:+.4f} for {filt_} from instrument setup "
+                              f"'{setup_}' (colour index {colour_})" + (" - L light curve on the V scale." if filt_ == 'L' else "."))
+            return
         json_path = os.path.join(paths.OUTPUT_DIR, "color_coefficients.json")
+        if filt_ not in ('B', 'V'):
+            ts_status_var.set(f"No {BAND_COEFF.get(filt_, filt_)} in instrument setup '{setup_}' - determine it in "
+                              "Analysis & Calib > Transformation Coefficients.")
+            return
         if os.path.exists(json_path):
             try:
                 with open(json_path, 'r') as f:
