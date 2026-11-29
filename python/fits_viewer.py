@@ -1059,9 +1059,7 @@ class FITSViewer:
                 inst_f = float(nearest_star.get('net_flux', 0))
                 if inst_f > 0:
                     inst_m = -2.5 * np.log10(inst_f)
-                    cal_m = inst_m + active_zp
-                    details += f"\nMeas Mag:  {cal_m:.3f}*\n"
-                    details += f"(* using {zp_label})\n"
+                    details += "\n" + self._cal_lines(inst_m, prefix="Meas Mag:  ")      # v5.6.1: scale(s) named
 
                 details += f"\nVariable:  {nearest_star.get('is_variable', 'Unknown')}\n"
                 
@@ -1155,8 +1153,7 @@ class FITSViewer:
         details += f"FWHM:   {res['fwhm']:.2f} px\n"
         details += f"Inst M: {ap_mag:.3f} (aperture)\n"
         details += f"PSF M:  {res['inst_mag']:.3f} (Gaussian fit)\n"
-        details += f"Cal M:  {cal_mag:.3f}*\n"
-        details += f"(* using {zp_label})\n"
+        details += self._cal_lines(ap_mag)                 # v5.6.1: which values, both if applicable
         
         self._update_details(details)
         if not suppress_cross:
@@ -1480,6 +1477,60 @@ class FITSViewer:
         self.var_text.insert(tk.END, text)
         self.var_text.config(state=tk.DISABLED)
 
+    def _lc_mag_of(self, star):
+        """v5.6.1: magnitude of a marked star as given in the Light Curves tab (e.g. AAVSO chart
+        value), if the viewer was opened from there and the star is one of the ensemble stars
+        (position within 3"); (mag, source label) or (None, '')."""
+        refs = list((self.initial_stars or {}).get('refs', []) or [])
+        if (self.initial_stars or {}).get('check'):
+            refs.append(self.initial_stars['check'])
+        ra, dec = star.get('ra_deg'), star.get('dec_deg')
+        if ra is None or dec is None:
+            return None, ''
+        for it in refs:
+            m = it.get('mag')
+            if it.get('ra') is None or m is None or not np.isfinite(m) or m <= 0:
+                continue
+            d = np.hypot((((it['ra'] - ra) + 180) % 360 - 180) * np.cos(np.radians(dec)), it['dec'] - dec) * 3600.0
+            if d < 3.0:
+                return float(m), str(it.get('src') or 'Light Curves')
+        return None, ''
+
+    def _zp_sets(self):
+        """v5.6.1: (catalogue zero point, n) and (Light Curves zero point, n, sources) of the marked
+        reference stars - median (sigma-clipped from 3 stars)."""
+        def zp_of(vals):
+            if len(vals) >= 3:
+                return float(sigma_clipped_stats(vals, sigma=3.0, maxiters=5)[1])
+            return float(np.median(vals)) if vals else None
+        cat, lcv, srcs = [], [], set()
+        for r in self.on_the_spot_refs:
+            if r.get('inst_mag') is None or not np.isfinite(r['inst_mag']):
+                continue
+            if r['cat_mag'] is not None and not np.isnan(r['cat_mag']):
+                cat.append(r['cat_mag'] - r['inst_mag'])
+            m, src = self._lc_mag_of(r)
+            if m is not None:
+                lcv.append(m - r['inst_mag']); srcs.add(src)
+        return (zp_of(cat), len(cat)), (zp_of(lcv), len(lcv), ", ".join(sorted(srcs)))
+
+    def _cal_lines(self, inst_mag, prefix="Cal M:  "):
+        """v5.6.1: calibrated magnitude(s) with the scale they are on: catalogue values of the
+        marked reference stars and - if the viewer came from Light Curves - their Light Curves
+        values (e.g. AAVSO), or the default zero point from Settings."""
+        (zc, nc), (zl, nl, src) = self._zp_sets()
+        cat = str(self.ref_catalog or 'catalogue')
+        cat = os.path.basename(cat) if os.path.isfile(cat) else cat
+        out = ""
+        if zc is not None:
+            out += f"{prefix}{inst_mag + zc:.3f}  ({cat} values of {nc} marked ref star(s), ZP {zc:.3f})\n"
+        if zl is not None:
+            out += (f"{prefix}{inst_mag + zl:.3f}  (Light Curves values [{src}] of {nl} ref star(s), ZP {zl:.3f}"
+                    + (f"; differs by {zl - zc:+.3f}" if zc is not None else "") + ")\n")
+        if zc is None and zl is None:
+            out += f"{prefix}{inst_mag + self.default_zp:.3f}  (default ZP {self.default_zp:.3f} from Settings - no reference stars marked)\n"
+        return out
+
     def _update_ref_panel(self):
         """Refresh the Reference and Check stars info panel and recalculate ZP."""
         text = ""
@@ -1507,7 +1558,13 @@ class FITSViewer:
             elif zps:
                 self.on_the_spot_zp = np.median(zps)
             if self.on_the_spot_zp is not None:
-                text += f"Ensemble ZP: {self.on_the_spot_zp:.3f}\n"
+                cat_ = str(self.ref_catalog or 'catalogue')
+                cat_ = os.path.basename(cat_) if os.path.isfile(cat_) else cat_
+                text += f"Ensemble ZP: {self.on_the_spot_zp:.3f}  (from {cat_} values)\n"
+            (zc_, nc_), (zl_, nl_, src_) = self._zp_sets()      # v5.6.1: also the Light Curves values
+            if zl_ is not None:
+                text += (f"Ensemble ZP: {zl_:.3f}  (from Light Curves values [{src_}], {nl_} star(s)"
+                         + (f"; {zl_ - zc_:+.3f} vs catalogue" if zc_ is not None else "") + ")\n")
             
             for i, r in enumerate(self.on_the_spot_refs):
                 var_tag = " [VAR!]" if r['is_variable'] else ""
@@ -1515,7 +1572,10 @@ class FITSViewer:
                 text += f"    RA:  {r['ra_hms']}\n"
                 text += f"    Dec: {r['dec_dms']}\n"
                 ref_m = r['cat_mag']
-                text += f"    Mag: {ref_m:.3f}\n" if ref_m is not None and not np.isnan(ref_m) else "    Mag: N/A\n"
+                text += f"    Mag: {ref_m:.3f} (catalogue)\n" if ref_m is not None and not np.isnan(ref_m) else "    Mag: N/A (catalogue)\n"
+                lm_, ls_ = self._lc_mag_of(r)
+                if lm_ is not None:
+                    text += f"    Mag: {lm_:.3f} (Light Curves [{ls_}])\n"
                 text += "-" * 25 + "\n"
         
         if not self.check_star and not self.on_the_spot_refs:

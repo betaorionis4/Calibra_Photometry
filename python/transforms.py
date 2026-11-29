@@ -101,10 +101,12 @@ def _fit(x, y, sig, min_n, min_range):
     return {'fit': fit, 'keep': keep, 'rms': std, 'x': x, 'y': y, 'sig': sig}, None
 
 
-def fit_transforms(matched, cat_error=0.01, min_n=5, min_range=0.3):
-    """All coefficients that the available bands allow. Returns {name: {...}} incl. failures."""
+def fit_transforms(matched, cat_error=0.01, min_n=5, min_range=0.3, bands=None):
+    """All coefficients that the available bands allow. Returns {name: {...}} incl. failures.
+    v5.5.4: bands = the bands supplied (also those in which no standard star was measured -
+    they get a 'not determined' entry instead of being left out silently)."""
     out = {}
-    bands = sorted({b for r in matched for b in r['meas']})
+    bands = sorted(set(bands or []) | {b for r in matched for b in r['meas']})
     for band in bands:                                   # band coefficients
         c1, c2 = BAND_COLOUR[band]
         x, y, sig = [], [], []
@@ -172,7 +174,18 @@ def compute(lists, catalog_name, center_ra, center_dec, radius_arcmin, k=None, m
     if cat_error is None:
         cat_error = 0.01 if any(w in str(catalog_name).upper() for w in ('LANDOLT', 'STETSON')) else 0.03
     matched = match_standards(meas, stds, tol_arcsec)
-    coeffs = fit_transforms(matched, cat_error=cat_error, min_n=min_n, min_range=min_range)
+    coeffs = fit_transforms(matched, cat_error=cat_error, min_n=min_n, min_range=min_range, bands=list(meas))
+    # v5.5.4: say why a band failed - how many stars of the list pass the S/N limit, how many
+    # standards of the catalogue have a value in that band
+    for name, c in coeffs.items():
+        if c.get('ok') or not c.get('band'):
+            continue
+        b = c['band']
+        n_std = sum(1 for s in stds if np.isfinite(_std_mag(s, b)))
+        n_hit = sum(1 for r in matched if b in r['meas'])
+        c['why'] += (f" - {len(meas.get(b, []))} stars of the {b} list have S/N >= {min_snr:g}, {n_hit} of them are "
+                     f"among the {n_std} standards with a {STANDARD_OF.get(b, b)} value"
+                     + ("; lower 'min. S/N' or take longer / more exposures" if n_hit < min_n else ""))
     return {'coeffs': coeffs, 'n_standards': len(stds), 'n_matched': len(matched), 'catalog': catalog_name,
             'cat_source': source, 'field': {'ra': center_ra, 'dec': center_dec, 'radius': radius_arcmin},
             'files': dict(lists), 'n_measured': {b: len(v) for b, v in meas.items()}, 'k': dict(k),

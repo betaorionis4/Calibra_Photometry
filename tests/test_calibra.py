@@ -1890,6 +1890,8 @@ def test_transformation_coefficients(tmp_path):
     assert abs(c['Tbv']['value'] - 1.0 / (1 - T['b'] + T['v'])) < 0.01
     assert not c['Tu_ub']['ok'] and 'only 3' in c['Tu_ub']['why']
     assert 'Ti_vi' not in c                                  # no I list
+    ci = tr.fit_transforms(matched, cat_error=0.0, bands=['I'])          # v5.5.4: I supplied, no star measured
+    assert not ci['Ti_vi']['ok'] and 'only 0' in ci['Ti_vi']['why']
     narrow = [{'std': dict(m['std'], B_mag=m['std']['V_mag'] + 0.6), 'meas': m['meas']} for m in matched]
     assert not tr.fit_transforms(narrow, cat_error=0.0)['Tv_bv']['ok']      # no colour range
     # stored per instrument setup; a later fit keeps coefficients it did not redetermine
@@ -1926,3 +1928,101 @@ def test_apass_blocked_by_browser_check(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError) as ei:
         ad.download_field(10.0, 10.0, 0.3, folder=str(tmp_path), force=True, log=lambda *a: None)
     assert "browser check" in str(ei.value)
+
+
+def test_combine_normal_points():
+    """v5.6: normal (centroided) light-curve points combined without fixed position: groups of 4
+    from 10 frames -> 4 + 4 + 2; time = middle of first start .. last end; flux-space weighted
+    mean; error from the scatter; outliers left out; relative mode."""
+    from python.faint_target import combine_results, groups_consecutive, group_time
+    rng = np.random.default_rng(5)
+    t0, exp = 2461000.5, 120.0
+    res = []
+    for k in range(10):
+        jd = t0 + k * 150.0 / 86400.0                          # 120 s exposures every 150 s (mid-exposure times)
+        m = 12.0 + rng.normal(0, 0.02)
+        res.append({'file': f"f{k}.fits", 'jd': jd, 'hjd': jd + 0.001, 'exptime': exp, 'mag': m, 'mag_err': 0.02,
+                    'check_mag': 11.5, 'airmass': 1.2, 'zp_avg': 22.0, 'zp_err': 0.01, 'n_ensemble': 4,
+                    'ref_mags': {'A': 10.0}, 'flag': 'OK', 'snr': 50.0, 'fwhm': 3.0})
+    groups = groups_consecutive(res, 4)
+    assert [len(g) for g in groups] == [4, 4, 2]                # remainder combined too
+    out = combine_results(res, groups, 'calibrated')
+    assert len(out) == 3 and [o['n_frames'] for o in out] == [4, 4, 2]
+    # time: middle between start of the first and end of the last exposure
+    start = res[0]['jd'] - exp / 172800.0; end = res[3]['jd'] + exp / 172800.0
+    assert abs(out[0]['jd'] - 0.5 * (start + end)) < 1e-9 and abs(out[0]['hjd'] - out[0]['jd'] - 0.001) < 1e-9
+    assert abs(group_time(res[8:10])[0] - 0.5 * (res[8]['jd'] - exp / 172800 + res[9]['jd'] + exp / 172800)) < 1e-9
+    # value and error: mean of 4 measurements of 0.02 -> ~0.01
+    mean4 = -2.5 * np.log10(np.mean(10 ** (-0.4 * np.array([r['mag'] for r in res[:4]]))))
+    assert abs(out[0]['mag'] - mean4) < 0.002 and 0.009 < out[0]['mag_err'] < 0.03
+    assert out[0]['exptime'] == 480 and out[0]['t_span_min'] == pytest.approx((3 * 150 + 120) / 60.0, abs=0.01)
+    # an outlier-flagged frame is left out
+    res[1] = dict(res[1], mag=13.0, flag='OUTLIER')
+    o2 = combine_results(res, groups, 'calibrated')[0]
+    assert o2['n_frames'] == 3 and abs(o2['mag'] - 12.0) < 0.05
+    # single-frame groups are returned unchanged
+    assert combine_results(res, [[5]], 'calibrated')[0]['mag'] == res[5]['mag']
+    # relative flux mode
+    rel = [dict(r, flag='OK', flux=1.0 + 0.01 * k, flux_err=0.01, flux_unit='ratio', check_flux=0.5, check_flux_err=0.01)
+           for k, r in enumerate(res)]
+    o3 = combine_results(rel, [[0, 1, 2, 3]], 'relative')[0]
+    assert abs(o3['flux'] - 1.015) < 1e-9 and o3['flux_unit'] == 'ratio' and abs(o3['check_flux'] - 0.5) < 1e-9
+
+
+def test_viewer_zero_point_scales():
+    """v5.6.1: the FITS viewer's live inspection names the values its zero point comes from and,
+    when opened from Light Curves, gives the magnitude on both scales (catalogue / Light Curves
+    values e.g. AAVSO). Numbers: V0536 Peg field (AAVSO sequence ~0.1 mag fainter than RefCat2)."""
+    import types
+    from python.fits_viewer import FITSViewer
+    aavso = [12.082, 12.333, 12.493, 13.321, 13.544, 13.949]
+    refcat = [11.964, 12.222, 12.374, 13.222, 13.435, 13.846]
+    zp_true = 23.27
+    stub = types.SimpleNamespace(ref_catalog="ATLAS refcat2", default_zp=23.4, on_the_spot_refs=[], initial_stars={'refs': []})
+    for k, (a, c) in enumerate(zip(aavso, refcat)):
+        ra, dec = 339.9 + 0.01 * k, 13.4
+        stub.on_the_spot_refs.append({'cat_mag': c, 'inst_mag': a - zp_true, 'ra_deg': ra, 'dec_deg': dec})
+        stub.initial_stars['refs'].append({'ra': ra + 0.2 / 3600, 'dec': dec, 'mag': a, 'src': 'AAVSO'})
+    for name in ('_lc_mag_of', '_zp_sets', '_cal_lines'):
+        setattr(stub, name, types.MethodType(getattr(FITSViewer, name), stub))
+    (zc, nc), (zl, nl, src) = stub._zp_sets()
+    assert nc == 6 and nl == 6 and src == 'AAVSO'
+    assert abs(zl - zp_true) < 1e-9 and abs((zl - zc) - 0.109) < 0.01
+    txt = stub._cal_lines(13.046 - zp_true)
+    assert "ATLAS refcat2 values of 6 marked ref star(s)" in txt and "Light Curves values [AAVSO]" in txt
+    assert "13.046" in txt and "differs by +0.1" in txt
+    # opened without Light Curves values: only the catalogue line; nothing marked: default ZP named
+    stub.initial_stars = None
+    assert "Light Curves" not in stub._cal_lines(-10.0)
+    stub.on_the_spot_refs = []
+    assert "default ZP 23.400 from Settings" in stub._cal_lines(-10.0)
+
+
+def test_light_curve_csv_archive_header(tmp_path):
+    """v5.6.1: the light-curve CSV carries the comparison/check stars with the values used (e.g.
+    AAVSO) and the catalogue's values (e.g. RefCat2) as '#' lines plus the catalogue-scale offset;
+    Calibra's readers skip the lines."""
+    from python.time_series import catalogue_offset, lc_header_lines
+    from python import period_analysis as pam
+    recs = []
+    for k, (used, cat) in enumerate([(12.082, 11.964), (12.333, 12.222), (13.321, 13.222)]):
+        r = {'role': 'ensemble', 'name': f"000-BNN-70{k}", 'ra': 339.9 + k * 0.01, 'dec': 13.4, 'mag_used': used,
+             'source': 'AAVSO', 'colour_used': 0.6, 'cat_id': f"ATLAS {k}", 'cat_source': 'local copy', 'sep_arcsec': 0.2,
+             'cat_U': np.nan, 'cat_B': cat + 0.6, 'cat_V': cat, 'cat_R': cat - 0.4, 'cat_I': cat - 0.8, 'cat_band': cat}
+        recs.append(r)
+    recs.append(dict(recs[0], role='check', name='000-BNN-712', mag_used=12.812, cat_band=12.719, cat_V=12.719))
+    off, n = catalogue_offset(recs)
+    assert n == 3 and abs(off - np.mean([11.964 - 12.082, 12.222 - 12.333, 13.222 - 13.321])) < 1e-12   # check star not used
+    lines = lc_header_lines({'version': '5.6.1', 'written': 'now', 'target': 'V0536 Peg', 'filter': 'V',
+                             'mode': 'calibrated', 'reference_catalogue': 'ATLAS refcat2'}, recs)
+    assert all(l.startswith('#') for l in lines) and any('mag_catalogue = mag + -0.1' in l for l in lines)
+    star_lines = [l for l in lines if l.startswith('# star:')]
+    assert len(star_lines) == 4 and 'AAVSO' in star_lines[0] and '11.9640' in star_lines[0] and star_lines[-1].startswith('# star: check')
+    p = tmp_path / "lc.csv"
+    with open(p, 'w') as f:
+        f.write("\n".join(lines) + "\n")
+        f.write("file,hjd,mag,mag_err,mag_catalogue,flag\n")
+        for k in range(10):
+            f.write(f"f{k},{2461372.3 + k * 0.001},{13.0 + 0.01 * k},0.01,{12.89 + 0.01 * k},OK\n")
+    lc = pam.read_light_curve(str(p))
+    assert lc['time_col'] == 'hjd' and len(lc['rows']) == 10 and 'mag_catalogue' in lc['columns']

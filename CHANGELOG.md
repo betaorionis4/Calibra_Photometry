@@ -4,6 +4,58 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.6.1] — 2026-11-29 — Which magnitude scale: viewer and light-curve CSV
+
+Changed files: `python/fits_viewer.py`, `python/time_series.py`, `gui.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Background
+V0536 Peg (V, 6 AAVSO comparison stars + check): the light curve was ~0.1 mag fainter than the FITS viewer's live inspection (first frame 13.046 vs 12.928) and than expected from GCVS (V 12.60-13.20). The light curve used the AAVSO chart values, the viewer the catalogue (RefCat2) values of the marked stars; for this field the AAVSO sequence is 0.08-0.11 mag (median 0.097) fainter than RefCat2 V and Gaia V, which agree with each other within 0.01 mag (and with Landolt to ~0.01). Both results are right on their own scale - kept as is (Stephan), but made visible.
+
+### Changed
+- **FITS viewer, live inspection**: the calibrated magnitude names its basis - the reference catalogue's values of the marked reference stars (with number and zero point) or the default zero point from Settings. When the viewer is opened from Light Curves and marked stars are ensemble stars there, a second magnitude is given with the **Light Curves values** (e.g. AAVSO) and the difference of the two zero points; the reference panel shows both zero points and both values per star (`_lc_mag_of`, `_zp_sets`, `_cal_lines`). Light Curves passes each star's magnitude and its source label to the viewer.
+- **Light-curve CSV (archive information)**: `#` header lines with version, date, target, filter, mode, target colour, transformation, chart, reference catalogue, the catalogue-scale offset and one line per ensemble/check star (position, value used and source, colour used, catalogue ID and catalogue U/B/V/R/I, catalogue source, match distance) (`time_series.comparison_star_records`, `catalogue_offset`, `lc_header_lines`); column `mag_catalogue` (and `mag_limit_catalogue`) = magnitude on the catalogue scale. Calibra's readers (Period Analysis, AAVSO Data overlay) skip `#` lines. Ensemble records carry the source label (`src`) of their row.
+
+### Checked
+- V0536 Peg ensemble from Stephan's session against the local RefCat2: offset −0.110 mag (6 stars, matches within 0.06-0.24″), all catalogue values in the header. `test_viewer_zero_point_scales` (V0536 Peg numbers: both zero points, difference +0.109, labels; default-ZP case), `test_light_curve_csv_archive_header` (offset from ensemble stars only, header lines, Period Analysis still reads the CSV). HU Aqr GUI test (8/8) writes the header through the real publishing step. 85 unit tests pass.
+
+---
+
+## [5.6] — 2026-11-29 — Combining frames in any light curve
+
+Changed files: `python/faint_target.py`, `python/time_series.py`, `python/__init__.py`, `gui.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- **Combining is no longer tied to the faint-target option.** New box *Combine Frames* in the Light Curves tab (group size, *Apply Groups*, *Combine Selected Rows*, *Combine Selected (fixed position, faint)*, *Split Selected Rows*, *Single Frames*); it works on the frames of the last run without measuring again.
+  - Normal runs: groups are **averaged** (`faint_target.combine_results`): centroided per-frame results averaged in flux space with weights 1/σ², error = max(formal, scatter/√N) from 3 frames on, outlier-flagged frames left out; groups of X with the remainder in the last group (10 frames, X = 4 → 4 + 4 + 2), never across a gap in time.
+  - **Fixed-position stretch**: *Combine Selected (fixed position, faint)* measures only the selected frames again with the faint-target method (forced photometry, one aperture, reference-star offset) and sums their fluxes (upper limit below the S/N limit) - the rest of the light curve keeps its normal points (`_measure_forced`, measurements kept for the run).
+  - Faint-target runs work as before (fluxes summed for every group).
+- Output of a combined normal run: `_combined` in the file names; CSV column `combined` (`average` / `fixed position`), `n_frames`, `t_span_min`.
+
+### Changed
+- **Time of a combined point** = middle between the start of the first and the end of the last exposure (Stephan's definition; `faint_target.group_time`) - for averaged groups and now also for faint-target groups (before: exposure-weighted mean of the mid-exposure times; identical for evenly spaced frames). Calibrated per-frame results now carry `exptime`.
+- The *Faint Target* box keeps only its own settings (option, aperture, upper-limit S/N).
+
+### Fixed
+- **HJD silently replaced by JD**: astropy refuses time conversions when its Earth-rotation table (IERS-A) is more than 30 days old and no newer one can be downloaded (offline / IERS server down, from 29 Nov 2026 on this computer); `get_hjd` then returned nothing and JD was used as HJD (up to ±8 min) - found by `test_hjd_sexagesimal_site`; the planner test failed for the same reason. Stale tables are now accepted (`iers.conf.auto_max_age = None` in `python/__init__.py`); the extrapolated values are good to milliseconds.
+
+### Checked
+- `test_combine_normal_points` (groups 4 + 4 + 2, time rule, weighted flux mean, scatter error, outlier left out, single frames unchanged, relative mode). 83 unit tests pass.
+- GUI driven by script with 40 MWT frames of HU Aqr (13 Nov) measured normally against three RefCat2 stars, faint option off (8 checks): groups of 4 → 10 points from 38 frames (last group 2), `_combined` file, back to single frames; the six frames of lowest S/N (eclipse, S/N 0.3 … 3.2) combined at a fixed position → one point 19.44 ± 0.24 mag (S/N 4.5), table 33 rows, split again.
+
+---
+
+## [5.5.4] — 2026-11-28 — Transformation coefficients: reasons for missing bands
+
+Changed files: `python/transforms.py`, `python/version.py`, `tests/test_calibra.py`, `README.md`.
+
+### Changed
+- `fit_transforms(..., bands=)`: every band supplied gets an entry; a band in which no standard star was measured (U in Stephan's NGC 7790 frames at S/N ≥ 20) was silently missing from the result. The reason now also says how many stars of the list pass the S/N limit and how many of them are standards with a value in that band, with the hint to lower *min. S/N* or take longer / more exposures.
+
+### Checked
+- NGC 7790 (MWT, 6 U frames, 150 s in total, Stetson): S/N ≥ 20 - 42 U stars, 0 of them among the 166 Stetson U standards; S/N ≥ 10 - 94 stars, 4 standards (3 usable). Stetson U standards by brightness: U ≤ 14.0: 13 (U−B −0.43 … +0.11), U ≤ 15.0: 24 (−0.45 … +0.63), U ≤ 16.0: 41. 82 unit tests pass.
+
+---
+
 ## [5.5.3] — 2026-11-28 — AAVSO chart values by default; APASS behind a browser check
 
 Changed files: `gui.py`, `python/apass_dr10.py`, `python/version.py`, `tests/test_calibra.py`, `README.md`.

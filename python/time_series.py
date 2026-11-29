@@ -733,6 +733,7 @@ def run_multi_target_photometry(fits_files, targets,
                             'jd': jd,
                             'hjd': hjd,
                             'airmass': airmass,
+                            'exptime': frame_exptime,          # v5.6: for combining (time of a group)
                             'mag': v_target_std,
                             'mag_err': total_mag_err,
                             'check_mag': check_mag_std,
@@ -1140,3 +1141,86 @@ def plot_light_curve(results, target_name, output_path, ax=None, visibility_stat
     # stray ".png" into the working directory on every redraw).
     if output_path:
         fig.savefig(output_path)
+
+
+
+# ---------------------------------------------------------------- v5.6.1: archive information
+def comparison_star_records(ensemble, check, catalog_name, band, match_arcsec=3.0):
+    """
+    Comparison and check stars with the values used in the light curve AND the reference
+    catalogue's values (e.g. AAVSO chart values and ATLAS-RefCat2), so that the light-curve CSV
+    stays complete without the FITS files. Returns a list of dicts: role, name, ra, dec,
+    mag_used, source, colour_used, cat_id, cat_U..cat_I, cat_source, sep_arcsec.
+    The catalogue is read like everywhere else (local copy first).
+    """
+    from python.calibration import fetch_online_catalog, band_mag
+    stars = [('ensemble', s) for s in (ensemble or [])] + ([('check', check)] if check else [])
+    stars = [(r, s) for r, s in stars if s.get('ra') is not None and s.get('dec') is not None]
+    if not stars:
+        return []
+    ra = np.radians([s['ra'] for _, s in stars])
+    ra_c = float(np.degrees(np.arctan2(np.mean(np.sin(ra)), np.mean(np.cos(ra)))) % 360.0)
+    dec_c = float(np.mean([s['dec'] for _, s in stars]))
+    rad = max(float(np.hypot((((s['ra'] - ra_c) + 180) % 360 - 180) * np.cos(np.radians(dec_c)), s['dec'] - dec_c))
+              for _, s in stars) * 60.0 + 2.0
+    try:
+        cat = fetch_online_catalog(ra_c, dec_c, rad, catalog_name, verbose=False) or []
+    except Exception:
+        cat = []
+    out = []
+    for role, s in stars:
+        rec = {'role': role, 'name': s.get('name', ''), 'ra': float(s['ra']), 'dec': float(s['dec']),
+               'mag_used': s.get('mag_std'), 'source': s.get('src', ''), 'colour_used': s.get('bv_std'),
+               'cat_id': '', 'cat_source': '', 'sep_arcsec': np.nan}
+        for b in 'UBVRI':
+            rec[f'cat_{b}'] = np.nan
+        best = None
+        for c in cat:
+            d = np.hypot((((c['ra_deg'] - s['ra']) + 180) % 360 - 180) * np.cos(np.radians(s['dec'])),
+                         c['dec_deg'] - s['dec']) * 3600.0
+            if d < match_arcsec and (best is None or d < best[0]):
+                best = (d, c)
+        if best:
+            c = best[1]
+            rec.update({'cat_id': c.get('cat_id', ''), 'cat_source': c.get('cat_source', ''), 'sep_arcsec': best[0]})
+            for b in 'UBVRI':
+                rec[f'cat_{b}'] = band_mag(c, b)
+        rec['cat_band'] = band_mag({f'{b}_mag': rec[f'cat_{b}'] for b in 'UBVRI'}, band)
+        out.append(rec)
+    return out
+
+
+def catalogue_offset(records):
+    """Mean (catalogue - used) magnitude of the ensemble stars in the light-curve band and the
+    number of stars; (nan, 0) if not available. Added to a calibrated magnitude it gives the
+    magnitude on the catalogue scale."""
+    d = [r['cat_band'] - float(r['mag_used']) for r in records
+         if r['role'] == 'ensemble' and r.get('mag_used') is not None and np.isfinite(r.get('cat_band', np.nan))]
+    return (float(np.mean(d)), len(d)) if d else (np.nan, 0)
+
+
+def lc_header_lines(meta, records):
+    """'#' comment lines at the top of the light-curve CSV (readers in Calibra skip them)."""
+    def f(v, nd=4):
+        try:
+            v = float(v)
+            return f"{v:.{nd}f}" if np.isfinite(v) else ''
+        except (TypeError, ValueError):
+            return str(v or '')
+    lines = [f"# Calibra {meta.get('version', '')} light curve - {meta.get('target', '')} - written {meta.get('written', '')}",
+             "# " + ", ".join(f"{k}={meta[k]}" for k in ('target', 'target_ra', 'target_dec', 'filter', 'mode',
+                                                       'target_colour', 'transformation', 'coefficient', 'chart',
+                                                       'reference_catalogue') if k in meta)]
+    off, n = catalogue_offset(records)
+    if n:
+        lines.append(f"# catalogue scale: mag_catalogue = mag + {off:+.4f} (mean catalogue - used value of {n} "
+                     f"ensemble star(s) in {meta.get('filter', '')})")
+    lines.append("# star_columns: role,name,ra_deg,dec_deg,mag_used,source,colour_used,cat_id,cat_U,cat_B,cat_V,"
+                 "cat_R,cat_I,cat_source,sep_arcsec")
+    for r in records:
+        lines.append("# star: " + ",".join([r['role'], str(r['name']).replace(',', ' '), f"{r['ra']:.6f}", f"{r['dec']:.6f}",
+                                            f(r['mag_used']), str(r['source']), f(r['colour_used']),
+                                            str(r['cat_id']).replace(',', ' '), f(r['cat_U']), f(r['cat_B']), f(r['cat_V']),
+                                            f(r['cat_R']), f(r['cat_I']), str(r['cat_source']).replace(',', ' '),
+                                            f(r['sep_arcsec'], 2)]))
+    return lines

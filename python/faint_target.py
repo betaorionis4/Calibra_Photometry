@@ -305,6 +305,110 @@ def split_groups(groups, rows):
 
 
 # ------------------------------------------------------------------ combining
+def group_time(frs):
+    """v5.6: time of a combined point = middle between the start of the first exposure and the
+    end of the last one (jd/hjd of a frame = mid-exposure). Returns (jd, hjd)."""
+    def _t(key):
+        lo = min(float(fr[key]) - float(fr.get('exptime') or 0.0) / 172800.0 for fr in frs)
+        hi = max(float(fr[key]) + float(fr.get('exptime') or 0.0) / 172800.0 for fr in frs)
+        return 0.5 * (lo + hi)
+    jd = _t('jd')
+    hjd = _t('hjd') if all(fr.get('hjd') is not None and np.isfinite(fr['hjd']) for fr in frs) else jd
+    return jd, hjd
+
+
+def _wmean(vals, errs):
+    """Weighted mean (1/err^2) with error max(formal, scatter/sqrt(n) for n >= 3)."""
+    v, e = np.asarray(vals, float), np.asarray(errs, float)
+    ok = np.isfinite(v) & np.isfinite(e) & (e > 0)
+    if not ok.any():
+        ok = np.isfinite(v)
+        if not ok.any():
+            return np.nan, np.nan
+        return float(np.mean(v[ok])), (float(np.std(v[ok], ddof=1) / np.sqrt(ok.sum())) if ok.sum() > 1 else np.nan)
+    v, e = v[ok], e[ok]
+    w = 1.0 / e ** 2
+    mu = float(np.sum(w * v) / np.sum(w))
+    err = float(1.0 / np.sqrt(np.sum(w)))
+    if v.size >= 3:
+        err = max(err, float(np.sqrt(np.sum(w * (v - mu) ** 2) / ((v.size - 1) * np.sum(w)))))
+    return mu, err
+
+
+def combine_results(results, groups, lc_mode='calibrated'):
+    """
+    v5.6: combine groups of NORMAL light-curve points (centroided measurement of every frame,
+    from run_time_series_photometry) - no fixed position needed, nothing is measured again.
+    Per group the frames' values are averaged in flux space with weights 1/sigma^2 (calibrated:
+    10^(-0.4 mag)); error = max(formal, scatter/sqrt(n)). Frames flagged other than OK are left
+    out (unless no frame is OK). Time = middle of first start .. last end of exposure.
+    A group of one frame is returned unchanged.
+    """
+    from python.time_series import ut_date, ut_hms
+    out = []
+    for g in groups:
+        frs = [results[i] for i in g]
+        if len(frs) == 1:
+            r1 = dict(frs[0]); r1.setdefault('n_frames', 1)
+            out.append(r1)
+            continue
+        good = [r for r in frs if str(r.get('flag', 'OK') or 'OK').upper() == 'OK'] or frs
+        jd, hjd = group_time(frs)
+        rec = {'file': f"{frs[0]['file']} .. {frs[-1]['file']}", 'jd': jd, 'hjd': hjd,
+               'date_ut': ut_date(jd), 'ut_mid': ut_hms(jd), 'n_frames': len(good), 'lc_mode': lc_mode,
+               't_span_min': round((max(r['jd'] + float(r.get('exptime') or 0) / 172800.0 for r in frs)
+                                    - min(r['jd'] - float(r.get('exptime') or 0) / 172800.0 for r in frs)) * 1440.0, 2),
+               'exptime': float(sum(float(r.get('exptime') or 0.0) for r in good)), 'flag': 'OK',
+               'combined': 'average', 'upper_limit': False, 'mag_limit': np.nan}
+        for k in ('airmass', 'fwhm', 'zp_avg', 'n_ensemble'):
+            vals = [float(r[k]) for r in good if r.get(k) is not None and np.isfinite(r.get(k, np.nan))]
+            rec[k] = float(np.mean(vals)) if vals else np.nan
+        zpe = [float(r['zp_err']) for r in good if np.isfinite(r.get('zp_err', np.nan))]
+        rec['zp_err'] = float(np.sqrt(np.mean(np.square(zpe)) / len(zpe))) if zpe else np.nan
+        if lc_mode == 'calibrated':
+            m = np.array([r.get('mag', np.nan) for r in good], float)
+            me = np.array([r.get('mag_err', np.nan) for r in good], float)
+            f = 10 ** (-0.4 * m)
+            mu, err = _wmean(f, f * me / 1.0857)
+            rec['mag'] = -2.5 * np.log10(mu) if mu > 0 else np.nan
+            rec['mag_err'] = 1.0857 * err / mu if mu > 0 else np.nan
+            rec['snr'] = mu / err if err and err > 0 else np.nan
+            cm = np.array([r.get('check_mag', np.nan) for r in good], float)
+            cf = 10 ** (-0.4 * cm[np.isfinite(cm)])
+            rec['check_mag'] = -2.5 * np.log10(np.mean(cf)) if cf.size else np.nan
+        else:
+            fl = [r.get('flux', np.nan) for r in good]
+            fe = [r.get('flux_err', np.nan) for r in good]
+            mu, err = _wmean(fl, fe)
+            rec.update({'flux': mu, 'flux_err': err, 'flux_unit': good[0].get('flux_unit', ''),
+                        'mag': -2.5 * np.log10(mu) if mu > 0 else np.nan,
+                        'mag_err': 1.0857 * err / mu if mu > 0 else np.nan,
+                        'snr': mu / err if err and err > 0 else np.nan})
+            cfx = [r.get('check_flux', np.nan) for r in good]
+            cfe = [r.get('check_flux_err', np.nan) for r in good]
+            cmu, cerr = _wmean(cfx, cfe)
+            rec.update({'check_flux': cmu, 'check_flux_err': cerr,
+                        'check_mag': -2.5 * np.log10(cmu) if cmu > 0 else np.nan})
+            for k in ('target_adu', 'target_adu_err', 'ens_flux', 'ens_flux_err'):
+                vals = [float(r[k]) for r in good if r.get(k) is not None and np.isfinite(r.get(k, np.nan))]
+                if vals:
+                    rec[k] = float(np.mean(vals))
+            rf = {}
+            for r in good:
+                for n, v in (r.get('ref_fluxes') or {}).items():
+                    if v is not None and np.isfinite(v):
+                        rf.setdefault(n, []).append(v)
+            rec['ref_fluxes'] = {n: float(np.mean(v)) for n, v in rf.items()}
+        rm = {}
+        for r in good:
+            for n, v in (r.get('ref_mags') or {}).items():
+                if v is not None and np.isfinite(v):
+                    rm.setdefault(n, []).append(v)
+        rec['ref_mags'] = {n: float(-2.5 * np.log10(np.mean(10 ** (-0.4 * np.array(v))))) for n, v in rm.items()}
+        out.append(rec)
+    return out
+
+
 def _m(f):
     return -2.5 * np.log10(f) if (f is not None and np.isfinite(f) and f > 0) else np.nan
 
@@ -326,9 +430,7 @@ def combine(frames, groups, lc_mode='calibrated', ensemble=None, check=None,
         frs = [frames[i] for i in g]
         nfr = len(frs)
         exp = np.array([float(fr['exptime'] or 0.0) for fr in frs])
-        w = exp if exp.sum() > 0 else np.ones(nfr)
-        jd = float(np.sum(w * np.array([fr['jd'] for fr in frs])) / np.sum(w))
-        hjd = float(np.sum(w * np.array([fr['hjd'] for fr in frs])) / np.sum(w))
+        jd, hjd = group_time(frs)              # v5.6: middle of first start .. last end
         span = (max(fr['jd'] + fr['exptime'] / 172800.0 for fr in frs)
                 - min(fr['jd'] - fr['exptime'] / 172800.0 for fr in frs)) * 1440.0
         Ft = float(sum(fr['target']['flux'] for fr in frs))

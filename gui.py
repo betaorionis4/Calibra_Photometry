@@ -1147,6 +1147,15 @@ def run_config_gui(pipeline_callback=None):
                         ra = vars_dict[f"ts_ref_{i}_ra"][0].get()
                         dec = vars_dict[f"ts_ref_{i}_dec"][0].get()
                         s_data = {'ra': ra, 'dec': dec, 'name': name or f"Star_{i+1}"}
+                        # v5.6.1: Light Curves magnitude and its source (e.g. [AAVSO]) for the viewer
+                        try:
+                            s_data['mag'] = float(vars_dict[f"ts_ref_{i}_mag"][0].get())
+                        except (tk.TclError, ValueError):
+                            pass
+                        import re as _re_
+                        _lbl = vars_dict[f"ts_ref_{i}_coord_label"][0].get() if f"ts_ref_{i}_coord_label" in vars_dict else ""
+                        _m_ = _re_.findall(r"\[([^\]]+)\]", _lbl)
+                        s_data['src'] = _m_[-1] if _m_ else "Light Curves"
                         if i == cs_idx: initial_stars['check'] = s_data
                         elif vars_dict[f"ts_ref_{i}_use"][0].get(): initial_stars['refs'].append(s_data)
                     elif name:
@@ -4703,7 +4712,7 @@ def run_config_gui(pipeline_callback=None):
                     variable=ts_plot_flux_var, command=on_plot_quantity_change).grid(row=5, column=0, columnspan=3, sticky=tk.W, padx=10, pady=(1, 5))
 
     # --- Faint target (v4.44) ---
-    lf_ts_faint = tk.LabelFrame(ts_container, text="Faint Target  (forced photometry at a fixed position, combine frames)")
+    lf_ts_faint = tk.LabelFrame(ts_container, text="Faint Target  (forced photometry at a fixed position for the whole run)")
     lf_ts_faint.pack(fill="x", padx=10, pady=5)
     ts_faint_var = tk.BooleanVar(value=False)
     vars_dict["ts_faint"] = (ts_faint_var, bool)
@@ -4721,16 +4730,28 @@ def run_config_gui(pipeline_callback=None):
     tk.Label(lf_ts_faint, text="x median FWHM (0 = radius from Settings)").grid(row=1, column=2, columnspan=2, sticky=tk.W, padx=2)
     tk.Label(lf_ts_faint, text="Upper limit when S/N <").grid(row=1, column=4, sticky=tk.E, padx=(15, 2))
     ttk.Entry(lf_ts_faint, textvariable=ts_faint_snr_var, width=5).grid(row=1, column=5, sticky=tk.W)
-    tk.Label(lf_ts_faint, text="Combine in groups of").grid(row=2, column=0, sticky=tk.W, padx=(28, 2), pady=(4, 2))
-    ttk.Spinbox(lf_ts_faint, from_=1, to=999, textvariable=ts_faint_group_var, width=5).grid(row=2, column=1, sticky=tk.W, pady=(4, 2))
-    tk.Label(lf_ts_faint, text="consecutive frames (1 = single frames)").grid(row=2, column=2, sticky=tk.W, padx=2, pady=(4, 2))
-    ts_faint_btns = tk.Frame(lf_ts_faint)
-    ts_faint_btns.grid(row=3, column=0, columnspan=8, sticky=tk.W, padx=(24, 2), pady=(2, 4))
+    # v5.6: combining frames is no longer tied to the faint-target option (own box below)
+    lf_ts_comb = tk.LabelFrame(ts_container, text="Combine Frames  (fewer points with better accuracy - any run)")
+    lf_ts_comb.pack(fill="x", padx=10, pady=5)
+    tk.Label(lf_ts_comb, text="Combine in groups of").grid(row=0, column=0, sticky=tk.W, padx=(10, 2), pady=(4, 2))
+    ttk.Spinbox(lf_ts_comb, from_=1, to=999, textvariable=ts_faint_group_var, width=5).grid(row=0, column=1, sticky=tk.W, pady=(4, 2))
+    tk.Label(lf_ts_comb, text="consecutive frames (1 = single frames; the remainder forms the last group; never across a "
+                              "gap in time)").grid(row=0, column=2, columnspan=6, sticky=tk.W, padx=2, pady=(4, 2))
+    ts_faint_btns = tk.Frame(lf_ts_comb)
+    ts_faint_btns.grid(row=1, column=0, columnspan=8, sticky=tk.W, padx=(6, 2), pady=(2, 2))
     tk.Button(ts_faint_btns, text="Apply Groups", font=("Arial", 9), command=lambda: on_faint_apply_groups()).pack(side=tk.LEFT, padx=3)
     tk.Button(ts_faint_btns, text="Combine Selected Rows", font=("Arial", 9), command=lambda: on_faint_combine_selected()).pack(side=tk.LEFT, padx=3)
+    tk.Button(ts_faint_btns, text="Combine Selected (fixed position, faint)", font=("Arial", 9),
+              command=lambda: on_combine_selected_fixed()).pack(side=tk.LEFT, padx=3)
     tk.Button(ts_faint_btns, text="Split Selected Rows", font=("Arial", 9), command=lambda: on_faint_split_selected()).pack(side=tk.LEFT, padx=3)
     tk.Button(ts_faint_btns, text="Single Frames", font=("Arial", 9), command=lambda: on_faint_single()).pack(side=tk.LEFT, padx=3)
-    tk.Label(ts_faint_btns, text="(uses the frames of the last run - no new measurement)", fg="#555").pack(side=tk.LEFT, padx=6)
+    tk.Label(lf_ts_comb, justify=tk.LEFT, fg="#555", font=("Arial", 8), wraplength=950,
+             text="Normal run: groups are averaged (centroided measurements, weighted in flux; no new measurement). "
+                  "'Combine Selected (fixed position, faint)' measures the selected frames again at a fixed position and "
+                  "sums the fluxes (faint-target method; upper limit below the S/N limit above) - for stretches where the "
+                  "star is too faint. Faint-target run: all groups sum the fixed-position fluxes. Time of a combined point = "
+                  "middle between the start of the first and the end of the last exposure.").grid(
+        row=2, column=0, columnspan=8, sticky=tk.W, padx=10, pady=(0, 4))
     def get_coords_ts(mode, name, ra_s, dec_s):
         from astropy.coordinates import SkyCoord
         import astropy.units as u
@@ -4999,6 +5020,13 @@ def run_config_gui(pipeline_callback=None):
         except (tk.TclError, ValueError):
             n = TS_DEFAULT_REFS
         return max(1, min(TS_MAX_REFS, n))
+
+    def _src_of_row(i):
+        """v5.6.1: source of a row's magnitude from its label, e.g. '[AAVSO]' -> 'AAVSO'."""
+        import re as _re2
+        lbl = vars_dict[f"ts_ref_{i}_coord_label"][0].get() if f"ts_ref_{i}_coord_label" in vars_dict else ""
+        tags = _re2.findall(r"\[([^\]]+)\]", lbl)
+        return tags[-1] if tags else 'manual'
 
     def ts_ref_get(i):
         return {f: vars_dict[f"ts_ref_{i}_{f}"][0].get() for f in _TS_REF_FIELDS}
@@ -5660,6 +5688,25 @@ def run_config_gui(pipeline_callback=None):
         ctx = {'state': state, 'summary': _faint_summary(state, groups)}
         return results, ctx
 
+    def _measure_forced(files, ra_deg, dec_deg, resolved_ensemble, check_star_data, stack_mode, sky_factor,
+                        update_prog=None):
+        """v5.6: forced photometry (fixed position) of the given frames - faint-target method."""
+        from python.faint_target import measure_frames
+        prm = _faint_params()
+        return measure_frames(
+            files, {'ra': ra_deg, 'dec': dec_deg}, resolved_ensemble, check_star_data,
+            aperture_radius=float(vars_dict["aperture_radius"][0].get()),
+            annulus_inner=float(vars_dict["annulus_inner"][0].get()),
+            annulus_outer=float(vars_dict["annulus_outer"][0].get()),
+            fwhm_factor=prm['fwhm_factor'],
+            annulus_inner_gap=float(vars_dict["annulus_inner_gap"][0].get()),
+            annulus_width=float(vars_dict["annulus_width"][0].get()),
+            gain=float(vars_dict["ccd_gain"][0].get()), stack_mode=stack_mode, sky_noise_factor=sky_factor,
+            max_shift=float(vars_dict['centroid_tracking_shift'][0].get()) if 'centroid_tracking_shift' in vars_dict else 4.0,
+            initial_radius=float(vars_dict['centroid_initial_radius'][0].get()) if 'centroid_initial_radius' in vars_dict else 15.0,
+            site_lat=ts_lat_var.get(), site_long=ts_lon_var.get(),
+            cancel_event=cancel_event, update_progress=update_prog)
+
     def run_faint_target(files, tar_c, resolved_ensemble, check_star_data, lc_mode, flux_per_second,
                          stack_mode, sky_factor, update_prog):
         from python.faint_target import measure_frames, groups_consecutive
@@ -5702,25 +5749,127 @@ def run_config_gui(pipeline_callback=None):
             results, ctx = out
             ts_publish(results, state['args']['lc_mode'], state['ensemble'], state['check_star'], ctx)
 
+    # ---------------------------------------------------------------- v5.6: combining normal runs
+    def _comb_state():
+        st = vars_dict.get("ts_comb_state")
+        if not st:
+            messagebox.showinfo("Combine Frames", "Generate a light curve first - combining uses the frames of that run.")
+        return st
+
+    def _ensure_forced(st, idx):
+        """Fixed-position measurements of the frames idx (on demand, kept for the run)."""
+        need = [i for i in idx if i not in st['forced']]
+        if not need:
+            return True
+        a = st['args']
+        paths_ = [st['files'].get(st['frames'][i]['file']) for i in need]
+        paths_ = [p_ for p_ in paths_ if p_]
+        if not paths_:
+            return False
+        ts_status_var.set(f"Measuring {len(paths_)} frame(s) at a fixed position (faint-target method) ...")
+        root.update_idletasks()
+        cancel_event.clear()
+        frs, info = _measure_forced(paths_, a['target'][0], a['target'][1], a['ensemble'], a['check'],
+                                    a['stack_mode'], a['sky_factor'])
+        by_file = {st['frames'][i]['file']: i for i in need}
+        for fr in frs:
+            i = by_file.get(fr['file'])
+            if i is not None:
+                st['forced'][i] = fr
+        st['forced_info'] = info
+        return any(i in st['forced'] for i in idx)
+
+    def comb_publish(st):
+        """Light-curve points of the current groups of a normal run and show/save them."""
+        from python.faint_target import combine_results, combine
+        a = st['args']
+        lc_mode = a['lc_mode']
+        snr_lim = _faint_params()['snr_limit']
+        results, n_avg, n_fix = [], 0, 0
+        for g in st['groups']:
+            idx = g['idx']
+            if g.get('faint'):
+                frs = [st['forced'][i] for i in idx if i in st['forced']]
+                if frs:
+                    r = combine(frs, [list(range(len(frs)))], lc_mode, a['ensemble'], a['check'], a['target_bv'],
+                                a['coeff_term'], a['flux_per_second'], snr_lim)[0]
+                    r['combined'] = 'fixed position'
+                    results.append(r); n_fix += 1
+                    continue
+            r = combine_results(st['frames'], [idx], lc_mode)[0]
+            results.append(r)
+            n_avg += len(idx) > 1
+        n_frames = sum(len(g['idx']) for g in st['groups'])
+        if n_avg == 0 and n_fix == 0:
+            ts_publish(results, lc_mode, a['ensemble'], a['check'], None)
+            return
+        summary = (f"Combined frames: {len(results)} points from {n_frames} frames - {n_avg} group(s) averaged "
+                   f"(centroided measurements, weighted in flux), {n_fix} group(s) at a fixed position (fluxes summed, "
+                   f"upper limit when S/N < {snr_lim:g}); time = middle of first start .. last end of exposure\n")
+        fi = st.get('forced_info')
+        if n_fix and fi:
+            summary += (f"  Fixed-position aperture r = {fi['r_ap']:.2f} px, sky annulus {fi['r_in']:.2f}-{fi['r_out']:.2f} px\n")
+        ts_publish(results, lc_mode, a['ensemble'], a['check'], {'summary': summary, 'suffix': '_combined'})
+
+    def _rows_to_merged(groups, rows):
+        rows = sorted({r for r in rows if 0 <= r < len(groups)})
+        merged = sorted(i for r in rows for i in groups[r]['idx'])
+        rest = [g for k, g in enumerate(groups) if k not in rows]
+        return rest, merged
+
+    def _is_faint_run():
+        return vars_dict.get("ts_last_run_kind") == 'faint'
+
     def on_faint_apply_groups():
         from python.faint_target import groups_consecutive
-        _faint_regroup(lambda st: groups_consecutive(st['frames'], _faint_params()['group']))
+        if _is_faint_run():
+            _faint_regroup(lambda st: groups_consecutive(st['frames'], _faint_params()['group']))
+            return
+        st = _comb_state()
+        if st:
+            st['groups'] = [{'idx': g, 'faint': False} for g in groups_consecutive(st['frames'], _faint_params()['group'])]
+            comb_publish(st)
 
     def on_faint_single():
         from python.faint_target import groups_single
-        _faint_regroup(lambda st: groups_single(st['frames']))
+        if _is_faint_run():
+            _faint_regroup(lambda st: groups_single(st['frames']))
+            return
+        st = _comb_state()
+        if st:
+            st['groups'] = [{'idx': [i], 'faint': False} for i in range(len(st['frames']))]
+            comb_publish(st)
 
     def _selected_rows():
         return sorted(ts_tree.index(it) for it in ts_tree.selection())
 
-    def on_faint_combine_selected():
+    def on_faint_combine_selected(fixed=False):
         from python.faint_target import merge_groups
         rows = _selected_rows()
-        if len(rows) < 2:
+        if len(rows) < 2 and not fixed:
             messagebox.showinfo("Combine Selected", "Select at least two rows in the result table "
                                 "(Ctrl+click or Shift+click), then press 'Combine Selected'.")
             return
-        _faint_regroup(lambda st: merge_groups(st['groups'], rows))
+        if not rows:
+            messagebox.showinfo("Combine Selected", "Select the rows (frames) to combine in the result table first.")
+            return
+        if _is_faint_run():
+            _faint_regroup(lambda st: merge_groups(st['groups'], rows))
+            return
+        st = _comb_state()
+        if not st:
+            return
+        rest, merged = _rows_to_merged(st['groups'], rows)
+        if fixed and not _ensure_forced(st, merged):
+            messagebox.showwarning("Combine Selected", "The selected frames could not be measured at a fixed position "
+                                   "(WCS? target on the images?) - combined by averaging instead.")
+            fixed = False
+        st['groups'] = sorted(rest + [{'idx': merged, 'faint': bool(fixed)}], key=lambda g: g['idx'][0])
+        comb_publish(st)
+
+    def on_combine_selected_fixed():
+        """v5.6: selected stretch measured at a fixed position, fluxes summed (faint-target method)."""
+        on_faint_combine_selected(fixed=True)
 
     def on_faint_split_selected():
         from python.faint_target import split_groups
@@ -5728,7 +5877,20 @@ def run_config_gui(pipeline_callback=None):
         if not rows:
             messagebox.showinfo("Split Selected", "Select the combined row(s) in the result table first.")
             return
-        _faint_regroup(lambda st: split_groups(st['groups'], rows))
+        if _is_faint_run():
+            _faint_regroup(lambda st: split_groups(st['groups'], rows))
+            return
+        st = _comb_state()
+        if not st:
+            return
+        out = []
+        for k, g in enumerate(st['groups']):
+            if k in rows:
+                out.extend({'idx': [i], 'faint': False} for i in g['idx'])
+            else:
+                out.append(g)
+        st['groups'] = sorted(out, key=lambda g: g['idx'][0])
+        comb_publish(st)
 
     def ts_publish(results, lc_mode, resolved_ensemble, check_star_data, faint=None):
         """v4.44: write CSV / AAVSO report / plot and fill table + summary for a finished light curve
@@ -5737,7 +5899,7 @@ def run_config_gui(pipeline_callback=None):
         base_name = ts_target_name_var.get().replace(' ','_')
         suffix = {"calibrated": "", "relative": "_relflux", "raw": "_rawADU"}.get(lc_mode, "")
         if faint:
-            suffix += "_faint"          # v4.44: own files for faint-target light curves
+            suffix += faint.get('suffix', "_faint")   # v4.44: own files (v5.6: '_combined' for combined normal runs)
         # v4.18: UT date of the first observation in the file names, so that
         # light curves from different nights no longer overwrite each other
         # (a re-run of the same night and mode replaces its own files).
@@ -5748,7 +5910,7 @@ def run_config_gui(pipeline_callback=None):
         except Exception:
             night = "nodate"
         out_csv = os.path.join(paths.OUTPUT_DIR, f"light_curve_{base_name}{suffix}_{night}.csv")
-        out_aavso = os.path.join(paths.OUTPUT_DIR, f"aavso_{base_name}{'_faint' if faint else ''}_{night}.txt")
+        out_aavso = os.path.join(paths.OUTPUT_DIR, f"aavso_{base_name}{faint.get('suffix', '_faint') if faint else ''}_{night}.txt")
         out_plot = os.path.join(paths.OUTPUT_DIR, f"plot_{base_name}{suffix}_{night}.png")
         vars_dict["ts_last_csv_path"] = os.path.abspath(out_csv)   # v4.21: for Period Analysis
         if lc_mode == "calibrated":
@@ -5756,8 +5918,42 @@ def run_config_gui(pipeline_callback=None):
 
         # Save CSV (union of all keys, in first-seen order; v4.42: UT of mid-exposure instead of JD)
         from python.time_series import csv_fields as _csv_fields
+        # v5.6.1: archive information - comparison/check stars with the values used (e.g. AAVSO) and
+        # the reference catalogue's values (e.g. RefCat2) as '#' lines, and the magnitudes also on the
+        # catalogue scale, so the CSV stays complete without the FITS files
+        header_lines = []
+        try:
+            from python.time_series import comparison_star_records, catalogue_offset, lc_header_lines
+            from python.version import __version__ as _ver
+            import datetime as _dt
+            cat_name_ = vars_dict["reference_catalog"][0].get()
+            band_ = ts_filter_var.get().upper()
+            recs_ = comparison_star_records(resolved_ensemble, check_star_data, cat_name_, 'V' if band_ == 'L' else band_)
+            off_, n_off_ = catalogue_offset(recs_)
+            if lc_mode == "calibrated" and n_off_:
+                for r_ in results:
+                    m_ = r_.get('mag')
+                    r_['mag_catalogue'] = (m_ + off_) if (m_ is not None and np.isfinite(m_)) else np.nan
+                    ml_ = r_.get('mag_limit')
+                    if ml_ is not None and np.isfinite(ml_):
+                        r_['mag_limit_catalogue'] = ml_ + off_
+            meta_ = {'version': _ver, 'written': _dt.datetime.now().strftime('%Y-%m-%d %H:%M'),
+                     'target': ts_target_name_var.get(), 'target_ra': ts_target_ra_var.get(),
+                     'target_dec': ts_target_dec_var.get(), 'filter': band_, 'mode': lc_mode,
+                     'target_colour': ts_target_bv_var.get(),
+                     'transformation': 'YES' if ts_do_trans_var.get() else 'NO',
+                     'coefficient': ts_coeff_var.get() if ts_do_trans_var.get() else 0.0,
+                     'chart': ts_chart_var.get(), 'reference_catalogue': cat_name_}
+            header_lines = lc_header_lines(meta_, recs_)
+        except Exception as e_:
+            print(f"Light-curve CSV: star information not added ({e_})")
         fieldnames = _csv_fields(results)
+        for extra_ in ('mag_catalogue', 'mag_limit_catalogue'):
+            if any(extra_ in r_ for r_ in results) and extra_ not in fieldnames:
+                fieldnames.insert(fieldnames.index('mag_err') + 1 if 'mag_err' in fieldnames else len(fieldnames), extra_)
         with open(out_csv, 'w', newline='') as f:
+            for line_ in header_lines:
+                f.write(line_ + "\n")
             writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction='ignore')
             writer.writeheader()
             writer.writerows(results)
@@ -5960,7 +6156,8 @@ def run_config_gui(pipeline_callback=None):
                     'bv_std': bv,
                     'ra_man': vars_dict[f"ts_ref_{i}_ra"][0].get(),
                     'dec_man': vars_dict[f"ts_ref_{i}_dec"][0].get(),
-                    'has_manual': vars_dict[f"ts_ref_{i}_has_manual"][0].get()
+                    'has_manual': vars_dict[f"ts_ref_{i}_has_manual"][0].get(),
+                    'src': _src_of_row(i),          # v5.6.1: source of mag (AAVSO, Cat, ...)
                 }
                 if i == cs_idx:
                     check_star_data = s_dict
@@ -6088,6 +6285,7 @@ def run_config_gui(pipeline_callback=None):
                                                            flux_per_second, lc_stack_mode, lc_sky_factor, update_prog)
                 root.after(0, lambda: cancel_btn.pack_forget())
                 if results:
+                    vars_dict["ts_last_run_kind"] = 'faint'          # v5.6
                     ts_publish(results, lc_mode, resolved_ensemble, check_star_data, faint_ctx)
                 else:
                     ts_status_var.set(f"Failed: {msg}")
@@ -6126,6 +6324,15 @@ def run_config_gui(pipeline_callback=None):
             root.after(0, lambda: cancel_btn.pack_forget())
             
             if results:
+                # v5.6: per-frame points kept for combining (groups, selected rows, fixed-position stretches)
+                vars_dict["ts_comb_state"] = {
+                    'frames': list(results), 'groups': [{'idx': [i], 'faint': False} for i in range(len(results))],
+                    'forced': {}, 'files': {os.path.basename(p_): p_ for p_ in files},
+                    'args': {'lc_mode': lc_mode, 'ensemble': resolved_ensemble, 'check': check_star_data,
+                             'target': (tar_c.ra.deg, tar_c.dec.deg), 'target_bv': ts_target_bv_var.get(),
+                             'coeff_term': ts_coeff_var.get() if ts_do_trans_var.get() else 0.0,
+                             'flux_per_second': flux_per_second, 'stack_mode': lc_stack_mode, 'sky_factor': lc_sky_factor}}
+                vars_dict["ts_last_run_kind"] = 'normal'
                 ts_publish(results, lc_mode, resolved_ensemble, check_star_data, faint_ctx)
             else:
                 ts_status_var.set(f"Failed: {msg}")

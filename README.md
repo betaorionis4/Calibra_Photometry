@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.5.3 — 2026-11-28  
+**Version:** 5.6.1 — 2026-11-29  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,20 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.6.1 (2026-11-29)
+
+- FITS Viewer live inspection says which magnitudes its zero point uses (catalogue or default) and, when opened from Light Curves, also gives the result with the Light Curves values (e.g. AAVSO chart values).
+- Light-curve CSV: header with all comparison and check stars (values used and catalogue U/B/V/R/I) and the column `mag_catalogue` - complete without the FITS files.
+
+## What's new in v5.6 (2026-11-29)
+
+- **Combine frames in any light curve** (no longer only with *Faint Target*): groups of X frames or selected rows are averaged into fewer, more accurate points; a stretch where the star is too faint can be measured at a fixed position and combined (faint-target method) while the rest of the light curve stays normal. Time of a combined point = middle of first start and last end of exposure.
+- Fix: HJD fell back to JD when astropy's Earth-rotation table was more than 30 days old and could not be updated (offline).
+
+## What's new in v5.5.4 (2026-11-28)
+
+- Transformation coefficients: a band in which no standard star could be measured (e.g. U in short exposures) is now listed with the reason (stars above the S/N limit, how many of them are standards) instead of being left out.
 
 ## What's new in v5.5.3 (2026-11-28)
 
