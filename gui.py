@@ -1122,6 +1122,7 @@ def run_config_gui(pipeline_callback=None):
                     'filter_u_keyword': vars_dict["filter_u_keyword"][0].get() if "filter_u_keyword" in vars_dict else "U",   # v5.3
                     'filter_r_keyword': vars_dict["filter_r_keyword"][0].get() if "filter_r_keyword" in vars_dict else "R",   # v5.3
                     'filter_i_keyword': vars_dict["filter_i_keyword"][0].get() if "filter_i_keyword" in vars_dict else "I",   # v5.3
+                    **grating_viewer_config(),                                                                                # v5.7
                 }
                 
                 # 2. Gather INITIAL STARS from Light Curves tab
@@ -1368,6 +1369,20 @@ def run_config_gui(pipeline_callback=None):
             vars_dict[var_name] = (var, vtype)
         ttk.Entry(parent, textvariable=var, width=width).grid(row=row, column=col_offset*2+1, sticky=tk.W, padx=10, pady=5)
         return var
+
+    def grating_viewer_config():
+        """v5.7: grating settings for the FITS viewer's spectrum window."""
+        def g(key, default, typ):
+            try:
+                return typ(vars_dict[key][0].get()) if key in vars_dict else default
+            except (tk.TclError, ValueError):
+                return default
+        return {'grating_keyword': g('grating_keyword', 'Grating', str),
+                'grating_px_per_nm': g('grating_px_per_nm', 1.99, float),
+                'grating_tilt': g('grating_tilt', -1.5, float),
+                'grating_gate': g('grating_gate', 6, int),
+                'pickles_dir': g('pickles_dir', '', str),
+                'saturation_limit': g('saturation_limit', 63000, float)}
 
     def add_check(parent, label_text, var_name, default_val, row, col_offset=0):
         var = tk.BooleanVar(value=bool(default_val))
@@ -3383,6 +3398,24 @@ def run_config_gui(pipeline_callback=None):
                           "U, R, I = Johnson-Cousins (also 'Rc', 'Ic', 'Bessell R', ...); RGB filters ('Red', 'Green', 'Blue') "
                           "and Sloan filters ('Sloan r', \"r'\") are never taken for them.",
              fg="#555", font=("Arial", 8, "italic"), wraplength=600, justify=tk.LEFT).grid(row=4, column=0, columnspan=4, sticky=tk.W, padx=10)
+
+    # v5.7: slitless grating spectra (FITS viewer: click a star in a grating frame)
+    lf_grat = tk.LabelFrame(sub_astro, text="Grating Spectra (slitless, e.g. Star Analyser)")
+    lf_grat.pack(fill="x", padx=10, pady=10)
+    add_entry(lf_grat, "Grating Filter Keyword:", "grating_keyword", "Grating", 0, col_offset=0, vtype=str)
+    add_entry(lf_grat, "Scale (px/nm, bin 1):", "grating_px_per_nm", 1.99, 0, col_offset=1)
+    add_entry(lf_grat, "Tilt (deg, start value):", "grating_tilt", -1.5, 1, col_offset=0)
+    add_entry(lf_grat, "Gate (+- px):", "grating_gate", 6, 1, col_offset=1, vtype=int)
+    add_entry(lf_grat, "Pickles library folder:", "pickles_dir", "", 3, col_offset=0, vtype=str, width=40)
+    tk.Label(lf_grat, text="Spectral library for 'Classify' (Pickles 1998, folder with dat_uvi/). Empty = the 'Pickles...' "
+                           "folder in the local catalogue folder (Settings -> catalogues).",
+             fg="#555", font=("Arial", 8, "italic"), wraplength=600, justify=tk.LEFT).grid(row=4, column=0, columnspan=4, sticky=tk.W, padx=10)
+    tk.Label(lf_grat, text="Frames whose filter contains this keyword (also 'Star Analyser', 'SA100', 'SA200') are grating frames: "
+                           "a left click on a star in the FITS Viewer opens its spectrum (m=0 in the middle, m=+1/-1, "
+                           "wavelength scale, lines). Scale = distance from the zero order per nm in the first order at bin 1 "
+                           "(MWT + SA200: 1.99 px/nm, from Balmer lines); tilt = direction of the spectra from the +y axis "
+                           "towards +x, refined per star.",
+             fg="#555", font=("Arial", 8, "italic"), wraplength=600, justify=tk.LEFT).grid(row=2, column=0, columnspan=4, sticky=tk.W, padx=10)
 
     # Region Selection (from old TAB 1)
     lf_filt = tk.LabelFrame(sub_astro, text="Region Selection")
@@ -7405,6 +7438,7 @@ def run_config_gui(pipeline_callback=None):
                     'filter_u_keyword': vars_dict["filter_u_keyword"][0].get() if "filter_u_keyword" in vars_dict else "U",   # v5.3
                     'filter_r_keyword': vars_dict["filter_r_keyword"][0].get() if "filter_r_keyword" in vars_dict else "R",   # v5.3
                     'filter_i_keyword': vars_dict["filter_i_keyword"][0].get() if "filter_i_keyword" in vars_dict else "I",   # v5.3
+                    **grating_viewer_config(),                                                                                # v5.7
                 }
                 # v4.15: pass the configured catalogue and the matching default ZP
                 dm_band = band_of(loaded_files[int(selected_iids[0])].get('filter', ''))

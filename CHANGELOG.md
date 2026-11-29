@@ -4,6 +4,58 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.7] — 2026-11-29 — Slitless grating spectra in the FITS viewer
+
+Changed files: `python/spectra.py` (new), `python/spectrum_window.py` (new), `python/spectral_class.py` (new), `python/fits_viewer.py`, `gui.py`, `python/instruments.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- **Spectrum window**: in a grating frame, a left click on a star in the FITS viewer opens the window. A grating frame is one whose `FILTER` contains the grating keyword from Settings (default `Grating`; `Star Analyser`, `SA100`, `SA200`, `Grism` are also recognised).
+  - Top panel: the cut along the dispersion with m=0 in the middle and the status of m=+1 and m=-1 (ok / weak / outside frame / saturated).
+  - Bottom panel: the first order(s) against wavelength, with the lines found marked: Balmer (red); other stellar lines such as Ca II K, G band, He I/II, Mg b, Na D, TiO (purple); telluric O₂ A/B/γ and H₂O (blue). Unidentified dips are shown as grey triangles.
+  - Title: catalogue ID with B V R I, x/y, RA/Dec, file, filter, exposure and date.
+  - Controls: scale, tilt and gate with *Recompute*; *fit tilt*, *scale from Balmer lines*, *normalised*.
+  - Saving: *Save Picture* (PNG/PDF/SVG) and *Save Data (CSV)*, both to `output/spectra/` by default.
+- **`python/spectra.py`**, the computation (no GUI):
+  - Zero order: `zero_order`, with the plateau centre for saturated stars.
+  - Tilt fit (`find_tilt`): maximum first-order light.
+  - Curved trace (`fit_trace`): quadratic fit of the transverse centroids.
+  - Extraction (`extract`): gate plus side sky.
+  - Normalisation, dip finding (only where the continuum is ≥20 % of its maximum, 375–765 nm) and line identification (`LINES`, `identify`).
+  - Balmer scale (`balmer_scale`): coarse search ±6 %, Gaussian fits, the worst line dropped while rms > 0.8 nm, accepted if rms < 1 nm.
+  - Saturation flags, detection and filling of a dead checkerboard (`dead_checkerboard`, `fill_checkerboard`), CSV export (`write_csv`).
+- **Settings → Grating Spectra**: grating keyword, scale (px/nm at bin 1, default 1.99), start tilt (default −1.5°), gate (default ±6 px). These are part of the instrument setup. Also the Pickles library folder (machine-specific, not part of the setup).
+- **Classify** (`python/spectral_class.py`):
+  - Templates: the Pickles (1998) UVI library, read locally and cached, smoothed to σ = 2.4 nm, in photon units. Each template's synthetic B−V is computed with A0V = 0; missing Teff values are interpolated from B−V.
+  - Response (`field_spectra`, `response`): from isolated, unsaturated catalogued stars in the same frame with SNR ≥ 10, each divided by the colour-matched dwarf template; median of the log ratios. Computed once per frame and cached.
+  - Fit (`classify`): classes V–III, or all with *incl. supergiants*; CCM89 reddening; E(B−V) tied to the catalogue colour, or free if there is none; telluric bands and > 755 nm masked; score = continuum χ² + normalised-line χ².
+  - Result: green model over the spectrum; Teff range of near-equal templates; warnings for SNR < 15 or ambiguity; written to the CSV header.
+  - The FITS viewer passes the frame's catalogue stars (`_field_star_list`).
+
+### Background
+- MWT + SA200 (200 lines/mm) + ASI6200MM (3.76 µm), Deneb field, 2026-11-28.
+- A-star test, ATLAS J204113.18+450722.9 (V 9.70, B−V 0.09):
+  - Balmer lines Hα–Hε at 1307.1 / 968.2 / 865.5 / 817.4 / 789.7 px give 1.989 px/nm (0.503 nm/px, rms 0.38 nm). The line goes through the zero order.
+  - The grating sits 37.4 mm before the sensor.
+  - The tilt is −1.5°; the trace bends by ~12 px over 750 px.
+- **Dead checkerboard:** in these frames every other pixel is constant (500 ADU raw = the offset), already in the raw frames. The spectrum tool detects it and fills those pixels from their neighbours.
+
+### Checked
+- `test_spectral_classification_recovers_template`: Pickles templates seen through an arbitrary response, with reddening and noise (SNR 80). The response comes from 5 'field stars'; A5V, G5V (E = 0.3) and K4III (E = 0.1) are recovered to 8 % in Teff and 0.08 in E(B−V). It is skipped if the library is not available locally.
+- Classify in the real FITS viewer, Deneb 60 s frame, response from 7 field stars, ~16 s:
+  - A star → A5III (next A5V), 8450 K, E = 0.
+  - G star → G5V, 5590 K.
+  - B−V 1.77 → rK5III/M0III, E ≈ 0.39 ("several types fit similarly").
+  - B−V 1.13 → rK3III (SNR 12, flagged uncertain).
+- Exposure-time relations measured on the 30 s and 60 s frames (first-order peak, SNR against V); table in the manual, Section 8.1.2.
+- `test_grating_spectrum_geometry_and_scale`: synthetic frame with tilt −1.5° and Balmer dips, with and without a dead checkerboard. It checks the zero order to 0.3 px, the tilt to 0.15°, the scale refitted from a Settings value 2 % off (1.95 → 1.99), Hα/Hβ/Hγ marked, and the CSV columns. 87 tests pass.
+- Real frames:
+  - A star: scale from its Balmer lines 1.9925 px/nm (rms 0.16 nm); Hε–Hα, O₂ γ and H₂O marked; m=−1 outside the frame.
+  - G star ATLAS J204156.15+452117.4: Hδ, Hγ, Hβ, Mg b and O₂ A marked.
+  - Deneb (saturated): zero order at x=4768, y=3183; both orders flagged saturated.
+  - A simulated click in the FITS viewer opens the window with the star's RefCat2 ID.
+
+---
+
 ## [5.6.1] — 2026-11-29 — Which magnitude scale: viewer and light-curve CSV
 
 Changed files: `python/fits_viewer.py`, `python/time_series.py`, `gui.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

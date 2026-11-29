@@ -1,0 +1,352 @@
+"""
+Spectrum window for slitless grating frames (v5.7).
+
+Opened from the FITS viewer by a left click on a star when the frame's filter is a grating
+(Settings: grating keyword). Shows
+  * top: the cut along the dispersion with the zero order (m=0) in the middle and the orders
+    on both sides (m=+1 / m=-1, whichever are in the frame and bright enough);
+  * bottom: the first order(s) against wavelength with the lines found (Balmer, other stellar
+    and telluric lines) marked;
+  * title: file, star coordinates and catalogue ID.
+Buttons: recompute with other settings (gate, tilt, scale), save the picture (PNG/PDF/SVG)
+and the numbers (CSV: signal against pixel distance and wavelength).
+"""
+import os
+import threading
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+import numpy as np
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+
+from python import spectra as sp
+
+_RESPONSE_CACHE = {}       # (file, side, k) -> (log_response, n_stars)
+
+_KIND_COL = {'H': '#c0392b', 'star': '#7d3c98', 'tell': '#2471a3', '': '#777777'}
+_ORDER_COL = {+1: '#111111', -1: '#d35400'}
+
+
+class SpectrumWindow:
+    def __init__(self, parent, data, x, y, meta, settings, out_dir=None):
+        """
+        data: image (numpy, 0-based); x, y: click (0-based); meta: dict with file, filter,
+        date_obs, exptime, binning, wcs (astropy WCS or None), catalogue lookup callable
+        'identify(ra, dec) -> dict or None'; settings: px_per_nm (bin 1), tilt, gate, saturation.
+        """
+        self.data, self.meta, self.out_dir = data, dict(meta), out_dir
+        self.res = None
+        self.win = tk.Toplevel(parent)
+        self.win.title(f"Grating spectrum - {os.path.basename(meta.get('file', ''))}")
+        self.win.geometry("1150x860")
+
+        bar = ttk.Frame(self.win)
+        bar.pack(side=tk.TOP, fill=tk.X, padx=6, pady=4)
+        k1 = float(settings.get('px_per_nm', sp.DEFAULT_PX_PER_NM))
+        self.v_k = tk.DoubleVar(value=round(sp.scale_for_binning(k1, meta.get('binning', 1)), 4))
+        self.v_tilt = tk.DoubleVar(value=float(settings.get('tilt', sp.DEFAULT_TILT_DEG)))
+        self.v_gate = tk.IntVar(value=int(settings.get('gate', sp.DEFAULT_GATE_PX)))
+        self.v_auto = tk.BooleanVar(value=True)
+        self.v_balmer = tk.BooleanVar(value=True)
+        self.v_norm = tk.BooleanVar(value=False)
+        self.sat = settings.get('saturation')
+        for lbl, var, w in (("Scale (px/nm):", self.v_k, 7), ("Tilt (deg):", self.v_tilt, 6), ("Gate (+-px):", self.v_gate, 4)):
+            ttk.Label(bar, text=lbl).pack(side=tk.LEFT, padx=(6, 2))
+            ttk.Entry(bar, textvariable=var, width=w).pack(side=tk.LEFT)
+        ttk.Checkbutton(bar, text="fit tilt", variable=self.v_auto).pack(side=tk.LEFT, padx=6)
+        ttk.Checkbutton(bar, text="scale from Balmer lines", variable=self.v_balmer).pack(side=tk.LEFT, padx=2)
+        ttk.Checkbutton(bar, text="normalised", variable=self.v_norm, command=self._draw).pack(side=tk.LEFT, padx=6)
+        ttk.Button(bar, text="Recompute", command=self._compute).pack(side=tk.LEFT, padx=6)
+        ttk.Button(bar, text="Classify", command=self._classify).pack(side=tk.LEFT, padx=6)
+        self.v_allcls = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar, text="incl. supergiants", variable=self.v_allcls).pack(side=tk.LEFT)
+        self.pickles_dir = settings.get('pickles_dir', '')
+        self.cls = None
+        ttk.Button(bar, text="Save Picture", command=self._save_png).pack(side=tk.RIGHT, padx=3)
+        ttk.Button(bar, text="Save Data (CSV)", command=self._save_csv).pack(side=tk.RIGHT, padx=3)
+
+        self.fig = Figure(figsize=(11, 7.6), dpi=96)
+        self.canvas = FigureCanvasTkAgg(self.fig, master=self.win)
+        tb_frame = ttk.Frame(self.win)
+        tb_frame.pack(side=tk.BOTTOM, fill=tk.X)
+        NavigationToolbar2Tk(self.canvas, tb_frame)
+        self.info = tk.StringVar(value="Computing ...")
+        tk.Label(self.win, textvariable=self.info, anchor='w', justify=tk.LEFT, fg="#1a3a5f",
+                 font=("Consolas", 9), wraplength=1100).pack(side=tk.BOTTOM, fill=tk.X, padx=6)
+        self.canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.click = (float(x), float(y))
+        self._compute()
+
+    # ------------------------------------------------------------------ computation
+    def _compute(self):
+        try:
+            k, tilt, gate = float(self.v_k.get()), float(self.v_tilt.get()), int(self.v_gate.get())
+        except (tk.TclError, ValueError):
+            messagebox.showerror("Spectrum", "Scale, tilt and gate must be numbers.", parent=self.win)
+            return
+        self.info.set("Computing ...")
+        auto, balmer = self.v_auto.get(), self.v_balmer.get()
+
+        def work():
+            try:
+                res = sp.analyse(self.data, self.click[0], self.click[1], px_per_nm=k, tilt_guess=tilt,
+                                 gate=gate, auto_tilt=auto, use_balmer=balmer, saturation=self.sat)
+                self._identify(res)
+                err = None
+            except Exception as e:
+                res, err = None, e
+            try:
+                self.win.after(0, lambda: self._done(res, err))
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _identify(self, res):
+        """Coordinates (WCS) and catalogue ID of the zero order."""
+        self.meta.pop('ra_deg', None); self.meta.pop('dec_deg', None)
+        self.meta['catalogue_id'] = ''
+        self.meta['catalogue_mags'] = ''
+        w = self.meta.get('wcs')
+        if w is None:
+            return
+        try:
+            ra, dec = w.all_pix2world(res['x0'], res['y0'], 0)
+            self.meta['ra_deg'], self.meta['dec_deg'] = float(ra), float(dec)
+        except Exception:
+            return
+        ident = self.meta.get('identify')
+        if ident:
+            try:
+                c = ident(float(ra), float(dec)) or {}
+            except Exception:
+                c = {}
+            self.meta['catalogue_id'] = c.get('display_name') or c.get('cat_id') or ''
+            bm, vm = c.get('B_mag'), c.get('V_mag')
+            self.meta['bv'] = (float(bm) - float(vm)) if isinstance(bm, (int, float)) and isinstance(vm, (int, float)) \
+                and np.isfinite(bm) and np.isfinite(vm) else None
+            mags = []
+            for b in 'BVRI':
+                v = c.get(f'{b}_mag')
+                if isinstance(v, (int, float)) and np.isfinite(v):
+                    mags.append(f"{b}={v:.2f}")
+            self.meta['catalogue_mags'] = ' '.join(mags)
+
+    def _done(self, res, err):
+        if err is not None:
+            self.info.set(f"Spectrum could not be extracted: {err}")
+            return
+        self.res = res
+        self.cls = None
+        if res['tilt_auto']:
+            self.v_tilt.set(round(res['angle'], 2))
+        self._draw()
+
+    # ------------------------------------------------------------------ plot
+    def _coord_text(self):
+        m = self.meta
+        if m.get('ra_deg') is None:
+            return "no WCS (plate-solve the frame for coordinates and catalogue ID)"
+        from astropy.coordinates import SkyCoord
+        import astropy.units as u
+        c = SkyCoord(m['ra_deg'] * u.deg, m['dec_deg'] * u.deg)
+        txt = (f"RA {c.ra.to_string(unit='hour', sep=':', precision=1)}  Dec "
+               f"{c.dec.to_string(unit='deg', sep=':', precision=0, alwayssign=True)}")
+        if m.get('catalogue_id'):
+            txt += f"  -  {m['catalogue_id']}" + (f" ({m['catalogue_mags']})" if m.get('catalogue_mags') else '')
+        return txt
+
+    def _draw(self):
+        res = self.res
+        if res is None:
+            return
+        self.fig.clear()
+        ax1 = self.fig.add_subplot(2, 1, 1)
+        ax2 = self.fig.add_subplot(2, 1, 2)
+        k = res['k']
+        s, proj = res['s'], res['proj']
+        ax1.plot(s, proj, lw=0.6, color='k')
+        gap = (np.abs(s) > 60) & (np.abs(s) < k * 330) & np.isfinite(proj)
+        noise = 1.4826 * np.median(np.abs(proj[gap] - np.median(proj[gap]))) if gap.sum() > 20 else 50.0
+        ax1.set_yscale('symlog', linthresh=max(50.0, 5 * noise))
+        ax1.axvline(0, color='#999', lw=0.5)
+        ymax = np.nanmax(proj) if np.isfinite(proj).any() else 1
+        ax1.text(0, ymax, ' m=0', va='top', fontsize=9)
+        for sd, o in res['orders'].items():
+            xm = sd * k * 550
+            lab = f"m={sd:+d}: {o['status']}" + (" (saturated)" if o.get('saturated') else '')
+            ax1.text(xm, ymax, lab, ha='center', va='top', fontsize=9, color=_ORDER_COL[sd])
+            for nm, lb in ((400, '400'), (700, '700 nm')):
+                ax1.axvline(sd * k * nm, color=_ORDER_COL[sd], lw=0.4, ls=':')
+        ax1.set_xlabel(f"pixels from the zero order along the dispersion (tilt {res['angle']:.2f}°"
+                       f"{', fitted' if res['tilt_auto'] else ''}; m=+1 towards +y)")
+        ax1.set_ylabel(f"ADU (gate ±{res['gate']} px)")
+        name = self.meta.get('catalogue_id') or 'star'
+        self.fig.suptitle(f"{name} - x={res['x0']:.1f}, y={res['y0']:.1f} - {self._coord_text()}\n"
+                          f"{os.path.basename(self.meta.get('file', ''))}  ({self.meta.get('filter', '')}, "
+                          f"{self.meta.get('exptime', '')} s, {self.meta.get('date_obs', '')})", fontsize=10)
+
+        norm = self.v_norm.get()
+        shown = False
+        all_lines = []
+        for sd, o in res['orders'].items():
+            if o['status'] == 'outside frame' or not np.isfinite(o['flux']).any():
+                continue
+            y = o['norm'] if norm else o['flux']
+            alpha = 1.0 if o['status'] == 'ok' else 0.4
+            lab = f"m={sd:+d}" + (" (saturated)" if o.get('saturated') else '') + ("" if o['status'] == 'ok' else " (weak)")
+            ax2.plot(o['lam'], y, lw=0.8, color=_ORDER_COL[sd], alpha=alpha, label=lab)
+            shown = True
+            all_lines += [(sd, l) for l in o['lines']]
+        if shown:
+            ylo, yhi = ax2.get_ylim()
+            if norm:
+                ylo, yhi = 0.4, 1.35
+                ax2.set_ylim(ylo, yhi)
+            used = set()
+            for sd, l in sorted(all_lines, key=lambda q: -q[1]['depth']):
+                if not l['label']:
+                    ax2.plot([l['nm']], [yhi - 0.03 * (yhi - ylo)], marker='v', ms=4, color='#999')
+                    continue
+                key = (l['label'], round(l['ref_nm']))
+                if key in used:
+                    continue
+                used.add(key)
+                c = _KIND_COL.get(l['kind'], '#777')
+                ax2.axvline(l['ref_nm'], color=c, lw=0.6, ls='--')
+                ax2.text(l['ref_nm'] + 0.8, yhi - 0.02 * (yhi - ylo), l['label'], color=c, fontsize=8,
+                         rotation=90, va='top')
+            ax2.legend(loc='upper right', fontsize=8)
+        if self.cls is not None and not norm:
+            c = self.cls
+            ax2.plot(c['model_lam'], c['model'], color='#1e8449', lw=1.1, alpha=0.9,
+                     label=f"Pickles {c['sp']}, E(B-V)={c['ebv']:.2f}")
+            ax2.legend(loc='upper right', fontsize=8)
+            ax2.text(0.01, 0.03, f"Classification: {c['sp']}   Teff ~{c['teff']:.0f} K "
+                     f"({c['teff_range'][0]:.0f}-{c['teff_range'][1]:.0f})   E(B-V) {c['ebv']:.2f} ({c['ebv_source']})\n"
+                     f"next: {', '.join(t[0] for t in c['top'][1:4])}   - {c['quality']}",
+                     transform=ax2.transAxes, va='bottom', fontsize=8, color='#1e8449',
+                     bbox=dict(facecolor='white', alpha=0.8, edgecolor='#1e8449'))
+        ax2.set_xlim(370, 800)
+        ax2.axvspan(760, 800, color='#eee', zorder=0)
+        ax2.text(780, ax2.get_ylim()[0], '2nd order\noverlap', ha='center', va='bottom', fontsize=7, color='#888')
+        ax2.set_xlabel(f"wavelength (nm) - λ = pixels / {k:.3f} px/nm ({1 / k:.3f} nm/px), {res['k_source']}")
+        ax2.set_ylabel("normalised" if norm else "ADU (not flux-calibrated)")
+        sec = ax2.secondary_xaxis('top', functions=(lambda l: l * k, lambda p: p / k))
+        sec.set_xlabel("pixels from the zero order", fontsize=8)
+        self.fig.tight_layout(rect=(0, 0, 1, 0.94))
+        self.canvas.draw_idle()
+
+        info = [f"Zero order x={res['x0']:.1f} y={res['y0']:.1f} (peak {res['peak']:.0f} ADU"
+                f"{', saturated' if res['zero_saturated'] else ''}); tilt {res['angle']:.2f} deg; scale {k:.4f} px/nm ({res['k_source']})."]
+        for sd, o in res['orders'].items():
+            ln = ", ".join(f"{l['label']} {l['nm']:.1f}" for l in o['lines'] if l['label'])
+            nu = sum(1 for l in o['lines'] if not l['label'])
+            info.append(f"m={sd:+d}: {o['status']}{' (saturated - no line search)' if o.get('saturated') else ''}, SNR {o['snr']:.0f}"
+                        + (f"; lines: {ln}" if ln else '') + (f"; {nu} unidentified dip(s) (grey triangles)" if nu else ''))
+        if self.cls is not None:
+            c = self.cls
+            info.append(f"Classification (Pickles 1998, m={c['side']:+d}): {c['sp']}, Teff ~{c['teff']:.0f} K "
+                        f"({c['teff_range'][0]:.0f}-{c['teff_range'][1]:.0f}), E(B-V) {c['ebv']:.2f} ({c['ebv_source']}); "
+                        f"next {', '.join(t[0] for t in c['top'][1:4])}; response from {c['n_resp']} field stars; {c['quality']}.")
+        if res.get('dead_checkerboard'):
+            info.append("Note: every other pixel of this frame carries no signal (checkerboard at the camera offset, "
+                        "already in the raw frame) - filled from the neighbours for the spectrum.")
+        self.info.set("\n".join(info))
+
+    # ------------------------------------------------------------------ classification
+    def _classify(self):
+        """Response from catalogued field stars of this frame, then the Pickles template fit."""
+        if self.res is None:
+            return
+        res = self.res
+        good = [sd for sd, o in res['orders'].items() if o['status'] == 'ok' and not o.get('saturated')]
+        if not good:
+            messagebox.showinfo("Classify", "No unsaturated first order with enough signal for this star.", parent=self.win)
+            return
+        side = max(good, key=lambda q: res['orders'][q]['snr'])
+        wcs = self.meta.get('wcs')
+        getf = self.meta.get('field_stars')
+        if wcs is None or getf is None:
+            messagebox.showinfo("Classify", "Classification needs a plate-solved frame (WCS) and the reference "
+                                "catalogue of the field (for the instrument response).", parent=self.win)
+            return
+        allcls = self.v_allcls.get()
+        self.info.set(self.info.get().split("\nClassify")[0] + "\nClassify: loading templates ...")
+
+        def say(msg):
+            try:
+                self.win.after(0, lambda: self.info.set(self.info.get().split("\nClassify")[0] + "\nClassify: " + msg))
+            except Exception:
+                pass
+
+        def work():
+            from python import spectral_class as sc
+            try:
+                folder = self.pickles_dir
+                if not sc.find_library(folder):
+                    from python import local_catalogs as lc
+                    folder = (lc.get_config() or {}).get('root') or ''
+                tpl = sc.load_templates(folder)
+                key = (self.meta.get('file'), side, round(res['k'], 2))      # once per frame (tilt is fitted per star)
+                if key not in _RESPONSE_CACHE:
+                    say("reading the field stars ...")
+                    stars = getf() or []
+                    spec = sc.field_spectra(self.data, wcs, stars, res['k'], res['angle'], side=side,
+                                            exclude_xy=(res['x0'], res['y0']), saturation=self.sat, progress=say)
+                    lr, n = sc.response([(l, f, bv) for l, f, bv, _ in spec], tpl)
+                    if lr is None:
+                        raise RuntimeError(f"only {n} usable field star spectra for the instrument response (need 3)")
+                    _RESPONSE_CACHE[key] = (lr, n)
+                lr, n = _RESPONSE_CACHE[key]
+                o = res['orders'][side]
+                c = sc.classify(o['lam'], o['flux'], self.meta.get('bv'), lr, tpl,
+                                classes=('V', 'IV', 'III', 'II', 'I') if allcls else ('V', 'IV', 'III'), snr=o['snr'])
+                c['side'], c['n_resp'] = side, n
+                err = None
+            except Exception as e:
+                c, err = None, e
+            try:
+                self.win.after(0, lambda: self._classified(c, err))
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _classified(self, c, err):
+        if err is not None:
+            self.info.set(self.info.get().split("\nClassify")[0] + f"\nClassify: not possible - {err}")
+            return
+        self.cls = c
+        self.meta['classification'] = (f"{c['sp']} (Pickles 1998), Teff ~{c['teff']:.0f} K "
+                                       f"({c['teff_range'][0]:.0f}-{c['teff_range'][1]:.0f}), E(B-V) {c['ebv']:.2f} "
+                                       f"({c['ebv_source']}), m={c['side']:+d}, response from {c['n_resp']} field stars; {c['quality']}")
+        self._draw()
+
+    # ------------------------------------------------------------------ saving
+    def _default_name(self, ext):
+        base = os.path.splitext(os.path.basename(self.meta.get('file', 'frame')))[0]
+        name = self.meta.get('catalogue_id') or f"x{self.res['x0']:.0f}_y{self.res['y0']:.0f}"
+        name = "".join(ch if ch.isalnum() or ch in '+-_.' else '_' for ch in name)
+        return f"spectrum_{base}_{name}.{ext}"
+
+    def _save_png(self):
+        if self.res is None:
+            return
+        p = filedialog.asksaveasfilename(parent=self.win, initialdir=self.out_dir or os.getcwd(),
+                                         initialfile=self._default_name('png'), defaultextension='.png',
+                                         filetypes=[("PNG", "*.png"), ("PDF", "*.pdf"), ("SVG", "*.svg")])
+        if p:
+            self.fig.savefig(p, dpi=150)
+            self.info.set(self.info.get().split("\nSaved")[0] + f"\nSaved picture: {p}")
+
+    def _save_csv(self):
+        if self.res is None:
+            return
+        p = filedialog.asksaveasfilename(parent=self.win, initialdir=self.out_dir or os.getcwd(),
+                                         initialfile=self._default_name('csv'), defaultextension='.csv',
+                                         filetypes=[("CSV", "*.csv")])
+        if p:
+            m = {k: v for k, v in self.meta.items() if k not in ('wcs', 'identify', 'field_stars')}
+            m['star'] = m.get('catalogue_id') or 'star'
+            sp.write_csv(p, self.res, m)
+            self.info.set(self.info.get().split("\nSaved")[0] + f"\nSaved data: {p}")

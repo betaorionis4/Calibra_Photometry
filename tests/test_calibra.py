@@ -2026,3 +2026,80 @@ def test_light_curve_csv_archive_header(tmp_path):
             f.write(f"f{k},{2461372.3 + k * 0.001},{13.0 + 0.01 * k},0.01,{12.89 + 0.01 * k},OK\n")
     lc = pam.read_light_curve(str(p))
     assert lc['time_col'] == 'hjd' and len(lc['rows']) == 10 and 'mag_catalogue' in lc['columns']
+
+
+def _synthetic_grating_frame(k=1.99, ang=-1.5, x0=300.4, y0=420.6, dead_checker=False):
+    """Zero order + first order (m=+1) with Balmer dips along the tilt, Gaussian profile."""
+    rng = np.random.default_rng(1)
+    ny, nx = 2400, 600
+    img = rng.normal(1000.0, 8.0, (ny, nx)).astype(np.float32)
+    a = np.radians(ang)
+    ux, uy, vx, vy = np.sin(a), np.cos(a), np.cos(a), -np.sin(a)
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    s = (xx - x0) * ux + (yy - y0) * uy
+    t = (xx - x0) * vx + (yy - y0) * vy
+    img += (30000.0 * np.exp(-(s ** 2 + t ** 2) / (2 * 2.0 ** 2))).astype(np.float32)
+    lam = s / k
+    cont = np.where((lam > 380) & (lam < 800), 400.0 * np.exp(-((lam - 520) / 150) ** 2), 0.0)
+    for c in (656.28, 486.13, 434.05, 410.17):
+        cont *= 1 - 0.4 * np.exp(-(lam - c) ** 2 / (2 * 2.5 ** 2))
+    img += (cont * np.exp(-t ** 2 / (2 * 2.0 ** 2))).astype(np.float32)
+    if dead_checker:
+        img[(xx + yy) % 2 == 0] = 1000.0
+    return img
+
+
+def test_grating_spectrum_geometry_and_scale(tmp_path):
+    """v5.7: zero order, tilt, Balmer-line scale and line marks of a slitless grating spectrum;
+    the frame's dead checkerboard (MWT 2026-11-28) is detected and filled; CSV export."""
+    from python import spectra as sp
+    assert sp.is_grating('Grating') and sp.is_grating('Star Analyser 200') and sp.is_grating('SA100')
+    assert not sp.is_grating('V') and not sp.is_grating('Red') and not sp.is_grating('')
+    assert abs(sp.scale_for_binning(1.99, 2) - 0.995) < 1e-12
+    for dead in (False, True):
+        img = _synthetic_grating_frame(dead_checker=dead)
+        res = sp.analyse(img, 303, 418, px_per_nm=1.95, tilt_guess=-0.5)
+        assert res['dead_checkerboard'] == dead
+        assert abs(res['x0'] - 300.4) < 0.3 and abs(res['y0'] - 420.6) < 0.3
+        assert abs(res['angle'] + 1.5) < 0.15, res['angle']
+        assert res['orders'][1]['status'] == 'ok' and res['orders'][-1]['status'] != 'ok'
+        assert res['k_source'].startswith('Balmer') and abs(res['k'] - 1.99) < 0.01, (res['k'], res['k_source'])
+        labels = {l['label'] for l in res['orders'][1]['lines']}
+        assert {'Hβ', 'Hγ', 'Hα'} <= labels, labels
+    p = tmp_path / "spec.csv"
+    sp.write_csv(str(p), res, {'file': 'synthetic', 'star': 'test', 'ra_deg': 310.3, 'dec_deg': 45.1})
+    rows = [l for l in open(p, encoding='utf-8') if not l.startswith('#')]
+    assert rows[0].strip() == "order,pixel_from_m0,wavelength_nm,signal_adu,normalised"
+    first = [r.split(',') for r in rows[1:] if r.startswith('+1,')]
+    assert first and abs(float(first[0][1]) / res['k'] - float(first[0][2])) < 0.01
+    assert any(r.startswith('projection,') for r in rows)
+
+
+_PICKLES = os.environ.get('CALIBRA_PICKLES', r"C:\Astro\Catalogues\Pickles_1998")
+
+
+@pytest.mark.skipif(not os.path.isfile(os.path.join(_PICKLES, 'dat_uvi', 'pickles_1.fits')),
+                    reason="Pickles library not available locally")
+def test_spectral_classification_recovers_template():
+    """v5.7: a reddened Pickles template seen through an arbitrary smooth response is classified
+    back (type, E(B-V) from the catalogue colour); the response follows from 'field stars'."""
+    from python import spectral_class as sc
+    tpl = sc.load_templates(_PICKLES)
+    G = sc.GRID
+    rng = np.random.default_rng(3)
+    resp = np.exp(-((G - 540) / 160.0) ** 2)                      # instrument response (unknown to the fit)
+    ext = sc.ccm(G)
+    by = {t['sp']: t for t in tpl}
+
+    def observe(t, E, snr=80):
+        f = t['f'] * 10 ** (-0.4 * E * ext) * resp
+        f = f / np.median(f) * 1e4
+        return f + rng.normal(0, 1e4 / snr, f.size)
+    field = [(G, observe(by[sp], 0.0), by[sp]['bv0']) for sp in ('A0V', 'F5V', 'G2V', 'K2V', 'M0V')]
+    lr, n = sc.response(field, tpl)
+    assert n == 5
+    for sp, E in (('A5V', 0.0), ('G5V', 0.3), ('K4III', 0.1)):
+        t = by[sp]
+        c = sc.classify(G, observe(t, E), t['bv0'] + E, lr, tpl, snr=80)
+        assert abs(c['teff'] - t['teff']) / t['teff'] < 0.08, (sp, c['sp'], c['teff'], t['teff'])
+        assert abs(c['ebv'] - E) < 0.08, (sp, c['ebv'])

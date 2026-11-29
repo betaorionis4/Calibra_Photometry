@@ -20,7 +20,7 @@ Version 4.12 (May 25, 2026) has improved data mining accuracy by implementing ce
 Version 4.13 (May 28, 2026) implements immediate WCS projected variable star markings in the FITS Viewer, adds dynamic Max Mag magnitude limits and Min Amp filters to FITS Viewer variable markings.
 Version 4.14 (November 4, 2026) adds selectable **Light Curve Modes**: besides calibrated magnitudes, light curves can now be produced as **Raw ADU** (target only, no reference or check stars needed) or as **Relative flux** (reference stars used only through their measured ADU, catalogue magnitudes ignored), all with propagated uncertainties (see Section 6.6).
 Version 4.27 (November 7, 2026) builds master bias/flat (and optional dark) frames from a folder of calibration frames, selects the matching masters automatically and calibrates on the fly or into files (Section 3.3).
-Version 5.6.1 (November 29, 2026): FITS viewer live inspection names the values its zero point comes from and gives both scales (catalogue / Light Curves values) when opened from Light Curves; light-curve CSV with all comparison and check stars (values used and catalogue values) and `mag_catalogue`. Version 5.6 (November 29, 2026): frames can be combined in every light curve (box *Combine Frames*: averaging of normal points, or a fixed-position stretch for faint periods) (Section 6.9); HJD no longer falls back to JD when astropy's Earth-rotation table is out of date. Version 5.5 (November 28, 2026): transformation coefficients U B V R I and L to V from a standard field, stored per instrument setup and used by Light Curves and Differential Photometry (Section 5.1). Version 5.4 (November 28, 2026): Stetson standard fields from a local folder (e.g. NGC 7790, U B V R I); several frames of the same filter and field combined per star instead of stacking (Section 4.1). Version 5.3 (November 28, 2026): Johnson-Cousins **U, R, I** filters recognised and calibrated in their own band (catalogue magnitudes from Landolt, RefCat2/Gaia, APASS), extinction k_U/k_R/k_I, filter keywords; RGB 'Red'/'Blue' kept apart (Section 3.4). Version 5.2 (November 28, 2026): new tab *AAVSO Data* - observations downloaded from the AAVSO International Database: plot, compare with own light curves, send to Period Analysis (Section 7b2). Version 5.1 (November 28, 2026): up to 20 comparison stars in the Light Curves tab, with *+ Add Star*, *Reset* and *Remove* per row (Section 6.1). Version 5.0.1 (November 18, 2026): no more `FITSFixedWarning` messages; the original Landolt CDS tables are read from the local catalogue folder; known variables come from the local GCVS list before VizieR when *Prefer local catalogues* is on; local catalogue copies that cannot be read are skipped (Section 3.6a); local GCVS lists load in about 1 s instead of about 30 s. Version 4.46 (November 17, 2026) puts the offline catalogues first: local copy, cache of earlier queries, then the local ATLAS-RefCat2 copy in place of a catalogue that is not available locally, and only then VizieR (Section 3.6a). Version 4.45 (November 15, 2026) reads local ATLAS-RefCat2 tiles completely (before, tiles whose first star had hexadecimal flags were skipped). Version 4.26 (November 7, 2026) uses local copies of the catalogues (ATLAS-RefCat2, Gaia DR3, APASS, VSX, a GCVS list) and goes online only for what is not available locally (Section 3.6a); Field Variables adds the variables of a local GCVS list automatically (Section 7a).
+Version 5.7 (November 29, 2026): slitless grating spectra - in a grating frame a click on a star in the FITS Viewer opens its spectrum (m=0 in the middle, m=+1/-1, wavelength scale from Settings or the star's Balmer lines, lines marked, coordinates and catalogue ID; picture and CSV can be saved; *Classify*: spectral type, Teff and reddening from the Pickles library with the instrument response from the field stars; exposure-time table; Section 8.1.2). Version 5.6.1 (November 29, 2026): FITS viewer live inspection names the values its zero point comes from and gives both scales (catalogue / Light Curves values) when opened from Light Curves; light-curve CSV with all comparison and check stars (values used and catalogue values) and `mag_catalogue`. Version 5.6 (November 29, 2026): frames can be combined in every light curve (box *Combine Frames*: averaging of normal points, or a fixed-position stretch for faint periods) (Section 6.9); HJD no longer falls back to JD when astropy's Earth-rotation table is out of date. Version 5.5 (November 28, 2026): transformation coefficients U B V R I and L to V from a standard field, stored per instrument setup and used by Light Curves and Differential Photometry (Section 5.1). Version 5.4 (November 28, 2026): Stetson standard fields from a local folder (e.g. NGC 7790, U B V R I); several frames of the same filter and field combined per star instead of stacking (Section 4.1). Version 5.3 (November 28, 2026): Johnson-Cousins **U, R, I** filters recognised and calibrated in their own band (catalogue magnitudes from Landolt, RefCat2/Gaia, APASS), extinction k_U/k_R/k_I, filter keywords; RGB 'Red'/'Blue' kept apart (Section 3.4). Version 5.2 (November 28, 2026): new tab *AAVSO Data* - observations downloaded from the AAVSO International Database: plot, compare with own light curves, send to Period Analysis (Section 7b2). Version 5.1 (November 28, 2026): up to 20 comparison stars in the Light Curves tab, with *+ Add Star*, *Reset* and *Remove* per row (Section 6.1). Version 5.0.1 (November 18, 2026): no more `FITSFixedWarning` messages; the original Landolt CDS tables are read from the local catalogue folder; known variables come from the local GCVS list before VizieR when *Prefer local catalogues* is on; local catalogue copies that cannot be read are skipped (Section 3.6a); local GCVS lists load in about 1 s instead of about 30 s. Version 4.46 (November 17, 2026) puts the offline catalogues first: local copy, cache of earlier queries, then the local ATLAS-RefCat2 copy in place of a catalogue that is not available locally, and only then VizieR (Section 3.6a). Version 4.45 (November 15, 2026) reads local ATLAS-RefCat2 tiles completely (before, tiles whose first star had hexadecimal flags were skipped). Version 4.26 (November 7, 2026) uses local copies of the catalogues (ATLAS-RefCat2, Gaia DR3, APASS, VSX, a GCVS list) and goes online only for what is not available locally (Section 3.6a); Field Variables adds the variables of a local GCVS list automatically (Section 7a).
 Version 4.25 (November 7, 2026) adds an editable, savable phase-plot window and moves the plot selector above the plots (Section 7b.6).
 Version 4.24 (November 6, 2026) extends the Period Analysis with a fit-quality check, residuals vs time, times of maximum and the O–C diagram (Section 7b.6); a detailed practical guide is in `docs/period_analysis_guide.md`.
 Version 4.23 (November 6, 2026) adds L (luminance) light curves (Section 3.4), reads target lists exported from GCVS searches of the SAAF variable-star section (Section 7a) and lets you choose the curve in the phase plot (Section 7b.5).
@@ -891,6 +891,88 @@ For large frames the full view shows a 2×2 or 3×3 binned preview (same coordin
 
 8.  **Variable Star Marking**: Known variable stars from the VSX catalog are plotted immediately as red squares using WCS coordinates. Clicking near a marker displays selectable details in a non-modal popup window.
     - **Min Amp (mag)** and **Max Mag (mag)**: Dynamic filters in the sidebar allow users to restrict markers based on amplitude or magnitude thresholds.
+
+#### 8.1.2 Grating spectra (slitless, v5.7)
+
+Frames taken through a transmission grating in front of the camera (e.g. Paton Hawksley **Star Analyser 100/200**) show every star as its normal image - the **zero order (m=0)** - plus a short spectrum on both sides along one common direction: the **first orders m=+1 and m=-1** and, further out, the second orders. The distance from the zero order grows with wavelength (in the first order s = k·λ). Depending on where the star is in the frame and on the grating's blaze, a spectrum is on one side, on the other, or on both.
+
+**Recognition.** A frame is a grating frame if its `FILTER` contains the keyword from *Settings → Grating Spectra* (default `Grating`; `Star Analyser`, `SA100`, `SA200`, `Grism` are recognised too). The viewer's title then says *grating frame: left-click a star for its spectrum*.
+
+**Click a star** (its zero order): a spectrum window opens.
+- **Top:** the cut along the dispersion with m=0 in the middle and both sides (log scale), with the status of each first order: *ok*, *weak*, *outside frame*, *saturated*.
+- **Bottom:** the first order(s) against wavelength (m=+1 black, m=-1 orange), with the pixel distance on the upper axis. **Lines found** are marked: Balmer lines (red), other stellar lines such as Ca II, He I, Mg b, Na D, the G band and TiO (purple), and telluric bands of the Earth's atmosphere such as O₂ A/B/γ and H₂O (blue). Unidentified dips are shown as grey triangles. Saturated orders get no line search. Above ~760 nm the second order overlaps the first (shaded).
+- **Title:** star name and catalogue ID (local reference catalogue, e.g. RefCat2, with B V R I), position x/y, RA/Dec (needs a plate-solved frame), file, filter, exposure and date.
+- **Information line:** zero-order position and peak, tilt, scale and its source, lines per order.
+
+**How it works.**
+1. The zero order is found near the click (centroid; for a saturated star, the centre of the saturated plateau).
+2. The tilt is fitted per star: the direction that collects the most first-order light, starting from the tilt in Settings.
+3. The trace of each first order is fitted with a slight curvature: a quadratic in the transverse direction (on the MWT it bends by about 12 px over 750 px).
+4. The signal is summed over ±gate px around the trace, minus the median sky from gate+16 to gate+44 px on both sides.
+5. **Wavelength scale:** λ = pixels / k. k comes from Settings (px/nm at bin 1, divided by the binning). If *scale from Balmer lines* is ticked and at least three Balmer lines of the star itself are found (rms < 1 nm, within ±6 % of the Settings value), k is refitted from them. The window says which value was used.
+
+**Controls:** scale, tilt and gate can be changed; then press *Recompute*. Other options: *fit tilt* on/off, *scale from Balmer lines* on/off, *normalised* (the spectrum divided by its running-median continuum). The matplotlib toolbar gives zoom and pan.
+
+**Saving:**
+- *Save Picture* writes PNG, PDF or SVG.
+- *Save Data (CSV)* writes the signal against pixel distance and wavelength. Both default to `output/spectra/` in the user folder.
+- The CSV starts with `#` lines: file, star, catalogue ID and magnitudes, RA/Dec, zero order, tilt, scale, and the lines found per order.
+- Its columns are `order, pixel_from_m0, wavelength_nm, signal_adu, normalised`. Rows with order `+1`/`-1` are the first orders; rows with order `projection` are the whole cut with signed pixel distance.
+- The signal is in ADU, sky-subtracted, and **not flux-calibrated**: the shape includes the camera's QE, the grating efficiency and the atmosphere.
+
+**Classify (spectral type, temperature, reddening).** The *Classify* button compares the star with the **Pickles (1998) library** of 131 standard stellar spectra (O5–M10, classes V to I). The library is stored locally: *Settings → Grating Spectra → Pickles library folder*. If that field is empty, Calibra uses the `Pickles…` folder in the local catalogue folder, e.g. `C:\Astro\Catalogues\Pickles_1998`.
+
+1. **Instrument response.** This is sensor QE × grating × optics × atmosphere at the frame's airmass. It is measured from catalogued, isolated, unsaturated field stars in the *same frame*: each star's first order is divided by the dwarf template that matches its catalogue B−V. It takes about 15 s once per frame and needs at least 3 such stars.
+2. **Fit.**
+   - The star's spectrum is divided by the response and compared with the templates of classes V, IV and III, or all classes with *incl. supergiants*.
+   - The templates are smoothed to the spectrum's resolution and reddened (Cardelli et al. 1989, R_V = 3.1).
+   - The reddening of each template follows from the star's catalogue colour: E(B−V) = (B−V)cat − (B−V)0, not below 0. Without a catalogue colour it is fitted freely, which is nearly degenerate with temperature at this resolution; the window says so.
+   - The score combines the continuum shape and the line pattern.
+3. **Result.**
+   - The best template (green line over the spectrum), Teff with the range of almost equally good templates, E(B−V) and the next best types.
+   - A warning if SNR < 15 or if several types fit similarly.
+   - The result is written to the CSV header.
+
+Test on the MWT Deneb frame:
+
+| Star | Result |
+|---|---|
+| A star (V 9.7, B−V 0.09) | A5 III/V, ~8500 K, E = 0 |
+| G star (B−V 0.59) | G5V, ~5600 K |
+| B−V 1.77 | K5–M0 III, E ≈ 0.4 |
+| B−V 1.13 | K3 III (SNR 12, uncertain) |
+
+Reliable from SNR ≈ 15–20; giant versus dwarf is only tentative at this resolution.
+
+**Exposure times (MWT + SA200, bin 1, measured on the Deneb frames, airmass 2.3).**
+- **Saturation:** the first order peaks at about 1.6·10⁷ · 10^(−0.4 V) ADU above the sky per 60 s; keep that below ~40 000 ADU.
+- **Signal:** about 4900 e⁻ per 0.5 nm column at the spectrum maximum for V = 9.7 in 60 s.
+- **Sky:** about 2.5 e⁻/s per pixel.
+- The zero order saturates about 10× earlier than the first order; that does not matter, its centre is still found.
+- The m=−1 order is about 30× fainter than m=+1 and can be used for very bright stars.
+
+| V | m=+1 saturates at | SNR 30 per column | Suggested |
+|---|---|---|---|
+| 0 | 0.15 s | ms | 0.05–0.1 s, stack 20–50 frames (scintillation); or m=−1 at ~3 s |
+| 2 | 1 s | 0.01 s | 0.5 s, stack 10–20; or m=−1 at ~20 s |
+| 4 | 6 s | 0.06 s | 3 s, stack 5–10 |
+| 6 | 38 s | 0.4 s | 20 s, stack 3–5 |
+| 8 | 240 s | 3 s | 60–120 s |
+| 10 | — | 23 s | 120–300 s |
+| 12 | — | ~400 s | 5–10 × 120 s, stacked |
+| 14 | — | ~4 h (sky-limited) | SNR 15 needs ~1 h (e.g. 20 × 180 s); a dark sky helps most |
+
+At smaller airmass the stars are brighter, especially in the blue, so saturation comes somewhat sooner. Note that the bin-1 frames of 28 November recorded only half of the light (the dead checkerboard). With a healthy readout the SNR-limited times halve; the saturation times stay the same.
+
+**Settings → Grating Spectra:** grating keyword, scale (px/nm at bin 1), start tilt (degrees from the +y axis towards +x; m=+1 is the side towards +y), gate (± px), Pickles library folder.
+
+**MWT values (2026-11-29, ASI6200MM, 3.76 µm pixels, SA200 = 200 lines/mm):**
+- Five Balmer lines of an A star (ATLAS J204113.18+450722.9, V 9.70) give 1.989 px/nm = 0.503 nm/px (rms 0.38 nm). The line goes through the zero order.
+- From this, the grating sits 37.4 mm before the sensor.
+- The tilt is −1.5°.
+- The first order covers about 380–800 nm, from about 760 to 1600 px from the zero order.
+
+**Dead pixels in a checkerboard.** In the MWT frames of 2026-11-28 every other pixel (x+y even) carries no signal: it reads exactly the camera offset (500 ADU raw, the pedestal after calibration). This is already the case in the raw frames, so it comes from the camera or capture settings, not from the calibration. The spectrum tool detects this and fills those pixels from their four neighbours; the window then shows a note. For photometry such frames lose half the light. Check the capture software settings.
 
 ### 8.2 Processing Tabs
 1.  **About**: Version information and a summary of Calibra's capabilities.

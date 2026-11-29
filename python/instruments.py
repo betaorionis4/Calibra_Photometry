@@ -29,6 +29,7 @@ import time
 SETTING_KEYS = (
     'filter_v_keyword', 'filter_b_keyword', 'filter_l_keyword',
     'filter_u_keyword', 'filter_r_keyword', 'filter_i_keyword',          # v5.3
+    'grating_keyword', 'grating_px_per_nm', 'grating_tilt', 'grating_gate',   # v5.7
     'ccd_gain', 'ccd_read_noise', 'ccd_dark_current', 'saturation_limit', 'sky_noise_factor',
     'detect_sigma', 'detect_fwhm', 'dao_sharplo', 'dao_sharphi', 'dao_roundlo', 'dao_roundhi',
     'centroid_initial_radius', 'centroid_tracking_shift', 'box_size',

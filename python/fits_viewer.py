@@ -108,7 +108,8 @@ class FITSViewer:
         self._closed = False
         
         # UI Setup
-        self.parent.title(f"FITS Viewer: {os.path.basename(fits_path)}")
+        self.parent.title(f"FITS Viewer: {os.path.basename(fits_path)}" +
+                          ("   [grating frame: left-click a star for its spectrum]" if self._is_grating() else ""))
         
         # Set Window Icon (Calibra Logo)
         logo_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "calibra_logo.png")
@@ -980,6 +981,12 @@ class FITSViewer:
             return
 
         x_click, y_click = event.xdata, event.ydata
+
+        # v5.7: grating frames - a click on a star opens its spectrum
+        if self._is_grating():
+            self._draw_marker(x_click, y_click)
+            self._open_spectrum(x_click, y_click)
+            return
         
         # Check if clicked near a matched VSX variable star
         clicked_vsx = None
@@ -1076,6 +1083,48 @@ class FITSViewer:
                 self._update_profile_plot(res)
         else:
             self._basic_fit(x_click, y_click)
+
+    def _is_grating(self):
+        """v5.7: the frame was taken through a grating (filter name, keyword from Settings)."""
+        from python.spectra import is_grating
+        return is_grating(self.header.get('FILTER', ''), (self.config or {}).get('grating_keyword', 'Grating'))
+
+    def _field_star_list(self):
+        """v5.7: reference-catalogue stars of the whole frame (local copy loaded in the background;
+        otherwise read now, local first) - for the instrument response of grating spectra."""
+        if self._field_stars:
+            return self._field_stars
+        try:
+            ra, dec, rad = self._frame_circle()
+            return fetch_online_catalog(ra, dec, rad, self.ref_catalog or 'ATLAS', verbose=False) or []
+        except Exception:
+            return []
+
+    def _open_spectrum(self, x, y):
+        """v5.7: spectrum window for the star at (x, y) (0-based)."""
+        from python.spectrum_window import SpectrumWindow
+        c = self.config or {}
+        out_dir = None
+        try:
+            out_dir = os.path.join(paths.OUTPUT_DIR, "spectra")
+            os.makedirs(out_dir, exist_ok=True)
+        except Exception:
+            pass
+        meta = {'file': self.fits_path, 'filter': self.header.get('FILTER', ''),
+                'date_obs': self.header.get('DATE-OBS', ''),
+                'exptime': self.header.get('EXPTIME', self.header.get('EXPOSURE', '')),
+                'binning': self.header.get('XBINNING', 1),
+                'wcs': self.wcs if self.has_wcs else None,
+                'identify': self._query_catalog if self.has_wcs else None,
+                'field_stars': self._field_star_list if self.has_wcs else None}
+        settings = {'pickles_dir': c.get('pickles_dir', ''),
+                    'px_per_nm': c.get('grating_px_per_nm', 1.99), 'tilt': c.get('grating_tilt', -1.5),
+                    'gate': c.get('grating_gate', 6), 'saturation': c.get('saturation_limit')}
+        try:
+            SpectrumWindow(self.parent, self.data, x, y, meta, settings, out_dir=out_dir)
+            self.status_var.set("Spectrum window opened (grating frame).")
+        except Exception as e:
+            messagebox.showerror("Spectrum", f"Spectrum could not be opened: {e}", parent=self.parent)
 
     def _draw_marker(self, x, y, is_ref=False):
         """

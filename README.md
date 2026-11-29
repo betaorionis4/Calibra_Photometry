@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.6.1 — 2026-11-29  
+**Version:** 5.7 — 2026-11-29  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,10 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.7 (2026-11-29)
+
+- **Grating spectra** (slitless, e.g. Star Analyser): in a frame whose filter is a grating, a click on a star in the FITS Viewer opens its spectrum. The window shows m=0 in the middle and the first orders m=+1/-1, and a wavelength scale (from Settings, or refitted from the star's own Balmer lines). Balmer, other stellar and telluric lines are marked. The title gives RA/Dec and the catalogue ID. The picture (PNG/PDF/SVG) and the numbers (CSV: signal against pixel and wavelength) can be saved. *Classify* gives the spectral type, Teff and reddening. It compares the spectrum with the locally stored Pickles (1998) library, using an instrument response measured from the field stars in the same frame.
 
 ## What's new in v5.6.1 (2026-11-29)
 
