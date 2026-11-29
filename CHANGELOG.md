@@ -4,6 +4,69 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.8] — 2026-11-29 — Two-band transformation; band in light-curve file names; catalogue value of the image band in the FITS Viewer
+
+New files: `python/two_band.py`, `python/two_band_window.py`. Changed files: `gui.py`, `python/fits_viewer.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Background
+For Miras (V−R 2–4) the transformation term is large (AW Cep: −0.35 mag in R) and needs the target's colour of the same night, not one assumed value.
+
+### Added
+- `two_band.py`: reads two calibrated light-curve CSVs (with the v5.6.1 '#' header), pairs points within a window (default 0.5 d, weighted mean of the partner points) and solves C = (b1 − b2)/(1 − T1 + T2), X = b + T·C per point, b = untransformed − T·(mean ensemble colour). The run's own transformation term is removed first. Ensemble colours from the values used in both runs (same star names), else from the catalogue columns. A missing band coefficient is derived from the colour coefficient (Tv_vr = 1 + Tr_vr − 1/Tvr). Check-star values are transformed with the check star's colour.
+- Light Curves, box *Coefficients & Metadata*: *Two-band transformation...* opens `two_band_window.py` - files (last light curve + proposed partner), coefficients from the setup or by hand, window, CSV per band, AAVSO reports (TRANS=YES), plot.
+
+### Changed
+- Light-curve CSV/AAVSO/plot file names contain the band for all bands except V (V names unchanged). Before, an R run of the same night overwrote the V files.
+- FITS Viewer: live measurement and star details show the catalogue value of the image's band first (`_cat_mag_lines`); AAVSO overlay labels show the chart value of the band (Rc/Ic), else V; `_query_catalog` returns U/R/I for sequence stars.
+
+### Checked
+- `test_two_band_transformation` (synthetic V+R with known colours, one run with its own transformation; exact recovery; derived coefficient; window) and `test_fits_viewer_catalogue_value_of_image_band`. 91 tests pass.
+- Real AW Cep frames (MWT, 27/28 Nov, 6 V + 6 R, chart values, 8 comparison stars): V−R 2.89 (2.84–2.97), R −0.35 mag, V +0.07 mag; dialog scripted end to end (files, AAVSO reports, plot).
+
+---
+
+## [5.7.2] — 2026-11-29 — Rc and Ic from AAVSO charts for R/I light curves
+
+Changed files: `python/calibration.py`, `gui.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Background
+Stephan is reducing Miras (e.g. AW Cep) in B, V and R. The VSP parser read only V and B, so R light curves took the comparison values from the catalogue, labelled "ATLAS", and stored B−V as the colour even for R. That was inconsistent with an AAVSO chart ID, and the colour was wrong for the R transformation (Tr_vr needs V−R).
+
+### Changed
+- `fetch_aavso_chart_stars`: the VSP request adds `Rc=on&Ic=on`. The columns `Rc` and `Ic` and the errors of V, B, Rc and Ic are parsed (`R_mag`, `I_mag`, `V_err`, …; None where the chart shows "—"). `<th>`/`<td>` with attributes are accepted, and a "—" cell is no longer taken as the star's name.
+- *Get AAVSO Ref Stars*: the table shows Rc (AAVSO), Ic (AAVSO) and the catalogue's R.
+  - For R/I with source AAVSO, the chart value is imported with colour V−R / V−I from the chart. Without a chart value the catalogue value is used, marked `[ATLAS (no chart value)]`. With source catalogue, the catalogue value is used with the catalogue colour.
+  - The colour field of every row is the band's colour, not always B−V.
+  - Stored sequences without Rc/Ic are fetched again once for R/I. If AAVSO is not reachable, the old sequence is used.
+
+### Checked
+- Real AW Cep VSP page (45′, fetched 2026-11-29): 9 of 10 stars have Rc/Ic. Chart Rc − RefCat2 R = −0.102 ± 0.059 mag.
+- `test_vsp_photometry_table_rc_ic` (format of that page).
+- Scripted GUI test with the real page, 6/6 checks:
+  - The old AW Cep sequence was fetched again with Rc/Ic.
+  - 000-BKL-267: R 8.756, V−R 1.395, [AAVSO].
+  - 000-BKL-266: no chart Rc, so RefCat2 9.558, marked.
+  - The stored sequence now contains Rc.
+- 89 tests pass.
+
+---
+
+## [5.7.1] — 2026-11-29 — Gain check against the frame header
+
+Changed files: `python/noise.py`, `python/time_series.py`, `calibra.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Background
+All of Stephan's instrument setups still contained the program defaults, 1.27 e⁻/ADU and 3.3 e⁻ read noise. The MWT (ASI6200MM, gain 100) writes `EGAIN = 0.247` e⁻/ADU, and the ASI2600MM Pro at gain 100 is about the same. With the defaults, photon errors were underestimated by about √(1.27/0.25) ≈ 2.3×; magnitudes are not affected. The values were corrected in the setups MWT_SAAF (0.247 / 1.5) and Refractor_ED102 2×2 (0.25 / 1.5). The 1×1 setup is used at gain 0 and was left unchanged.
+
+### Added
+- `noise.header_gain` and `noise.check_header_gain`: compare the active setup's gain with the frame's `EGAIN` (also `E-GAIN`, `GAIN_E`; not `GAIN`, which is the gain setting). Beyond 25 % a note is written to the log, once per session per (gain, EGAIN, binning). For binned frames the note says that the effective value depends on how the driver bins.
+- Called in `effective_gain` (pipeline, Data Mining), in the light-curve frame loop (also for frames from the session cache, which now keeps `EGAIN` and `XBINNING`) and in `calibra.process_file`.
+
+### Checked
+- `test_header_gain_check`: warns once; no warning within 25 % or without `EGAIN`; binned note; `effective_gain` unchanged. 88 tests pass.
+
+---
+
 ## [5.7] — 2026-11-29 — Slitless grating spectra in the FITS viewer
 
 Changed files: `python/spectra.py` (new), `python/spectrum_window.py` (new), `python/spectral_class.py` (new), `python/fits_viewer.py`, `gui.py`, `python/instruments.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

@@ -5358,9 +5358,13 @@ def run_config_gui(pipeline_callback=None):
         stored = None if refresh else _aseq.load(target)
         if stored and float(stored.get('fov_arcmin', 0)) < 0.95 * radius:
             stored = None                    # stored for a smaller field - fetch the larger one
+        stored_old = None
+        if stored and ts_filter_var.get().upper() in ('R', 'I') and \
+                not any('R_mag' in s_ for s_ in stored.get('stars', [])):
+            stored_old, stored = stored, None   # v5.7.2: stored before Rc/Ic were read - fetch again
             
         # Check if we can use cached results
-        if (not refresh and on_get_aavso_refs.cache and 
+        if (not refresh and stored_old is None and on_get_aavso_refs.cache and 
             _nk(on_get_aavso_refs.last_target) == _nk(target) and 
             on_get_aavso_refs.last_cat == cat_name):
             stars = on_get_aavso_refs.cache
@@ -5387,6 +5391,11 @@ def run_config_gui(pipeline_callback=None):
             
             from python.calibration import fetch_aavso_chart_stars, fetch_online_catalog
             stars = fetch_aavso_chart_stars(target, fov_arcmin=radius)
+            if not stars and stored_old:
+                # v5.7.2: AAVSO not reachable - stored sequence (without Rc/Ic) as before
+                stars = stored_old['stars']
+                ts_status_var.set(f"AAVSO not reachable - stored sequence of {target} without Rc/Ic "
+                                  f"(R/I values from {cat_name}).")
             
             if not stars:
                 messagebox.showinfo("No Stars Found", f"Could not find any comparison stars for {target} in the AAVSO VSP.")
@@ -5394,7 +5403,8 @@ def run_config_gui(pipeline_callback=None):
 
             ts_status_var.set(f"Cross-matching AAVSO stars with {cat_name}...")
             root.update_idletasks()
-            aavso_crossmatch(stars, cat_name, radius)
+            if not stored_old or stars is not stored_old['stars']:
+                aavso_crossmatch(stars, cat_name, radius)
             try:
                 p_ = _aseq.save(target, stars, radius, cat_name)
                 ts_status_var.set(f"AAVSO sequence for {target}: {len(stars)} stars, stored in {p_} for later use.")
@@ -5424,7 +5434,8 @@ def run_config_gui(pipeline_callback=None):
         ttk.Button(_hdr, text="Refresh from AAVSO", command=_refresh).pack(side=tk.RIGHT)
         
         # Table of stars
-        cols = ("AUID", "Name", "V (AAVSO)", "B (AAVSO)", "B-V (AAVSO)", f"V ({cat_name})", f"B ({cat_name})", "RA", "Dec")
+        cols = ("AUID", "Name", "V (AAVSO)", "B (AAVSO)", "B-V (AAVSO)", "Rc (AAVSO)", "Ic (AAVSO)",
+                f"V ({cat_name})", f"B ({cat_name})", f"R ({cat_name})", "RA", "Dec")      # v5.7.2: Rc, Ic
         tree_stars = ttk.Treeview(pop, columns=cols, show='headings', selectmode='extended')
         for col in cols:
             tree_stars.heading(col, text=col)
@@ -5437,9 +5448,15 @@ def run_config_gui(pipeline_callback=None):
             bv = s['B_mag'] - s['V_mag']
             cat_v_str = f"{s['cat_v']:.3f}" if not np.isnan(s['cat_v']) else "N/A"
             cat_b_str = f"{s['cat_b']:.3f}" if not np.isnan(s['cat_b']) else "N/A"
+            def _m3(v):                                  # v5.7.2
+                try:
+                    return f"{float(v):.3f}" if v is not None and np.isfinite(float(v)) else "-"
+                except (TypeError, ValueError):
+                    return "-"
             tree_stars.insert("", tk.END, values=(
-                s['auid'], s['name'], f"{s['V_mag']:.3f}", f"{s['B_mag']:.3f}", f"{bv:.3f}", 
-                cat_v_str, cat_b_str, f"{s['ra']:.4f}", f"{s['dec']:.4f}"
+                s['auid'], s['name'], f"{s['V_mag']:.3f}", f"{s['B_mag']:.3f}", f"{bv:.3f}",
+                _m3(s.get('R_mag')), _m3(s.get('I_mag')),
+                cat_v_str, cat_b_str, _m3((s.get('cat_mags') or {}).get('R')), f"{s['ra']:.4f}", f"{s['dec']:.4f}"
             ))
             
         # Source Selection - v5.5.3: choice remembered (session), default AAVSO chart values; the
@@ -5487,20 +5504,34 @@ def run_config_gui(pipeline_callback=None):
                     b_to_use = star_data['cat_b']
                     src_label = cat_name.split()[0] # Short name
                 
-                # v5.3: U/R/I - the AAVSO chart values here are B and V only -> catalogue value of the matched star
+                # v5.7.2: R/I - Cousins Rc/Ic of the AAVSO chart (source AAVSO); the catalogue value of
+                # the matched star if the chart has none (marked) or if the source is the catalogue.
+                # U: catalogue only (AAVSO charts give no U).
                 lc_band = ts_filter_var.get().upper()
+                colour_ = round(b_to_use - v_to_use, 3)
                 if lc_band in ('U', 'R', 'I'):
-                    m_ = (star_data.get('cat_mags') or {}).get(lc_band, np.nan)
-                    if not np.isfinite(m_):
+                    cat_m = (star_data.get('cat_mags') or {}).get(lc_band, np.nan)
+                    cat_m = float(cat_m) if cat_m is not None else np.nan
+                    chart_m = star_data.get(f'{lc_band}_mag') if lc_band in ('R', 'I') else None
+                    if not use_catalog and chart_m is not None:
+                        band_to_use, src_label = float(chart_m), "AAVSO"
+                        colour_ = round(float(star_data['V_mag']) - band_to_use, 3)          # V-R / V-I of the chart
+                    elif np.isfinite(cat_m):
+                        band_to_use, src_label = cat_m, cat_name.split()[0]
+                        cv_ = star_data.get('cat_v', np.nan)
+                        if lc_band in ('R', 'I') and cv_ is not None and np.isfinite(cv_):
+                            colour_ = round(float(cv_) - cat_m, 3)
+                        if not use_catalog:
+                            src_label += " (no chart value)"
+                    else:
                         no_band.append(star_data['auid'])
                         continue
-                    band_to_use, src_label = m_, cat_name.split()[0]
                 else:
                     # v4.23: B light curves need the B magnitudes of the comparison stars (V and L use V)
                     band_to_use = b_to_use if lc_band == 'B' else v_to_use
                 vars_dict[f"ts_ref_{count}_name"][0].set(star_data['auid'])
                 vars_dict[f"ts_ref_{count}_mag"][0].set(band_to_use)
-                vars_dict[f"ts_ref_{count}_bv"][0].set(round(b_to_use - v_to_use, 3))
+                vars_dict[f"ts_ref_{count}_bv"][0].set(colour_)       # v5.7.2: colour of the band (V-R for R)
                 vars_dict[f"ts_ref_{count}_ra"][0].set(star_data['ra'])
                 vars_dict[f"ts_ref_{count}_dec"][0].set(star_data['dec'])
                 vars_dict[f"ts_ref_{count}_has_manual"][0].set(True)
@@ -5643,7 +5674,17 @@ def run_config_gui(pipeline_callback=None):
         else:
             ts_status_var.set("No coefficients file found.")
             
-    tk.Button(lf_ts_coeff, text="Load Last Coeffs", command=load_ts_coefficients).grid(row=4, column=0, columnspan=4, pady=5)
+    tk.Button(lf_ts_coeff, text="Load Last Coeffs", command=load_ts_coefficients).grid(row=4, column=0, columnspan=2, pady=5)
+
+    def open_two_band():
+        """v5.8: two-band transformation - target colour per night from two light curves (e.g. V and R)."""
+        from python.two_band_window import TwoBandWindow
+        TwoBandWindow(root, paths.OUTPUT_DIR,
+                      setup_name=vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else "",
+                      target=ts_target_name_var.get(), obs_code=ts_obs_var.get(),
+                      first_csv=vars_dict.get("ts_last_csv_path"), version=APP_VERSION)
+    tk.Button(lf_ts_coeff, text="Two-band transformation...", command=open_two_band).grid(
+        row=4, column=2, columnspan=2, pady=5)
 
     ts_status_var = tk.StringVar(value="Ready to process sequence.")
     ts_status_label = SelectableLabel(ts_topbar, textvariable=ts_status_var, font=("Arial", 9, "italic"), justify=tk.CENTER)
@@ -5931,6 +5972,11 @@ def run_config_gui(pipeline_callback=None):
         from python.time_series import save_aavso_report, plot_light_curve
         base_name = ts_target_name_var.get().replace(' ','_')
         suffix = {"calibrated": "", "relative": "_relflux", "raw": "_rawADU"}.get(lc_mode, "")
+        # v5.8: band in the file names (not for V, as before) - a V and an R light curve of the
+        # same night no longer overwrite each other
+        band_sfx_ = ts_filter_var.get().upper()
+        band_sfx_ = "" if band_sfx_ in ("V", "") else f"_{band_sfx_}"
+        base_name += band_sfx_
         if faint:
             suffix += faint.get('suffix', "_faint")   # v4.44: own files (v5.6: '_combined' for combined normal runs)
         # v4.18: UT date of the first observation in the file names, so that

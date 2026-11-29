@@ -45,6 +45,56 @@ def stack_count(header):
     return 1
 
 
+# v5.7.1: compare the gain of the active instrument setup with the camera driver's EGAIN keyword
+GAIN_KEYWORDS = ('EGAIN', 'E-GAIN', 'GAIN_E')          # e-/ADU ('GAIN' is the camera's gain SETTING, e.g. 100)
+_GAIN_WARNED = set()
+
+
+def header_gain(header):
+    """Gain in e-/ADU written by the capture software (EGAIN), or None."""
+    if header is None:
+        return None
+    for k in GAIN_KEYWORDS:
+        try:
+            v = float(header.get(k))
+        except (TypeError, ValueError):
+            continue
+        if np.isfinite(v) and v > 0:
+            return v
+    return None
+
+
+def check_header_gain(gain, header, tol=0.25, out=print):
+    """Warn (once per combination and session) when the gain of the active setup differs from the
+    frame's EGAIN by more than tol (relative). Returns the message or None. Only the error model
+    depends on the gain - magnitudes and zero points do not."""
+    eg = header_gain(header)
+    try:
+        g = float(gain)
+    except (TypeError, ValueError):
+        return None
+    if eg is None or not np.isfinite(g) or g <= 0 or abs(g / eg - 1) <= tol:
+        return None
+    try:
+        b = int(header.get('XBINNING', 1) or 1)
+    except (TypeError, ValueError):
+        b = 1
+    key = (round(g, 3), round(eg, 3), b)
+    if key in _GAIN_WARNED:
+        return None
+    _GAIN_WARNED.add(key)
+    msg = (f"NOTE - gain check: the frame header gives EGAIN = {eg:.3f} e-/ADU (camera driver"
+           f"{', per unbinned pixel' if b > 1 else ''}), the active instrument setup uses {g:.3f} e-/ADU "
+           f"(Settings -> CCD). Only the error estimates depend on it (photon errors scale with "
+           f"1/sqrt(gain)); check the setup.")
+    if b > 1:
+        msg += (f" At bin {b} the effective value can legitimately differ (it depends on whether the "
+                f"driver sums or averages the pixels) - best measured with flats and biases at this binning.")
+    if out:
+        out(msg)
+    return msg
+
+
 def effective_gain(gain, header=None, stack_mode='average'):
     """
     Effective gain [e-/ADU] of an image.
@@ -60,6 +110,10 @@ def effective_gain(gain, header=None, stack_mode='average'):
         g = 1.0
     if not np.isfinite(g) or g <= 0:
         g = 1.0
+    try:
+        check_header_gain(g, header)          # v5.7.1 (once per session and combination)
+    except Exception:
+        pass
     n = stack_count(header)
     if str(stack_mode).lower() == 'average' and n > 1:
         return g * n, n

@@ -2103,3 +2103,123 @@ def test_spectral_classification_recovers_template():
         c = sc.classify(G, observe(t, E), t['bv0'] + E, lr, tpl, snr=80)
         assert abs(c['teff'] - t['teff']) / t['teff'] < 0.08, (sp, c['sp'], c['teff'], t['teff'])
         assert abs(c['ebv'] - E) < 0.08, (sp, c['ebv'])
+
+
+def test_header_gain_check():
+    """v5.7.1: setup gain vs the camera driver's EGAIN - warned once per combination; no warning
+    when they agree; 'GAIN' (the camera's gain setting) is not taken as e-/ADU."""
+    from python import noise
+    noise._GAIN_WARNED.clear()
+    msgs = []
+    h = {'EGAIN': 0.2467, 'GAIN': 100, 'XBINNING': 1}
+    assert noise.check_header_gain(1.27, h, out=msgs.append) is not None
+    assert noise.check_header_gain(1.27, h, out=msgs.append) is None          # only once
+    assert noise.check_header_gain(0.25, h, out=msgs.append) is None          # agrees within 25 %
+    assert noise.check_header_gain(1.27, {'GAIN': 100}, out=msgs.append) is None   # no EGAIN
+    m = noise.check_header_gain(1.27, dict(h, XBINNING=2), out=msgs.append)
+    assert m and 'bin 2' in m and len(msgs) == 2
+    g, n = noise.effective_gain(0.25, h)                                       # still returns the setup value
+    assert g == 0.25 and n == 1
+
+
+def test_vsp_photometry_table_rc_ic(monkeypatch):
+    """v5.7.2: AAVSO VSP photometry table with Rc and Ic columns (format of the AW Cep page,
+    2026-11-29): values with errors, '&mdash;' where the chart has no value."""
+    import io
+    import urllib.request
+    from python import calibration as cal
+    html = (b"<table><thead><tr><th>AUID</th><th>RA</th><th>Dec</th><th>Label</th><th>B</th><th>V</th>"
+            b"<th>B-V</th><th>Rc</th><th>Ic</th><th>Comments</th></tr></thead><tbody>"
+            b"<tr><td>000-BKL-266</td><td>21:11:20.90 [317.83709717&deg;]</td><td>73:33:41.7 [73.56158447&deg;]</td>"
+            b"<td>99</td><td>10.411 (0.063)29</td><td>9.872 (0.039)29</td><td>0.539 (0.074)</td><td>&mdash;</td>"
+            b"<td>&mdash;</td><td></td></tr>"
+            b"<tr><td>000-BKL-267</td><td>21:09:53.11 [317.47128296&deg;]</td><td>74:04:32.5 [74.07569122&deg;]</td>"
+            b"<td>102</td><td>12.363 (0.036)29</td><td>10.151 (0.021)29</td><td>2.212 (0.042)</td>"
+            b"<td>8.756 (0.021)29</td><td>7.468 (0.021)29</td><td></td></tr></tbody></table>")
+
+    class _R(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+    seen = {}
+
+    def fake(req, timeout=None):
+        seen['url'] = req.full_url
+        return _R(html)
+    monkeypatch.setattr(urllib.request, 'urlopen', fake)
+    st = cal.fetch_aavso_chart_stars('AW Cep', 45, verbose=False)
+    assert 'Rc=on' in seen['url'] and 'Ic=on' in seen['url']
+    a, b = st
+    assert a['auid'] == '000-BKL-266' and a['name'] == '000-BKL-266' and a['R_mag'] is None and a['I_mag'] is None and a['V_err'] == 0.039
+    assert (b['V_mag'], b['B_mag'], b['R_mag'], b['I_mag'], b['R_err']) == (10.151, 12.363, 8.756, 7.468, 0.021)
+
+
+def test_two_band_transformation(tmp_path):
+    """v5.8: V + R light curves -> target V-R per point and transformed V, R (closed-form solution
+    of X = b + T*C); the run's own transformation term is removed first."""
+    from python import two_band as tb
+    TV, TR = 0.033, -0.173
+    comps = [('c1', 11.0, 10.5, 0.6), ('c2', 12.0, 10.7, 1.4)]      # name, V, R, B-V; V-R 0.5 / 1.3
+    cbar = np.mean([v - r for _, v, r, _ in comps])
+
+    def write(path, band, times, mags, T_used=0.0, tc=0.0, colour_used=None):
+        lines = ["# Calibra 5.8 light curve - X Cep - written now",
+                 f"# target=X Cep, target_ra=1:00:00, target_dec=+70:00:00, filter={band}, mode=calibrated, "
+                 f"target_colour={tc}, transformation={'YES' if T_used else 'NO'}, coefficient={T_used}, chart=X1, "
+                 "reference_catalogue=ATLAS refcat2",
+                 "# star_columns: role,name,..."]
+        for n, v, r, bv in comps:
+            cu = colour_used[n] if colour_used else (v - r if band == 'R' else bv)
+            lines.append(f"# star: ensemble,{n},1.0,70.0,{v if band == 'V' else r:.4f},AAVSO,{cu:.4f},id,,,{v},{r},,local,0.1")
+        lines.append("file,hjd,mag,mag_err,airmass")
+        for i, (t, m) in enumerate(zip(times, mags)):
+            lines.append(f"f{i}.fts,{t},{m},0.01,1.3")
+        path.write_text("\n".join(lines) + "\n")
+        return str(path)
+
+    t = 2461370.4 + np.arange(5)
+    C = np.array([3.0, 3.3, 3.6, 3.2, 2.9])
+    V = np.array([15.0, 15.4, 15.9, 15.3, 14.8])
+    R = V - C
+    aV = V - TV * (C - cbar)                                    # untransformed (run without transformation)
+    # R run WITH its own transformation (T 0.1, assumed colour 1.0, colours used = V-R)
+    aR = R - TR * (C - cbar)
+    mR = aR + 0.1 * (1.0 - cbar)
+    fV = write(tmp_path / "v.csv", 'V', t, aV)
+    fR = write(tmp_path / "r.csv", 'R', t + 0.02, mR, T_used=0.1, tc=1.0)
+    res = tb.solve(tb.read_lc(fV), tb.read_lc(fR), T=(TV, TR), window=0.5)
+    assert res['pair'] == ('V', 'R')
+    rv, rr = res['bands']['V']['rows'], res['bands']['R']['rows']
+    assert len(rv) == len(rr) == 5
+    assert np.allclose([r['mag'] for r in rv], V, atol=1e-6)
+    assert np.allclose([r['mag'] for r in rr], R, atol=1e-6)
+    assert np.allclose([r['V-R'] for r in rv], C, atol=1e-6)
+    # coefficient derivation from the colour coefficient Tvr = 1/(1 - Tv_vr + Tr_vr)
+    t1, t2, note = tb.coefficients({'Tr_vr': TR, 'Tvr': 1.0 / (1 - TV + TR)}, ('V', 'R'))
+    assert abs(t1 - TV) < 1e-9 and 'derived' in note
+    out = tb.write(res, str(tmp_path), 'X Cep')
+    assert set(out) == {'V', 'R'} and all(os.path.exists(p) for p in out.values())
+    assert tb.read_lc(out['R'])['band'] == 'R'
+    # a point without a partner within the window is left out
+    fV2 = write(tmp_path / "v2.csv", 'V', np.append(t, t[-1] + 10), np.append(aV, 15.0))
+    res2 = tb.solve(tb.read_lc(fV2), tb.read_lc(fR), T=(TV, TR))
+    assert res2['bands']['V']['n_out'] == 1
+
+
+def test_fits_viewer_catalogue_value_of_image_band():
+    """v5.8: the live measurement shows the catalogue value of the image's band first."""
+    from python.fits_viewer import FITSViewer as FitsViewer
+
+    class _V:
+        def __init__(self, b):
+            self.b = b
+
+        def _band(self):
+            return self.b
+    star = {'V_mag': 12.0, 'B_mag': 12.8, 'R_mag': 11.5, 'I_mag': None}
+    txt = FitsViewer._cat_mag_lines(_V('R'), star, extra=('V',))
+    assert txt.splitlines() == ['Catalog R: 11.500', 'Catalog V: 12.000']
+    assert FitsViewer._cat_mag_lines(_V('V'), star, extra=('V', 'B')).splitlines() == ['Catalog V: 12.000', 'Catalog B: 12.800']
+    assert FitsViewer._cat_mag_lines(_V('I'), star).splitlines()[0] == 'Catalog I: N/A'

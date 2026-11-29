@@ -61,7 +61,7 @@ class FITSViewer:
         self.default_zp = default_zp
         self.aavso_stars = aavso_stars or []
         self.base_name = os.path.splitext(os.path.basename(fits_path))[0]
-        
+
         # Load FITS Data and WCS header
         try:
             with fits.open(fits_path) as hdul:
@@ -93,7 +93,7 @@ class FITSViewer:
         self.results_data = []
         self.results_tree = None
         self._load_results()
-        
+
         self.show_vsx_var = tk.BooleanVar(value=True)
         self.vsx_patches = []
         self.vsx_texts = []
@@ -106,11 +106,11 @@ class FITSViewer:
         self._field_coords = None
         self._field_state = 'loading'    # 'loading' | 'local' | 'none'
         self._closed = False
-        
+
         # UI Setup
         self.parent.title(f"FITS Viewer: {os.path.basename(fits_path)}" +
                           ("   [grating frame: left-click a star for its spectrum]" if self._is_grating() else ""))
-        
+
         # Set Window Icon (Calibra Logo)
         logo_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "calibra_logo.png")
         if os.path.exists(logo_path):
@@ -122,7 +122,7 @@ class FITSViewer:
                 self.parent.iconphoto(True, self._icon)
             except:
                 pass
-        
+
         # --- Window Geometry & Layout Calculation ---
         # The viewer uses a fixed base height (750px) and calculates a total width 
         # sufficient to house both the main astronomical image canvas and two 
@@ -131,11 +131,11 @@ class FITSViewer:
         base_h = 750
         panel_w = 200    # Target width for each of the two right-side detail panels
         canvas_w = 1200   # Target width for the main Matplotlib FITS canvas
-        
+
         # Calculate final window width: Canvas + 2 * Sidebars
         win_w = canvas_w + (panel_w * 2)
         self.parent.geometry(f"{win_w}x{base_h}")
-        
+
         # Status bar at the bottom: Provides real-time RA/Dec and pixel feedback
         # Using tk.Label instead of ttk.Label for better color/padding control
         self.status_var = tk.StringVar(value="Hover for coordinates | Scroll to zoom | Click to inspect star")
@@ -147,7 +147,7 @@ class FITSViewer:
         # --- Main Layout Architecture ---
         # We use a nested PanedWindow system to allow users to interactively resize
         # the main sections (image vs. data) and sub-sections (inspection vs. references).
-        
+
         # Primary Horizontal Split: [Left: FITS Image] | [Right: All Star Detail Panels]
         self.main_paned = ttk.PanedWindow(self.parent, orient=tk.HORIZONTAL)
         self.main_paned.pack(fill=tk.BOTH, expand=True)
@@ -165,15 +165,15 @@ class FITSViewer:
         # 1. Column A: Variable & Inspection Panel (Vertical stack)
         self.var_inspection_paned = ttk.PanedWindow(self.right_paned, orient=tk.VERTICAL)
         self.right_paned.add(self.var_inspection_paned, weight=2)
-        
+
         # Live star details (text box)
         self.details_frame = ttk.LabelFrame(self.var_inspection_paned, text="Live Inspection", padding=5)
         self.var_inspection_paned.add(self.details_frame, weight=1)
-        
+
         # Radial Profile Plot
         self.profile_frame = ttk.LabelFrame(self.var_inspection_paned, text="Radial Profile", padding=2)
         self.var_inspection_paned.add(self.profile_frame, weight=2)
-        
+
         # Variable Star info
         self.var_frame = ttk.LabelFrame(self.var_inspection_paned, text="Variable Star", padding=5)
         self.var_inspection_paned.add(self.var_frame, weight=1)
@@ -210,12 +210,12 @@ class FITSViewer:
         if self.export_callback:
             self.export_btn = ttk.Button(self.ref_frame, text="Export Stars to LC Tab", command=self._on_export_click)
             self.export_btn.pack(side=tk.BOTTOM, fill=tk.X, pady=2)
-            
+
         self.show_user_markers_var = tk.BooleanVar(value=True)
         self.user_markers_toggle = ttk.Checkbutton(self.ref_frame, text="Show Ref/Check/Target Stars", 
                                                    variable=self.show_user_markers_var, command=self._toggle_user_markers)
         self.user_markers_toggle.pack(side=tk.BOTTOM, anchor=tk.W, pady=2)
-        
+
         self.show_aavso_var = tk.BooleanVar(value=True)
         self.aavso_patches = []
         self.aavso_texts = []
@@ -223,11 +223,11 @@ class FITSViewer:
             self.aavso_toggle = ttk.Checkbutton(self.ref_frame, text="Show AAVSO Sequence Stars", 
                                                 variable=self.show_aavso_var, command=self._draw_aavso_markers)
             self.aavso_toggle.pack(side=tk.BOTTOM, anchor=tk.W, pady=2)
-            
+
         self.vsx_mag_var = tk.DoubleVar(value=15.0)
         self.vsx_mag_frame = ttk.Frame(self.ref_frame)
         self.vsx_mag_frame.pack(side=tk.BOTTOM, anchor=tk.W, fill="x", pady=2)
-        
+
         tk.Label(self.vsx_mag_frame, text="Max Mag (mag):", font=("Arial", 8)).pack(side=tk.LEFT, padx=(20, 2))
         self.vsx_mag_spin = ttk.Spinbox(self.vsx_mag_frame, from_=0.0, to=30.0, increment=0.5, 
                                         textvariable=self.vsx_mag_var, width=5,
@@ -239,7 +239,7 @@ class FITSViewer:
         self.vsx_amp_var = tk.DoubleVar(value=0.0)
         self.vsx_amp_frame = ttk.Frame(self.ref_frame)
         self.vsx_amp_frame.pack(side=tk.BOTTOM, anchor=tk.W, fill="x", pady=2)
-        
+
         tk.Label(self.vsx_amp_frame, text="Min Amp (mag):", font=("Arial", 8)).pack(side=tk.LEFT, padx=(20, 2))
         self.vsx_amp_spin = ttk.Spinbox(self.vsx_amp_frame, from_=0.0, to=5.0, increment=0.05, 
                                         textvariable=self.vsx_amp_var, width=5,
@@ -251,40 +251,40 @@ class FITSViewer:
         self.vsx_toggle = ttk.Checkbutton(self.ref_frame, text="Show VSX Variables (Red Sq)", 
                                           variable=self.show_vsx_var, command=self._draw_vsx_markers)
         self.vsx_toggle.pack(side=tk.BOTTOM, anchor=tk.W, pady=2)
-            
+
         # Aperture Controls: Linked to tkinter variables
         self.ap_var = tk.DoubleVar(value=self.config.get('aperture_radius', 8.0))
         self.ann_in_var = tk.DoubleVar(value=self.config.get('annulus_inner', 15.0))
         self.ann_out_var = tk.DoubleVar(value=self.config.get('annulus_outer', 20.0))
-        
+
         def create_ap_field(label, var, row):
             """Helper to create labeled entry fields in the aperture panel."""
             tk.Label(self.ap_frame, text=label).grid(row=row, column=0, sticky=tk.W, padx=2)
             ttk.Entry(self.ap_frame, textvariable=var, width=6).grid(row=row, column=1, sticky=tk.W, padx=2)
-            
+
         create_ap_field("Aperture:", self.ap_var, 0)
         create_ap_field("Annulus In:", self.ann_in_var, 1)
         create_ap_field("Annulus Out:", self.ann_out_var, 2)
-        
+
         self.export_ap_btn = ttk.Button(self.ap_frame, text="Export Aps to Settings", command=self._on_export_ap_click)
         self.export_ap_btn.grid(row=3, column=0, columnspan=2, pady=5, sticky=tk.EW)
-        
+
         # Setup Main Matplotlib Figure
         self.fig = Figure(figsize=(8, 8))
         if self.has_wcs:
             self.ax = self.fig.add_subplot(111, projection=self.wcs)
         else:
             self.ax = self.fig.add_subplot(111)
-            
+
         # Scaling for astronomical images
         zscale = ZScaleInterval(contrast=0.15)
         vmin, vmax = zscale.get_limits(self.data)
-        
+
         # Ensure the background isn't blown out by noise (median of a subsample - v4.34)
         bg_median = np.nanmedian(self.data[::4, ::4])
         if vmin < bg_median:
             vmin = bg_median
-            
+
         # v4.34: faster display - a binned preview for the full view (large frames), the full
         # resolution once zoomed in; scaling after resampling (interpolation_stage='data').
         ny_, nx_ = self.data.shape
@@ -308,9 +308,9 @@ class FITSViewer:
         self.ax.set_xlim(-0.5, nx_ - 0.5)
         self.ax.set_ylim(-0.5, ny_ - 0.5)
         self.ax.set_title(os.path.basename(fits_path))
-        
+
         self.fig.subplots_adjust(left=0.15, right=0.95, top=0.92, bottom=0.12)
-        
+
         # Add Coordinate Grid Lines if WCS is available
         if self.has_wcs:
             try:
@@ -318,24 +318,24 @@ class FITSViewer:
                 # Use slightly higher alpha and explicit color for better contrast
                 self.ax.coords[0].grid(color='red', alpha=0.5, linestyle='-', linewidth=0.5)   # RA
                 self.ax.coords[1].grid(color='green', alpha=0.5, linestyle='-', linewidth=0.5) # Dec
-                
+
                 # Configure Tick Labels and Ticks
                 self.ax.coords[0].set_axislabel('Right Ascension', color='red', fontsize=10)
                 self.ax.coords[1].set_axislabel('Declination', color='green', fontsize=10)
-                
+
                 # Ensure ticks are visible and expanded as requested
                 self.ax.coords[0].set_ticks(color='red', size=8, width=1)
                 self.ax.coords[1].set_ticks(color='green', size=8, width=1)
             except:
                 pass
-        
+
         self.canvas = FigureCanvasTkAgg(self.fig, master=self.canvas_frame)
         self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
         self.canvas.draw_idle()                              # v4.34: one draw, when the window is shown
         if self._preview is not None:
             self.ax.callbacks.connect('xlim_changed', self._update_resolution)
             self.ax.callbacks.connect('ylim_changed', self._update_resolution)
-        
+
         # Radial Profile Plot Setup
         self.profile_fig = Figure(figsize=(4, 4))
         self.profile_ax = self.profile_fig.add_subplot(111)
@@ -343,24 +343,24 @@ class FITSViewer:
         self.profile_canvas = FigureCanvasTkAgg(self.profile_fig, master=self.profile_frame)
         self.profile_canvas.draw()
         self.profile_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
-        
+
         self.marker = None
         self.ref_markers = []
-        
+
         # Event bindings
         self.canvas.mpl_connect('motion_notify_event', self.on_hover)
         self.canvas.mpl_connect('button_press_event', self.on_click)
         self.canvas.mpl_connect('scroll_event', self.on_scroll)
         self.canvas.mpl_connect('key_press_event', self.on_key)
         self.canvas.get_tk_widget().bind("<Enter>", lambda e: self.canvas.get_tk_widget().focus_set())
-        
+
         # Draw AAVSO sequence markers if provided
         if self.aavso_stars:
             self.parent.after(300, self._draw_aavso_markers)
 
         # v4.34: catalogue data and initial stars in the background (window usable at once)
         self.parent.after(50, self._start_background)
-        
+
         # Right-click Context Menu for star role assignment
         self.context_menu = tk.Menu(self.parent, tearoff=0)
         self.context_menu.add_command(label="Mark as Variable Star (Red)", command=self._add_variable_star)
@@ -369,9 +369,9 @@ class FITSViewer:
         self.context_menu.add_separator()
         self.context_menu.add_command(label="Remove Marker", command=self._remove_marker_at_click)
         self.context_menu.add_command(label="Clear ALL Markers", command=self._clear_all_markers)
-        
+
         self._last_click_pos = (0, 0) # Track last right-click coordinate
-        
+
         # Cleanup
         self.parent.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -381,7 +381,7 @@ class FITSViewer:
         """
         if not self.has_wcs or not self.aavso_stars:
             return
-            
+
         # Clean up existing AAVSO sequence markers
         for p in self.aavso_patches:
             try: p.remove()
@@ -391,21 +391,21 @@ class FITSViewer:
             except: pass
         self.aavso_patches.clear()
         self.aavso_texts.clear()
-        
+
         # If toggled off, just redraw and return
         if not self.show_aavso_var.get():
             self.canvas.draw_idle()
             return
-            
+
         # Determine filter from header to show relevant magnitude
-        mag_key = 'B_mag' if self._band() == 'B' else 'V_mag'
-        
+        mag_key = f"{self._band()}_mag"            # v5.8: R/I/U too (chart Rc/Ic), V if missing
+
         for star in self.aavso_stars:
             try:
                 # Project RA/Dec to pixel coordinates
                 sky = SkyCoord(ra=star['ra']*u.deg, dec=star['dec']*u.deg)
                 px, py = self.wcs.world_to_pixel(sky)
-                
+
                 # Verify if the star is within the visible image bounds
                 ny, nx = self.data.shape
                 if 0 <= px < nx and 0 <= py < ny:
@@ -413,9 +413,12 @@ class FITSViewer:
                     circ = patches.Circle((px, py), radius=15, edgecolor='yellow', facecolor='none', linewidth=1.5, alpha=0.7)
                     self.ax.add_patch(circ)
                     self.aavso_patches.append(circ)
-                    
+
                     # Add text label with AUID and Magnitude
-                    mag = star.get(mag_key, np.nan)
+                    mag = star.get(mag_key)
+                    if mag is None or not np.isfinite(float(mag)):
+                        mag = star.get('V_mag', np.nan)
+                    mag = float(mag) if mag is not None else np.nan
                     mag_label = f"{mag:.2f}" if not np.isnan(mag) else "na"
                     label = f"{star['auid']}\n({mag_label})"
                     t = self.ax.text(px + 18, py, label, color='yellow', fontsize=8, fontweight='bold', alpha=0.9,
@@ -423,7 +426,7 @@ class FITSViewer:
                     self.aavso_texts.append(t)
             except Exception as e:
                 print(f"Error marking AAVSO star {star.get('auid')}: {e}")
-        
+
         self.canvas.draw_idle()
 
     def _load_vsx_variables(self, vsx_list_given=None):
@@ -434,7 +437,7 @@ class FITSViewer:
         if not self.has_wcs:
             print("FITS Viewer: WCS celestial coordinates not found in this image. VSX variable star markers (red squares) will not be shown.")
             return
-            
+
         try:
             ny, nx = self.data.shape
             center_sky = self.wcs.pixel_to_world(nx / 2, ny / 2)
@@ -444,17 +447,17 @@ class FITSViewer:
             corners = [self.wcs.pixel_to_world(cx, cy) for cx, cy in ((0, 0), (nx - 1, 0), (0, ny - 1), (nx - 1, ny - 1))]
             radius_arcmin = max(center_sky.separation(c).arcmin for c in corners) + 1.0
             radius_arcmin = max(5.0, min(180.0, radius_arcmin))
-            
+
             # Fetch from catalog (uses caching internally); v4.34: list may be given (background thread)
             vsx_list = vsx_list_given if vsx_list_given is not None else \
                 get_vsx_stars(center_sky.ra.deg, center_sky.dec.deg, radius_arcmin=radius_arcmin, verbose=False)
             if not vsx_list:
                 print(f"FITS Viewer: No VSX stars found in this region (radius {radius_arcmin:.1f} arcmin).")
                 return
-                
+
             print(f"FITS Viewer: Retrieved {len(vsx_list)} VSX stars in this region (radius {radius_arcmin:.1f} arcmin).")
             self.matched_vsx_stars = []
-            
+
             for v_star in vsx_list:
                 # Exclude constant stars (CST)
                 star_type = str(v_star.get('Type', '')).upper().strip()
@@ -464,7 +467,7 @@ class FITSViewer:
                     # Project VSX coordinate to 0-based pixel coordinate
                     v_sky = SkyCoord(ra=v_star['ra_deg']*u.deg, dec=v_star['dec_deg']*u.deg)
                     px, py = self.wcs.world_to_pixel(v_sky)
-                    
+
                     # Verify if the star falls within the image bounds
                     if 0 <= px < nx and 0 <= py < ny:
                         # Find the closest detected star in results_data
@@ -474,7 +477,7 @@ class FITSViewer:
                             dist, idx = self.results_tree.query([px + 1, py + 1], distance_upper_bound=10.0)
                             if dist < 10.0:
                                 matched_row = self.results_data[idx]
-                                
+
                         # Project using refined coordinates if matched, otherwise use projected WCS coordinates
                         if matched_row is not None:
                             x_pos = float(matched_row['refined_x']) - 1
@@ -488,7 +491,7 @@ class FITSViewer:
                             det_id = "N/A"
                             snr_val = "N/A"
                             mag_cal = "N/A"
-                            
+
                         self.matched_vsx_stars.append({
                             'id': v_star['id'],
                             'Type': v_star.get('Type', ''),
@@ -505,9 +508,9 @@ class FITSViewer:
                         })
                 except Exception as e:
                     print(f"Error processing VSX variable {v_star.get('id')}: {e}")
-            
+
             print(f"FITS Viewer: Plotted {len(self.matched_vsx_stars)} VSX stars within the image frame boundaries.")
-                    
+
         except Exception as e:
             print(f"Error loading VSX variables: {e}")
 
@@ -687,7 +690,7 @@ class FITSViewer:
         """
         if not self.has_wcs or not self.matched_vsx_stars:
             return
-            
+
         # Clean up existing VSX markers
         for p in self.vsx_patches:
             try: p.remove()
@@ -697,31 +700,31 @@ class FITSViewer:
             except: pass
         self.vsx_patches.clear()
         self.vsx_texts.clear()
-        
+
         # If toggled off, just redraw and return
         if not self.show_vsx_var.get():
             self.canvas.draw_idle()
             return
-            
+
         # Draw a red square marker for each matched VSX star
         size = 25.0
         try:
             min_amp = float(self.vsx_amp_var.get())
         except:
             min_amp = 0.0
-            
+
         try:
             max_mag_limit = float(self.vsx_mag_var.get())
         except:
             max_mag_limit = 15.0
-            
+
         for star in self.matched_vsx_stars:
             try:
                 # Filter by magnitude
                 max_mag = star.get('max', np.nan)
                 if not np.isnan(max_mag) and max_mag > max_mag_limit:
                     continue
-                    
+
                 # Filter by amplitude if min_amp > 0.0
                 if min_amp > 0.0:
                     min_mag = star.get('min', np.nan)
@@ -730,10 +733,10 @@ class FITSViewer:
                         amp = min_mag - max_mag
                     if np.isnan(amp) or amp < min_amp:
                         continue
-                        
+
                 px = star['x_0based']
                 py = star['y_0based']
-                
+
                 # Draw a distinct red square centered on the star
                 rect = patches.Rectangle((px - size/2, py - size/2), width=size, height=size,
                                          edgecolor='red', facecolor='none', linewidth=1.5, alpha=0.7)
@@ -741,7 +744,7 @@ class FITSViewer:
                 self.vsx_patches.append(rect)
             except Exception as e:
                 print(f"Error marking VSX star {star.get('id')}: {e}")
-                
+
         self.canvas.draw_idle()
 
     def _show_vsx_star_info(self, star, event):
@@ -752,37 +755,37 @@ class FITSViewer:
         pop.title(f"VSX Variable: {star['id']}")
         pop.geometry("380x220")
         pop.transient(self.parent)
-        
+
         # Position popup near mouse cursor
         x_root = event.guiEvent.x_root
         y_root = event.guiEvent.y_root
         pop.geometry(f"+{x_root + 10}+{y_root + 10}")
-        
+
         if hasattr(self, 'vsx_info_popup') and self.vsx_info_popup:
             try: self.vsx_info_popup.destroy()
             except: pass
         self.vsx_info_popup = pop
-        
+
         main_frame = ttk.Frame(pop, padding=10)
         main_frame.pack(fill="both", expand=True)
-        
+
         detail_text = tk.Text(main_frame, font=("Consolas", 10), bg="#f8f9fa", fg="#1a3a5f", relief="flat", wrap="word")
         detail_text.pack(fill="both", expand=True, pady=(0, 10))
-        
+
         # Format values
         max_mag = star.get('max', np.nan)
         min_mag = star.get('min', np.nan)
         period = star.get('Period', np.nan)
-        
+
         max_str = f"{max_mag:.2f}" if not np.isnan(max_mag) else "N/A"
         min_str = f"{min_mag:.2f}" if not np.isnan(min_mag) else "N/A"
         period_str = f"{period:.5f} days" if not np.isnan(period) else "N/A"
-        
+
         if not np.isnan(max_mag) and not np.isnan(min_mag):
             amp_str = f"{min_mag - max_mag:.2f} mag"
         else:
             amp_str = "N/A"
-            
+
         try:
             c = SkyCoord(ra=star['ra_deg']*u.deg, dec=star['dec_deg']*u.deg)
             ra_str = c.ra.to_string(unit='hour', sep=':', precision=2, pad=True)
@@ -790,7 +793,7 @@ class FITSViewer:
         except:
             ra_str = f"{star['ra_deg']:.5f}"
             dec_str = f"{star['dec_deg']:.5f}"
-            
+
         msg = f"VSX Name:   {star['id']}\n"
         msg += f"Type:       {star['Type']}\n"
         msg += f"Coords:     RA {ra_str} / Dec {dec_str}\n"
@@ -798,30 +801,30 @@ class FITSViewer:
         msg += f"Amplitude:  {amp_str}\n"
         msg += f"Period:     {period_str}\n"
         msg += f"Pipeline:   ID {star['detected_id']} (SNR: {star['snr']}, V_cal: {star['mag_calibrated']})"
-        
+
         detail_text.insert("1.0", msg)
         detail_text.config(state="disabled")
         add_copy_context_menu(detail_text)
-        
+
         btn_close = ttk.Button(main_frame, text="Close", command=pop.destroy)
         btn_close.pack(anchor="e")
 
     def _toggle_user_markers(self):
         """Toggle the visibility of user-selected star markers (Target, Ref, Check)."""
         visible = self.show_user_markers_var.get()
-        
+
         if self.variable_star:
             for m in self.variable_star.get('markers', []):
                 m.set_visible(visible)
-        
+
         if self.check_star:
             for m in self.check_star.get('markers', []):
                 m.set_visible(visible)
-                
+
         for r in self.on_the_spot_refs:
             for m in r.get('markers', []):
                 m.set_visible(visible)
-                
+
         self.canvas.draw_idle()
 
     def _aperture_mag(self, x, y, ap, ann_in, ann_out):
@@ -913,12 +916,12 @@ class FITSViewer:
         Builds a spatial index for fast lookups (Fix #6).
         """
         csv_path = os.path.join(paths.OUTPUT_DIR, f'targets_auto_{self.base_name}.csv')
-        
+
         if not os.path.exists(csv_path):
             print(f"FITS Viewer: No photometry results CSV found at: {csv_path}\n"
                   f"             VSX variable star markers (red squares) require running the pipeline analysis first.")
             return
-        
+
         print(f"FITS Viewer: Loading pipeline results from {csv_path}...")
         results = []
         try:
@@ -932,7 +935,7 @@ class FITSViewer:
                         results.append(row)
                     except:
                         continue
-            
+
             if results:
                 self.results_data = results
                 print(f"FITS Viewer: Loaded {len(results)} detected stars from photometry results.")
@@ -940,7 +943,7 @@ class FITSViewer:
                 # Note: CSV results are 1-based, tree matches these directly
                 coords = np.array([[s['refined_x'], s['refined_y']] for s in results])
                 self.results_tree = cKDTree(coords)
-                
+
         except Exception as e:
             print(f"FITS Viewer: Error parsing results CSV: {e}")
     def _update_details(self, text):
@@ -970,13 +973,13 @@ class FITSViewer:
         """Handle mouse click events for star selection and context menus."""
         if event.inaxes != self.ax:
             return
-        
+
         # Right Click: Show context menu
         if event.button == 3: 
             self._last_click_pos = (event.xdata, event.ydata)
             self.context_menu.post(int(event.guiEvent.x_root), int(event.guiEvent.y_root))
             return
-            
+
         if event.button != 1:
             return
 
@@ -987,7 +990,7 @@ class FITSViewer:
             self._draw_marker(x_click, y_click)
             self._open_spectrum(x_click, y_click)
             return
-        
+
         # Check if clicked near a matched VSX variable star
         clicked_vsx = None
         min_dist = 15.0  # Click tolerance in pixels
@@ -996,16 +999,16 @@ class FITSViewer:
             if dist < min_dist:
                 min_dist = dist
                 clicked_vsx = star
-                
+
         if clicked_vsx:
             self._show_vsx_star_info(clicked_vsx, event)
-            
+
         # Search for a star in existing pipeline results using spatial index (Fix #6)
         found_in_csv = False
         if self.results_tree:
             # CSV coords are 1-based, event data is 0-based
             dist, idx = self.results_tree.query([x_click + 1, y_click + 1], distance_upper_bound=10.0)
-            
+
             if dist < 10.0:
                 nearest_star = self.results_data[idx]
                 found_in_csv = True
@@ -1013,14 +1016,14 @@ class FITSViewer:
                 details += f"ID:     {nearest_star['id']}\n"
                 details += f"X:      {nearest_star['refined_x']:.2f}\n"
                 details += f"Y:      {nearest_star['refined_y']:.2f}\n\n"
-                
+
                 if nearest_star.get('ra_hms'):
                     details += f"RA: {nearest_star['ra_hms']}\n"
                     details += f"Dec:{nearest_star['dec_dms']}\n\n"
-                
+
                 details += f"SNR:    {nearest_star.get('snr', 'N/A')}\n"
                 details += f"Peak:   {nearest_star.get('peak_adu', 'N/A')} ADU\n\n"
-                
+
                 # Verify identity against online catalogs if possible
                 if self.has_wcs:
                     try:
@@ -1028,24 +1031,18 @@ class FITSViewer:
                         dec_deg = float(nearest_star['dec_deg'])
                         cat_star = self._query_catalog(ra_deg, dec_deg)
                         if cat_star:
-                            v_mag = cat_star.get('V_mag')
-                            v_str = f"{v_mag:.3f}" if isinstance(v_mag, (int, float)) and not np.isnan(v_mag) else "N/A"
-                            b_mag = cat_star.get('B_mag')
-                            b_str = f"{b_mag:.3f}" if isinstance(b_mag, (int, float)) and not np.isnan(b_mag) else "N/A"
-                            
                             if cat_star.get('source') == 'AAVSO':
                                 details += f"--- AAVSO Identification ---\n"
                             else:
                                 details += f"--- Catalog Comparison ---\n"
-                                
+
                             details += f"ID: {cat_star.get('display_name', 'Star')}\n"
-                            details += f"Catalog V: {v_str}\n"
-                            details += f"Catalog B: {b_str}\n\n"
-                            
+                            details += self._cat_mag_lines(cat_star, extra=('V', 'B')) + "\n"   # v5.8: band of the image first
+
                             if cat_star.get('is_variable'):
                                 details += f"!!! VARIABLE STAR !!!\n"
                                 details += f"Type: {cat_star.get('var_type', 'N/A')}\n\n"
-                            
+
                             nearest_star['is_variable'] = cat_star.get('is_variable', False)
                     except:
                         pass
@@ -1054,7 +1051,7 @@ class FITSViewer:
                 mag_err = nearest_star.get('mag_calibrated_err', '')
                 if mag_err:
                     details += f"Error:     ±{mag_err}\n"
-                
+
                 # Zero Point Logic: Use ensemble ZP if available, else default ZP
                 active_zp = self.default_zp
                 zp_label = f"ZP={self.default_zp:.3f}"
@@ -1069,7 +1066,7 @@ class FITSViewer:
                     details += "\n" + self._cal_lines(inst_m, prefix="Meas Mag:  ")      # v5.6.1: scale(s) named
 
                 details += f"\nVariable:  {nearest_star.get('is_variable', 'Unknown')}\n"
-                
+
                 self._update_details(details)
                 # Draw selection crosshair
                 self._draw_marker(nearest_star['refined_x'] - 1, nearest_star['refined_y'] - 1)
@@ -1129,7 +1126,7 @@ class FITSViewer:
     def _draw_marker(self, x, y, is_ref=False):
         """
         Draw or update the selection crosshair.
-        
+
         Args:
             x, y (float): Coordinates in 0-based pixel space.
             is_ref (bool): If True, suppresses the red cross (used when marking roles).
@@ -1138,17 +1135,17 @@ class FITSViewer:
         if self.marker:
             self.marker.remove()
             self.marker = None
-        
+
         # Draw red cross for inspection unless it's a role marker
         if not is_ref:
             self.marker, = self.ax.plot(x, y, 'r+', markersize=15, mew=2)
-        
+
         self.canvas.draw_idle()
 
     def _basic_fit(self, x_click, y_click, suppress_cross=False):
         """
         Perform a 2D Gaussian fit at the clicked location and display results.
-        
+
         Args:
             x_click, y_click (float): Mouse click coordinates.
             suppress_cross (bool): Whether to skip drawing the selection cross.
@@ -1167,46 +1164,58 @@ class FITSViewer:
         if self.on_the_spot_zp is not None:
             active_zp = self.on_the_spot_zp
             zp_label = f"Ens ZP={self.on_the_spot_zp:.3f}"
-            
+
         # v4.16: calibrated magnitude from APERTURE photometry (same method as the
         # reference stars that define the ensemble ZP); Gaussian value shown for info
         ap_mag = self._aperture_mag(res['x'], res['y'], self.ap_var.get(), self.ann_in_var.get(), self.ann_out_var.get())
         cal_mag = ap_mag + active_zp
-        
+
         details = f"--- Real-time Fit ---\n\n"
         details += f"X:      {res['x']:.2f}\n"
         details += f"Y:      {res['y']:.2f}\n\n"
-        
+
         if self.has_wcs:
             coord = self.wcs.pixel_to_world(res['x'], res['y'])
             details += f"RA:  {coord.ra.to_string(unit='hour', sep=':', precision=1)}\n"
             details += f"Dec: {coord.dec.to_string(unit='degree', sep=':', precision=1, alwayssign=True)}\n\n"
-            
+
             # Resolve against online catalogs
             cat_star = self._query_catalog(coord.ra.deg, coord.dec.deg)
             if cat_star:
-                v_mag = cat_star.get('V_mag')
-                v_str = f"{v_mag:.3f}" if isinstance(v_mag, (int, float)) and not np.isnan(v_mag) else "N/A"
-                
                 if cat_star.get('source') == 'AAVSO':
                     details += f"--- AAVSO Identification ---\n"
                 else:
                     details += f"--- Catalog Comparison ---\n"
-                    
+
                 details += f"ID: {cat_star.get('display_name', 'Star')}\n"
-                details += f"Catalog V: {v_str}\n\n"
+                details += self._cat_mag_lines(cat_star, extra=('V',)) + "\n"      # v5.8: band of the image
                 if cat_star.get('is_variable'):
                     details += f"!!! VARIABLE STAR !!!\n"
                     details += f"Type: {cat_star.get('var_type', 'N/A')}\n\n"
-        
+
         details += f"FWHM:   {res['fwhm']:.2f} px\n"
         details += f"Inst M: {ap_mag:.3f} (aperture)\n"
         details += f"PSF M:  {res['inst_mag']:.3f} (Gaussian fit)\n"
         details += self._cal_lines(ap_mag)                 # v5.6.1: which values, both if applicable
-        
+
         self._update_details(details)
         if not suppress_cross:
             self._draw_marker(res['x'], res['y'])
+
+    def _cat_mag_lines(self, cat_star, extra=('V',)):
+        """v5.8: 'Catalog R: 11.234' for the band of this image first, then the bands in `extra`."""
+        band = self._band()
+        out = []
+        for b in (band,) + tuple(x for x in extra if x != band):
+            v = cat_star.get(f'{b}_mag')
+            if v is None and b == 'V':
+                v = cat_star.get('cat_v')
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                v = np.nan
+            out.append(f"Catalog {b}: {v:.3f}" if np.isfinite(v) else f"Catalog {b}: N/A")
+        return "\n".join(out) + "\n"
 
     def _query_catalog(self, ra, dec):
         """
@@ -1224,12 +1233,23 @@ class FITSViewer:
                     v_mag = star.get('cat_v') if star.get('cat_match') else star.get('V_mag')
                     b_mag = star.get('cat_b') if star.get('cat_match') else star.get('B_mag')
                     src = self.ref_catalog if star.get('cat_match') else 'AAVSO'
-                    
+                    # v5.8: U/R/I too - catalogue value of the matched star, else the chart's Rc/Ic
+                    cm_ = star.get('cat_mags') or {}
+                    more = {}
+                    for b_ in 'URI':
+                        v_ = cm_.get(b_) if star.get('cat_match') else None
+                        try:
+                            ok_ = v_ is not None and np.isfinite(float(v_))
+                        except (TypeError, ValueError):
+                            ok_ = False
+                        more[f'{b_}_mag'] = v_ if ok_ else star.get(f'{b_}_mag')
+
                     return {
                         'display_name': star['auid'],
                         'id': star['auid'],
                         'V_mag': v_mag,
                         'B_mag': b_mag,
+                        **more,
                         'ra_deg': star['ra'],
                         'dec_deg': star['dec'],
                         'source': src
@@ -1282,11 +1302,11 @@ class FITSViewer:
                     vsx_coords = SkyCoord(ra=[s['ra_deg'] for s in vsx]*u.deg, dec=[s['dec_deg'] for s in vsx]*u.deg)
                     idx_v, d2d_v, _ = target_coord.match_to_catalog_sky(vsx_coords)
                     nearest_vsx = vsx[idx_v]
-                    
+
                     var_type = nearest_vsx.get('Type', '')
                     star['vsx_name'] = nearest_vsx.get('id', '')
                     star['var_type'] = var_type
-                    
+
                     # Distance check for VSX match (5 arcsec tolerance)
                     dist_v = d2d_v[0].arcsec if hasattr(d2d_v, '__len__') else d2d_v.arcsec
                     if dist_v < 5.0 and 'CST' not in str(var_type or '').upper():
@@ -1302,7 +1322,7 @@ class FITSViewer:
                 display_name = star.get('vsx_name', '')
                 if not display_name:
                     display_name = star.get('cat_id', '')
-                
+
                 # Gaia fallback if primary catalog search yields no name
                 if not display_name and "GAIA" not in self.ref_catalog.upper():
                     try:
@@ -1315,7 +1335,7 @@ class FITSViewer:
                                 display_name = g_stars[idx_g].get('cat_id', '')
                     except:
                         pass
-                
+
                 star['display_name'] = display_name if display_name else "Star"
                 # Fix #4: Store result in memory cache
                 self._catalog_cache[cache_key] = star
@@ -1329,7 +1349,7 @@ class FITSViewer:
     def _add_variable_star(self):
         """Assign the target star role to the last clicked location."""
         x, y = self._last_click_pos
-        
+
         # Enforce single variable star
         if self.variable_star:
             for m in self.variable_star['markers']: m.remove()
@@ -1346,7 +1366,7 @@ class FITSViewer:
         """Assign the check star role. Displaces existing check stars to reference role."""
         x, y = self._last_click_pos
         old_check = self.check_star
-        
+
         star_data = self._mark_star(x, y, "Check", "blue")
         if star_data:
             self.check_star = star_data
@@ -1356,7 +1376,7 @@ class FITSViewer:
                     old_check['role'] = 'Reference'
                     for m in old_check['markers']: m.set_color('lime')
                     self.on_the_spot_refs.append(old_check)
-            
+
             self._update_ref_panel()
             self._update_var_panel()
             self.canvas.draw_idle()
@@ -1374,12 +1394,12 @@ class FITSViewer:
     def _mark_star(self, x, y, role, color, force_fixed=False, cat_star=None):
         """
         Internal helper to fit, identify, and visually mark a star.
-        
+
         Args:
             x, y (float): Coordinates.
             role (str): Role name (Variable, Check, Reference).
             color (str): Matplotlib color for the markers.
-            
+
         Returns:
             dict: Star data dictionary, or None if fitting fails.
         """
@@ -1391,13 +1411,13 @@ class FITSViewer:
             else:
                 messagebox.showwarning("Fit Failed", "Could not fit a star at this position.")
             return None
-            
+
         # 2. WCS Identification (Skip if cat_star is already provided)
         if cat_star is None:
             if not self.has_wcs:
                 messagebox.showwarning("WCS Required", "WCS is needed to identify stars.")
                 return None
-                
+
             coord = self.wcs.pixel_to_world(res['x'], res['y'])
             cat_star = self._query_catalog(coord.ra.deg, coord.dec.deg)
             if not cat_star:
@@ -1436,11 +1456,11 @@ class FITSViewer:
         self.ax.add_patch(m1)
         self.ax.add_patch(m2)
         self.ax.add_patch(m3)
-        
+
         # 6. Aperture Photometry (v4.16: photutils 'exact', same as pipeline; NaN instead
         # of silently falling back to the Gaussian-fit magnitude)
         inst_mag = self._aperture_mag(res['x'], res['y'], ap, ann_in, ann_out)
-            
+
         # 7. Store data for export
         c_ref = SkyCoord(ra=cat_star['ra_deg']*u.deg, dec=cat_star['dec_deg']*u.deg)
         return {
@@ -1467,7 +1487,7 @@ class FITSViewer:
     def _remove_marker_at(self, x, y, quiet=False):
         """
         Scan all marked stars and remove the one nearest to (x, y).
-        
+
         Args:
             x, y (float): Coordinates.
             quiet (bool): If True, suppresses "Not Found" messages.
@@ -1480,7 +1500,7 @@ class FITSViewer:
                 for m in self.variable_star['markers']: m.remove()
                 self.variable_star = None
                 removed = True
-        
+
         # Check star check
         if not removed and self.check_star:
             dist = np.sqrt((self.check_star['x'] - x)**2 + (self.check_star['y'] - y)**2)
@@ -1498,7 +1518,7 @@ class FITSViewer:
                     self.on_the_spot_refs.pop(i)
                     removed = True
                     break
-        
+
         if removed:
             self._update_var_panel()
             self._update_ref_panel()
@@ -1520,7 +1540,7 @@ class FITSViewer:
             text += "=" * 25 + "\n"
         else:
             text = "No variable star marked.\n"
-        
+
         self.var_text.config(state=tk.NORMAL)
         self.var_text.delete(1.0, tk.END)
         self.var_text.insert(tk.END, text)
@@ -1593,7 +1613,7 @@ class FITSViewer:
             chk_m = s['cat_mag']
             text += f"Mag: {chk_m:.3f}\n" if chk_m is not None and not np.isnan(chk_m) else "Mag: N/A\n"
             text += "-" * 25 + "\n\n"
-        
+
         # 2. Reference Ensemble Calculation
         if self.on_the_spot_refs:
             text += f"--- REFERENCES (Green) ---\n"
@@ -1614,7 +1634,7 @@ class FITSViewer:
             if zl_ is not None:
                 text += (f"Ensemble ZP: {zl_:.3f}  (from Light Curves values [{src_}], {nl_} star(s)"
                          + (f"; {zl_ - zc_:+.3f} vs catalogue" if zc_ is not None else "") + ")\n")
-            
+
             for i, r in enumerate(self.on_the_spot_refs):
                 var_tag = " [VAR!]" if r['is_variable'] else ""
                 text += f"#{i+1:<2} {r['id']}{var_tag}\n"
@@ -1626,7 +1646,7 @@ class FITSViewer:
                 if lm_ is not None:
                     text += f"    Mag: {lm_:.3f} (Light Curves [{ls_}])\n"
                 text += "-" * 25 + "\n"
-        
+
         if not self.check_star and not self.on_the_spot_refs:
             text = "No reference or check stars marked."
 
@@ -1648,7 +1668,7 @@ class FITSViewer:
             for m in r['markers']: m.remove()
         self.on_the_spot_refs = []
         self.on_the_spot_zp = None
-        
+
         self._update_var_panel()
         self._update_ref_panel()
         self.canvas.draw_idle()
@@ -1656,10 +1676,10 @@ class FITSViewer:
     def _fit_at(self, x, y):
         """
         Perform a 2D Gaussian fit on a small cutout centered at (x, y).
-        
+
         Args:
             x, y (float): Initial guess coordinates.
-            
+
         Returns:
             dict: Fit results (centroid, fwhm, flux, etc.) or None.
         """
@@ -1669,28 +1689,28 @@ class FITSViewer:
             d_fit = cutout.data
             bg = np.nanmedian(d_fit)
             d_fit_sub = d_fit - bg
-            
+
             # The exact clicked coordinate translated to the cutout's reference frame
             x_click_cutout, y_click_cutout = cutout.to_cutout_position((x, y))
-            
+
             # Apply a Gaussian weight window (sigma=4.0) centered on the click.
             # This allows the initial guess to "snap" to a bright star if you click within 
             # 3-4 pixels of it, but strongly suppresses bright stars 10-20 pixels away.
             yy, xx = np.mgrid[:size, :size]
             window = np.exp(-((xx - x_click_cutout)**2 + (yy - y_click_cutout)**2) / (2.0 * 4.0**2))
             d_weighted = d_fit_sub * window
-            
+
             # Find the peak in the weighted data to use as our initial guess
             y_init, x_init = np.unravel_index(np.argmax(d_weighted), d_weighted.shape)
             x_init, y_init = float(x_init), float(y_init)
-            
+
             # Estimate amplitude at the guessed location (with a fallback)
             try:
                 amp_guess = d_fit_sub[int(round(y_init)), int(round(x_init))]
                 if amp_guess <= 0: amp_guess = np.max(d_fit_sub)
             except:
                 amp_guess = np.max(d_fit_sub)
-                
+
             # Bound the centroid to stay within ±3 pixels of the click.
             # This forces the fitter to fit the exact object the user clicked on.
             g_init = models.Gaussian2D(
@@ -1705,7 +1725,7 @@ class FITSViewer:
             fitter = fitting.TRFLSQFitter() if hasattr(fitting, 'TRFLSQFitter') else fitting.LevMarLSQFitter()
             yy, xx = np.mgrid[:size, :size]
             g_fit = fitter(g_init, xx, yy, d_fit_sub)
-            
+
             # Convert back to original image coordinates
             x_orig, y_orig = cutout.to_original_position((g_fit.x_mean.value, g_fit.y_mean.value))
             # Fix #2 + #9: Use geometric mean of both stddevs for elliptical PSFs
@@ -1715,7 +1735,7 @@ class FITSViewer:
             # Flux = Amplitude × 2π × σ_x × σ_y  (proper elliptical Gaussian integral)
             total_flux = g_fit.amplitude.value * 2 * np.pi * sigma_x * sigma_y
             if total_flux <= 0: return None
-            
+
             return {
                 'x': x_orig, 'y': y_orig, 'fwhm': fwhm, 
                 'inst_mag': -2.5 * np.log10(total_flux),
@@ -1731,41 +1751,41 @@ class FITSViewer:
     def _update_profile_plot(self, res):
         """
         Update the radial profile plot with the latest star fit.
-        
+
         Args:
             res (dict): Fit result dictionary from _fit_at.
         """
         self.profile_ax.clear()
-        
+
         data = res['data_sub']
         xx, yy = res['x_grid'], res['y_grid']
         xc, yc = res['fit_xc'], res['fit_yc']
         g_fit = res['g_fit']
-        
+
         # Calculate radial distances from fitted centroid
         distances = np.sqrt((xx - xc)**2 + (yy - yc)**2)
-        
+
         # Determine plot limits based on aperture settings
         ap = self.ap_var.get()
         ann_in = self.ann_in_var.get()
         rad_limit = max(ann_in, ap * 1.5, 10)
-        
+
         # Scatter actual pixel values
         mask = distances <= rad_limit
         self.profile_ax.scatter(distances[mask], data[mask], color='royalblue', alpha=0.5, s=10)
-        
+
         # Plot the fitted Gaussian curve
         r_fine = np.linspace(0, rad_limit, 100)
         self.profile_ax.plot(r_fine, g_fit(xc + r_fine, yc), color='darkorange', lw=2)
-        
+
         # Draw vertical lines for aperture and annulus
         self.profile_ax.axvline(x=ap, color='red', ls='--', lw=1.5, label='Ap')
         self.profile_ax.axvline(x=ann_in, color='green', ls=':', lw=1, label='Ann')
-        
+
         self.profile_ax.set_title(f"FWHM: {res['fwhm']:.2f}px", fontsize=9)
         self.profile_ax.set_xlim(0, rad_limit)
         self.profile_ax.grid(True, alpha=0.2)
-        
+
         self.profile_canvas.draw_idle()
 
     def _show_status_message(self, msg):
@@ -1787,11 +1807,11 @@ class FITSViewer:
             'annulus_out': self.ann_out_var.get()
         }
         self.aperture_export_callback(data)
-        
+
         # Update all markers in the viewer to use these new apertures
         if refresh:
             self._refresh_all_stars(force_fixed=True)
-        
+
         if not quiet:
             self._show_status_message("Apertures Exported & Updated")
 
@@ -1802,13 +1822,13 @@ class FITSViewer:
             s = self.variable_star
             new_s = self._mark_star(s['x'], s['y'], s['role'], "red", force_fixed=force_fixed, cat_star=s.get('raw_cat_data'))
             if new_s: self.variable_star = new_s
-            
+
         # 2. Check Star
         if self.check_star:
             s = self.check_star
             new_s = self._mark_star(s['x'], s['y'], s['role'], "blue", force_fixed=force_fixed, cat_star=s.get('raw_cat_data'))
             if new_s: self.check_star = new_s
-            
+
         # 3. Reference Ensemble
         updated_refs = []
         for s in list(self.on_the_spot_refs):
@@ -1816,7 +1836,7 @@ class FITSViewer:
             if new_s:
                 updated_refs.append(new_s)
         self.on_the_spot_refs = updated_refs
-        
+
         self._update_var_panel()
         self._update_ref_panel()
         self.canvas.draw_idle()
@@ -1839,17 +1859,17 @@ class FITSViewer:
                 x, y = res
                 self.ax.set_xlim(x - 400, x + 400)
                 self.ax.set_ylim(y - 400, y + 400)
-            
+
         # 2. Check Star
         c = self.initial_stars.get('check')
         if c and c.get('ra') is not None:
             self._mark_by_coord(c['ra'], c['dec'], "Check")
-            
+
         # 3. Reference Ensemble
         for r in self.initial_stars.get('refs', []):
             if r.get('ra') is not None:
                 self._mark_by_coord(r['ra'], r['dec'], "Reference")
-        
+
         self._update_var_panel()
         self._update_ref_panel()
         self.canvas.draw_idle()
@@ -1859,7 +1879,7 @@ class FITSViewer:
     def _mark_by_coord(self, ra, dec, role):
         """
         Mark a star based on world coordinates (RA/Dec).
-        
+
         Args:
             ra, dec (float): Coordinates in degrees.
             role (str): Role to assign.
@@ -1869,7 +1889,7 @@ class FITSViewer:
             # Bounds check
             if x < 0 or x >= self.data.shape[1] or y < 0 or y >= self.data.shape[0]:
                 return None
-            
+
             # Simulate a click position for role handlers
             self._last_click_pos = (x, y)
             if role == "Variable": self._add_variable_star()
@@ -1883,13 +1903,13 @@ class FITSViewer:
     def _on_export_click(self, quiet=False):
         """Export all currently marked star coordinates and names to the main app."""
         if not self.export_callback: return
-        
+
         data = {
             'variable': None,
             'check': None,
             'refs': []
         }
-        
+
         if self.variable_star and self.has_wcs:
             # Fix #12: Use stored degrees directly for export to maintain precision
             ra = self.variable_star.get('ra_deg')
@@ -1903,7 +1923,7 @@ class FITSViewer:
                 'mag': self.variable_star.get('cat_mag'),
                 'bv': self.variable_star.get('cat_bv')
             }
-            
+
         if self.check_star and self.has_wcs:
             ra = self.check_star.get('ra_deg')
             dec = self.check_star.get('dec_deg')
@@ -1916,7 +1936,7 @@ class FITSViewer:
                 'mag': self.check_star.get('cat_mag'),
                 'bv': self.check_star.get('cat_bv')
             }
-            
+
         for r in self.on_the_spot_refs:
             if self.has_wcs:
                 ra = r.get('ra_deg')
@@ -1930,7 +1950,7 @@ class FITSViewer:
                     'mag': r.get('cat_mag'),
                     'bv': r.get('cat_bv')
                 })
-            
+
         self.export_callback(data)
         self._exported_signature = self._selection_signature()
         if not quiet:
@@ -1942,19 +1962,19 @@ class FITSViewer:
         base_scale = 1.2
         cur_xlim = self.ax.get_xlim()
         cur_ylim = self.ax.get_ylim()
-        
+
         if event.button == 'up':
             scale_factor = 1 / base_scale
         else:
             scale_factor = base_scale
-            
+
         new_width = (cur_xlim[1] - cur_xlim[0]) * scale_factor
         new_height = (cur_ylim[1] - cur_ylim[0]) * scale_factor
-        
+
         # Calculate relative position of mouse to maintain focus
         rel_x = (cur_xlim[1] - event.xdata) / (cur_xlim[1] - cur_xlim[0])
         rel_y = (cur_ylim[1] - event.ydata) / (cur_ylim[1] - cur_ylim[0])
-        
+
         self.ax.set_xlim([event.xdata - new_width * (1 - rel_x), event.xdata + new_width * rel_x])
         self.ax.set_ylim([event.ydata - new_height * (1 - rel_y), event.ydata + new_height * rel_y])
         self.canvas.draw_idle()
@@ -1963,15 +1983,15 @@ class FITSViewer:
         """Handle key press events for fast star role assignment."""
         if event.inaxes != self.ax:
             return
-            
+
         x, y = event.xdata, event.ydata
         if x is None or y is None:
             return
-            
+
         # Temporarily store the hovered coordinate as the target pos
         self._last_click_pos = (x, y)
         key = event.key.lower() if event.key else ""
-        
+
         action_taken = False
         if key == 'v':
             self._add_variable_star()
@@ -1985,6 +2005,6 @@ class FITSViewer:
         elif key in ['d', 'x', 'delete', 'backspace']:
             self._remove_marker_at_click()
             action_taken = True
-            
+
         if action_taken:
             self.canvas.draw()

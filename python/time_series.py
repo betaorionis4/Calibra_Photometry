@@ -389,7 +389,8 @@ def run_multi_target_photometry(fits_files, targets,
                 else:
                     f_ap, f_ann_in, f_ann_out = aperture_radius, annulus_inner, annulus_outer
                 
-                from python.noise import effective_gain as _eg
+                from python.noise import effective_gain as _eg, check_header_gain as _chg
+                _chg(gain, header_info)                     # v5.7.1
                 _g_fast, _ = _eg(gain, {'STACKCNT': header_info.get('STACKCNT', 1) or 1}, stack_mode)
                 _pref = f"{fpath}#g={_g_fast:.5g};k={float(sky_noise_factor):.3g}" + (f";{_caltag}" if _caltag else "")
                 def is_cached(ra, dec):
@@ -436,8 +437,9 @@ def run_multi_target_photometry(fits_files, targets,
                     
                     exptime = header.get('EXPTIME', 0.0)
                     frame_exptime = exptime
-                    from python.noise import stack_count
+                    from python.noise import stack_count, check_header_gain
                     frame_stackcnt = stack_count(header)
+                    check_header_gain(gain, header)         # v5.7.1
                     t_offset_days = (float(exptime) / 2.0) / 86400.0
                     
                     jd_raw = header.get('JD') or (header.get('MJD') + 2400000.5 if header.get('MJD') else None)
@@ -459,6 +461,7 @@ def run_multi_target_photometry(fits_files, targets,
                         'JD': header.get('JD'), 'DATE-OBS': header.get('DATE-OBS'),
                         'EXPTIME': header.get('EXPTIME', 0.0),
                         'STACKCNT': frame_stackcnt,
+                        'EGAIN': header.get('EGAIN'), 'XBINNING': header.get('XBINNING'),      # v5.7.1 gain check
                         'SITELONG': header.get('SITELONG'), 'SITELAT': header.get('SITELAT'), 'SITEELEV': header.get('SITEELEV')
                     }
                     

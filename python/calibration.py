@@ -1242,7 +1242,9 @@ def resolve_auid(auid, target_hint=None, verbose=True):
 def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
     """
     Fetches the full list of comparison stars for a target from AAVSO VSP.
-    Returns a list of dicts: {'auid', 'name', 'ra', 'dec', 'V_mag', 'B_mag'}
+    Returns a list of dicts: {'auid', 'name', 'ra', 'dec', 'V_mag', 'B_mag', 'R_mag', 'I_mag',
+    'V_err', 'B_err', 'R_err', 'I_err'} - R/I (Cousins Rc, Ic, v5.7.2) are None where the chart
+    has no value.
     """
     if verbose:
         print(f"Fetching AAVSO comparison stars for {target_name} (FOV={fov_arcmin}')...")
@@ -1256,7 +1258,8 @@ def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
         
         safe_target = urllib.parse.quote(target_name)
         # Use B=on to get explicit B magnitudes and use the user-defined FOV
-        vsp_url = f"https://apps.aavso.org/vsp/photometry/?star={safe_target}&scale=D&orientation=ccd&type=photometry&fov={fov_arcmin}&maglimit=16&B=on"
+        # v5.7.2: also Rc and Ic (Cousins) - columns 'Rc', 'Ic' of the photometry table
+        vsp_url = f"https://apps.aavso.org/vsp/photometry/?star={safe_target}&scale=D&orientation=ccd&type=photometry&fov={fov_arcmin}&maglimit=16&B=on&Rc=on&Ic=on"
         req = urllib.request.Request(vsp_url, headers={'User-Agent': 'Mozilla/5.0'})
         
         with urllib.request.urlopen(req, timeout=15) as response:
@@ -1264,9 +1267,9 @@ def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
             
         # 1. Parse Headers to find column indices
         head_match = re.search(r'<thead>(.*?)</thead>', html, re.DOTALL)
-        col_map = {'AUID': 0, 'RA': 1, 'Dec': 2, 'Label': 3, 'V': 4, 'B': -1, 'B-V': -1}
+        col_map = {'AUID': 0, 'RA': 1, 'Dec': 2, 'Label': 3, 'V': 4, 'B': -1, 'B-V': -1, 'Rc': -1, 'Ic': -1}
         if head_match:
-            ths = re.findall(r'<th>(.*?)</th>', head_match.group(1), re.DOTALL)
+            ths = re.findall(r'<th[^>]*>(.*?)</th>', head_match.group(1), re.DOTALL)
             ths = [re.sub(r'<.*?>', '', t).strip() for t in ths]
             for i, th in enumerate(ths):
                 if 'AUID' in th: col_map['AUID'] = i
@@ -1275,6 +1278,15 @@ def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
                 elif th == 'V': col_map['V'] = i
                 elif th == 'B': col_map['B'] = i
                 elif 'B-V' in th: col_map['B-V'] = i
+                elif th in ('Rc', 'R'): col_map['Rc'] = i
+                elif th in ('Ic', 'I'): col_map['Ic'] = i
+
+        def _mag_err(cell):
+            """'9.872 (0.039)29' -> (9.872, 0.039); '&mdash;' / '' -> (None, None)."""
+            m_ = re.match(r'\s*(-?\d+\.\d+)\s*(?:\((\d*\.?\d+)\))?', cell or '')
+            if not m_:
+                return None, None
+            return float(m_.group(1)), (float(m_.group(2)) if m_.group(2) else None)
 
         stars = []
         rows = re.findall(r'<tbody>(.*?)</tbody>', html, re.DOTALL)
@@ -1287,7 +1299,7 @@ def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
             
             try:
                 # 1. Get all cell text contents
-                tds = re.findall(r'<td>(.*?)</td>', row, re.DOTALL)
+                tds = re.findall(r'<td[^>]*>(.*?)</td>', row, re.DOTALL)
                 cells = [re.sub(r'<.*?>', '', t).strip() for t in tds]
                 if len(cells) < 4: continue
                 
@@ -1320,11 +1332,20 @@ def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
                     if bv_val: b_mag = v_mag + float(bv_val)
                 
                 if b_mag == 0.0: b_mag = v_mag
+
+                # v5.7.2: Rc, Ic and the errors given by the chart
+                def _cell(key):
+                    i_ = col_map.get(key, -1)
+                    return cells[i_] if i_ != -1 and len(cells) > i_ else ''
+                _, v_err = _mag_err(_cell('V'))
+                _, b_err = _mag_err(_cell('B'))
+                r_mag, r_err = _mag_err(_cell('Rc'))
+                i_mag, i_err = _mag_err(_cell('Ic'))
                 
                 # 4. Extract Name
                 name = auid
                 for c in reversed(cells):
-                    if c and not re.match(r'[\d.\-\s()]+', c) and 'deg' not in c:
+                    if c and not re.match(r'[\d.\-\s()]+', c) and 'deg' not in c and '&' not in c and c != '—':
                         name = c
                         break
                 
@@ -1334,7 +1355,9 @@ def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
                     'ra': ra,
                     'dec': dec,
                     'V_mag': round(v_mag, 3),
-                    'B_mag': round(b_mag, 3)
+                    'B_mag': round(b_mag, 3),
+                    'R_mag': r_mag, 'I_mag': i_mag,                        # v5.7.2 (Cousins Rc, Ic)
+                    'V_err': v_err, 'B_err': b_err, 'R_err': r_err, 'I_err': i_err,
                 })
             except:
                 continue

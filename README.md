@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.7 — 2026-11-29  
+**Version:** 5.8 — 2026-11-29  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,20 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.8 (2026-11-29)
+
+- **Two-band transformation** (Light Curves): the target's colour per night from two light curves (B+V, V+R, V+I) and both bands transformed with it - for Miras and other very red or colour-changing stars. Transformed CSVs, AAVSO reports (TRANS=YES) and a plot.
+- Light-curve file names contain the band (V unchanged), so V and R runs of the same night no longer overwrite each other.
+- FITS Viewer: the catalogue value shown is the one of the image's band (e.g. R in an R frame).
+
+## What's new in v5.7.2 (2026-11-29)
+
+- *Get AAVSO Ref Stars* reads the charts' Cousins Rc and Ic. R and I light curves use them, with catalogue values only as a marked fallback, and store V−R / V−I as the colour of each comparison star.
+
+## What's new in v5.7.1 (2026-11-29)
+
+- Gain check: a note in the log when the CCD gain of the active instrument setup differs from the camera driver's `EGAIN` in the frame header (only the error estimates depend on the gain).
 
 ## What's new in v5.7 (2026-11-29)
 

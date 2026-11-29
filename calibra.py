@@ -50,6 +50,11 @@ def process_file(fits_filename, config):
         # Check CCD Settings
         exptime = header.get('EXPTIME', 1.0)
         hdr_gain = header.get('GAIN', 'Unknown')
+        try:                                            # v5.7.1: setup gain vs camera EGAIN
+            from python.noise import check_header_gain
+            check_header_gain(config.get('ccd_gain'), header)
+        except Exception:
+            pass
         hdr_offset = header.get('OFFSET', header.get('BLKLEVEL', 'Unknown'))
         
         # Extract RA/Dec for online catalog query
