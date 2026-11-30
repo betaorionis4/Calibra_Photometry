@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.8.1 — 2026-11-30  
+**Version:** 5.8.2 — 2026-11-30  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,10 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.8.2 (2026-11-30)
+
+- *Get AAVSO Ref Stars* flags comparison stars whose chart value differs from the catalogue by more than 0.10 mag in the light-curve band (orange rows, CHECK note on import and filter switch).
 
 ## What's new in v5.8.1 (2026-11-30)
 

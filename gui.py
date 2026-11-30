@@ -5366,6 +5366,25 @@ def run_config_gui(pipeline_callback=None):
         m_ = b_ if lc_band == 'B' else v_            # v4.23: B light curves need B; V and L use V
         return (m_, colour_, src_label) if np.isfinite(m_) else None
 
+    AAVSO_FLAG_LIMIT = 0.10        # v5.8.2: |chart - catalogue| above this is flagged
+
+    def chart_cat_diff(star_data, band):
+        '''v5.8.2: chart minus catalogue value of an AAVSO sequence star in a band (L -> V), nan if
+        one of them is missing. Red chart stars are often too bright in Rc/Ic (logbook 30 Nov).'''
+        def _f(v):
+            try:
+                v = float(v)
+                return v if np.isfinite(v) else np.nan
+            except (TypeError, ValueError):
+                return np.nan
+        b = 'V' if str(band).upper() in ('L', 'CV', '') else str(band).upper()
+        if b not in ('B', 'V', 'R', 'I') or not star_data.get('cat_match'):
+            return np.nan
+        ch = _f(star_data.get(f'{b}_mag'))
+        cat = _f(star_data.get('cat_b' if b == 'B' else 'cat_v')) if b in ('B', 'V') \
+            else _f((star_data.get('cat_mags') or {}).get(b))
+        return ch - cat
+
     ts_refs_band_var = tk.StringVar(value="")
     vars_dict["ts_refs_band"] = (ts_refs_band_var, str)      # v5.8: band of the values in the comparison rows
     _ts_band_state = {'unchecked': set(), 'target_colour': {}, 'cat_cache': {}}
@@ -5395,7 +5414,7 @@ def run_config_gui(pipeline_callback=None):
             except Exception:
                 seq = None
         cat_name = vars_dict["reference_catalog"][0].get()
-        done, kept, missing = 0, [], []
+        done, kept, missing, flagged = 0, [], [], []
 
         def _seq_star(name, ra, dec):
             for st in seq or []:
@@ -5461,6 +5480,9 @@ def run_config_gui(pipeline_callback=None):
                     kept.append(key)
                     continue
                 res = aavso_band_values(st, new_band, False, cat_name)
+                dd_ = chart_cat_diff(st, new_band)                  # v5.8.2
+                if res is not None and res[2] == 'AAVSO' and np.isfinite(dd_) and abs(dd_) > AAVSO_FLAG_LIMIT:
+                    flagged.append(f"{key} ({dd_:+.2f})")
             elif kind == 'cat' and np.isfinite(ra):
                 cs = _cat_star(ra, dec)
                 if cs is not None and np.isfinite(band_mag(cs, new_band)):
@@ -5507,6 +5529,9 @@ def run_config_gui(pipeline_callback=None):
             msg += f"; no {new_band} value (row left out): {', '.join(missing)}"
         if kept:
             msg += f"; kept as typed in (no source to look up): {', '.join(kept)}"
+        if flagged:
+            msg += (f"; CHECK: chart and catalogue differ by more than {AAVSO_FLAG_LIMIT:.2f} mag in {new_band} "
+                    f"for {', '.join(flagged)}")
         return msg + "." + note_tc
 
     def _on_ts_band_change(*_):
@@ -5628,14 +5653,19 @@ def run_config_gui(pipeline_callback=None):
         ttk.Button(_hdr, text="Refresh from AAVSO", command=_refresh).pack(side=tk.RIGHT)
         
         # Table of stars
+        flag_band = ts_filter_var.get().upper()
+        flag_band = 'V' if flag_band in ('L', '') else flag_band
         cols = ("AUID", "Name", "V (AAVSO)", "B (AAVSO)", "B-V (AAVSO)", "Rc (AAVSO)", "Ic (AAVSO)",
-                f"V ({cat_name})", f"B ({cat_name})", f"R ({cat_name})", "RA", "Dec")      # v5.7.2: Rc, Ic
+                f"V ({cat_name})", f"B ({cat_name})", f"R ({cat_name})",
+                f"chart-cat {flag_band}", "RA", "Dec")      # v5.7.2: Rc, Ic; v5.8.2: flag column
         tree_stars = ttk.Treeview(pop, columns=cols, show='headings', selectmode='extended')
         for col in cols:
             tree_stars.heading(col, text=col)
             tree_stars.column(col, width=100 if "Name" not in col and "AUID" not in col else 120, anchor=tk.CENTER)
         
         tree_stars.pack(fill="both", expand=True, padx=10, pady=5)
+        tree_stars.tag_configure('flag', background='#ffd8a8')      # v5.8.2
+        n_flag = 0
         
         # Populate Treeview
         for s in stars:
@@ -5647,11 +5677,21 @@ def run_config_gui(pipeline_callback=None):
                     return f"{float(v):.3f}" if v is not None and np.isfinite(float(v)) else "-"
                 except (TypeError, ValueError):
                     return "-"
+            dd_ = chart_cat_diff(s, flag_band)                  # v5.8.2
+            flagged_ = bool(np.isfinite(dd_) and abs(dd_) > AAVSO_FLAG_LIMIT)
+            n_flag += flagged_
             tree_stars.insert("", tk.END, values=(
                 s['auid'], s['name'], f"{s['V_mag']:.3f}", f"{s['B_mag']:.3f}", f"{bv:.3f}",
                 _m3(s.get('R_mag')), _m3(s.get('I_mag')),
-                cat_v_str, cat_b_str, _m3((s.get('cat_mags') or {}).get('R')), f"{s['ra']:.4f}", f"{s['dec']:.4f}"
-            ))
+                cat_v_str, cat_b_str, _m3((s.get('cat_mags') or {}).get('R')),
+                (f"{dd_:+.3f}" + (" !" if flagged_ else "")) if np.isfinite(dd_) else "-",
+                f"{s['ra']:.4f}", f"{s['dec']:.4f}"
+            ), tags=(('flag',) if flagged_ else ()))
+        tk.Label(pop, fg="#8a4b00", justify=tk.LEFT, wraplength=1050,
+                 text=(f"Orange: chart and {cat_name} differ by more than {AAVSO_FLAG_LIMIT:.2f} mag in {flag_band} "
+                       f"({n_flag} star(s)). Such chart values can be wrong - in Rc/Ic red chart stars are often "
+                       f"0.05-0.10 mag too bright. Prefer other comparison stars, or use the catalogue values.")
+                 if n_flag else f"No star with |chart - {cat_name}| > {AAVSO_FLAG_LIMIT:.2f} mag in {flag_band}.").pack(padx=10, anchor="w")
             
         # Source Selection - v5.5.3: choice remembered (session), default AAVSO chart values; the
         # catalogue option says which catalogue really answered (e.g. local RefCat2 outside the
@@ -5679,6 +5719,7 @@ def run_config_gui(pipeline_callback=None):
                 
             count = 0
             no_band = []                                 # v5.3: stars without a U/R/I catalogue value
+            flagged_imp = []                             # v5.8.2: chart and catalogue differ
             from astropy.coordinates import SkyCoord
             import astropy.units as u
             use_catalog = (source_var.get() == "catalog")
@@ -5698,6 +5739,9 @@ def run_config_gui(pipeline_callback=None):
                     no_band.append(star_data['auid'])
                     continue
                 band_to_use, colour_, src_label = bv_
+                dd_ = chart_cat_diff(star_data, lc_band)            # v5.8.2
+                if np.isfinite(dd_) and abs(dd_) > AAVSO_FLAG_LIMIT:
+                    flagged_imp.append(f"{star_data['auid']} ({dd_:+.2f})")
                 vars_dict[f"ts_ref_{count}_name"][0].set(star_data['auid'])
                 vars_dict[f"ts_ref_{count}_mag"][0].set(band_to_use)
                 vars_dict[f"ts_ref_{count}_bv"][0].set(colour_)       # v5.7.2: colour of the band (V-R for R)
@@ -5721,7 +5765,12 @@ def run_config_gui(pipeline_callback=None):
                               + (f" {len(no_band)} without a {ts_filter_var.get()} magnitude in {cat_name} left out."
                                  if no_band else "")
                               + (f" {left_out - len(no_band)} not imported (max. {TS_MAX_REFS} rows)."
-                                 if left_out - len(no_band) > 0 else ""))
+                                 if left_out - len(no_band) > 0 else "")
+                              + (f" CHECK: chart and catalogue differ by more than {AAVSO_FLAG_LIMIT:.2f} mag in "
+                                 f"{ts_filter_var.get()} for {', '.join(flagged_imp)}." if flagged_imp else ""))
+            if flagged_imp:
+                print(f"AAVSO import: chart and catalogue differ by more than {AAVSO_FLAG_LIMIT:.2f} mag in "
+                      f"{ts_filter_var.get()} for {', '.join(flagged_imp)} - such chart values can be wrong.")
             pop.destroy()
             
         btn_frame = ttk.Frame(pop)

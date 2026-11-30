@@ -4,6 +4,23 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.8.2] — 2026-11-30 — Flag for chart values that disagree with the catalogue
+
+Changed files: `gui.py`, `python/version.py` (also `VERSION_DATE` 2026-11-30, shown in *About Calibra*), `docs/user_manual.md`, `README.md`.
+
+### Background
+Comparison of ~100 chart stars in 9 Mira fields with RefCat2 (and RefCat2 with Stetson in NGC 7790): chart Rc/Ic of red stars are 0.05-0.10 mag too bright (slope about -0.1 per mag of V-R / V-I), and single chart values are off by 0.3-0.8 mag (e.g. V0727 Cas 000-BLW-493/494).
+
+### Added
+- `chart_cat_diff(star, band)`: chart minus catalogue value of a sequence star (B, V, R, I; L -> V); `AAVSO_FLAG_LIMIT = 0.10`.
+- *Get AAVSO Ref Stars*: column `chart-cat <band>`, rows above the limit orange with "!", legend line with the number of flagged stars.
+- Import and filter switch: status line (and console) name the imported/switched AAVSO rows above the limit (`CHECK: ...`).
+
+### Checked
+- Scripted GUI test with the stored V0727 Cas sequence (offline): filter R -> 7 stars flagged incl. BLW-494 (+0.403), BLW-493, BLW-508; import of 6 stars names BLW-493/494; switch to I names them again (+0.59, +0.83). 7/7 checks. Band-switch test of v5.8.1 still 10/10; 91 unit tests pass.
+
+---
+
 ## [5.8.1] — 2026-11-30 — Comparison stars follow the light-curve filter
 
 Changed files: `gui.py`, `python/version.py`, `docs/user_manual.md`, `README.md`.
