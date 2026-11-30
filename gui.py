@@ -1310,6 +1310,10 @@ def run_config_gui(pipeline_callback=None):
                     root.after(500, trigger_fetch_if_needed)
                     
                     tidy_numbers()
+                    try:
+                        ts_refs_band_var.set(ts_filter_var.get().upper())      # v5.8
+                    except NameError:
+                        pass
                     # Autosave session to disk (Fix)
                     save_session()
 
@@ -5332,6 +5336,196 @@ def run_config_gui(pipeline_callback=None):
             for s in stars: s['cat_v'] = np.nan; s['cat_b'] = np.nan; s['cat_match'] = False
         return False
 
+    def aavso_band_values(star_data, lc_band, use_catalog, cat_name):
+        '''v5.8 (logic of v5.7.2): (magnitude, colour of the band, source label) of an AAVSO sequence
+        star for a light-curve band, or None. B/V/L: chart B/V (catalogue if use_catalog); R/I: chart
+        Rc/Ic, the catalogue value if the chart has none (marked) or if use_catalog; U: catalogue only.'''
+        def _f(v):
+            try:
+                v = float(v)
+                return v if np.isfinite(v) else np.nan
+            except (TypeError, ValueError):
+                return np.nan
+        lc_band = str(lc_band).upper()
+        v_, b_ = _f(star_data.get('V_mag')), _f(star_data.get('B_mag'))
+        src_label = "AAVSO"
+        if use_catalog and star_data.get('cat_match'):
+            v_, b_ = _f(star_data.get('cat_v')), _f(star_data.get('cat_b'))
+            src_label = cat_name.split()[0]
+        colour_ = round(b_ - v_, 3) if np.isfinite(b_ - v_) else 0.0
+        if lc_band in ('U', 'R', 'I'):
+            cat_m = _f((star_data.get('cat_mags') or {}).get(lc_band))
+            chart_m = _f(star_data.get(f'{lc_band}_mag')) if lc_band in ('R', 'I') else np.nan
+            if not use_catalog and np.isfinite(chart_m):
+                return chart_m, round(_f(star_data.get('V_mag')) - chart_m, 3), "AAVSO"      # V-R / V-I of the chart
+            if np.isfinite(cat_m):
+                cv_ = _f(star_data.get('cat_v'))
+                col_ = round(cv_ - cat_m, 3) if lc_band in ('R', 'I') and np.isfinite(cv_) else colour_
+                return cat_m, col_, cat_name.split()[0] + ("" if use_catalog else " (no chart value)")
+            return None
+        m_ = b_ if lc_band == 'B' else v_            # v4.23: B light curves need B; V and L use V
+        return (m_, colour_, src_label) if np.isfinite(m_) else None
+
+    ts_refs_band_var = tk.StringVar(value="")
+    vars_dict["ts_refs_band"] = (ts_refs_band_var, str)      # v5.8: band of the values in the comparison rows
+    _ts_band_state = {'unchecked': set(), 'target_colour': {}, 'cat_cache': {}}
+    _CAT_TAGS = ('Cat', 'ATLAS', 'APASS', 'GAIA', 'GAIA_DR3', 'Landolt', 'Stetson', 'Gaia', 'local')
+
+    def ts_refs_to_band(new_band, old_band=''):
+        '''v5.8: put the comparison/check-star rows on the values of another light-curve band, so that
+        all frames of a star can be loaded and the filter alone decides which are used. Rows from an
+        AAVSO sequence take the chart (or catalogue) value of the band, rows from a catalogue the
+        catalogue value; rows typed in by hand are kept. Returns a status text.'''
+        from python.calibration import fetch_online_catalog, band_mag
+        from python.transforms import colour_index
+        from python import aavso_sequences as _aseq
+        new_band = str(new_band).upper()
+        target = ts_target_name_var.get().strip()
+        seq = None
+        try:
+            d_ = _aseq.load(target) if target else None
+            seq = d_['stars'] if d_ else None
+        except Exception:
+            seq = None
+        if seq is None:
+            try:
+                from python.local_catalogs import name_key as _nk
+                if getattr(on_get_aavso_refs, 'cache', None) and _nk(getattr(on_get_aavso_refs, 'last_target', '')) == _nk(target):
+                    seq = on_get_aavso_refs.cache
+            except Exception:
+                seq = None
+        cat_name = vars_dict["reference_catalog"][0].get()
+        done, kept, missing = 0, [], []
+
+        def _seq_star(name, ra, dec):
+            for st in seq or []:
+                if st.get('auid') == name:
+                    return st
+            for st in seq or []:
+                try:
+                    if np.hypot((st['ra'] - ra) * np.cos(np.radians(dec)), st['dec'] - dec) * 3600 < 3.0:
+                        return st
+                except (TypeError, KeyError):
+                    pass
+            return None
+
+        def _cat_star(ra, dec):
+            key = (round(ra, 2), round(dec, 2), cat_name)
+            if key not in _ts_band_state['cat_cache']:
+                try:
+                    _ts_band_state['cat_cache'][key] = fetch_online_catalog(ra, dec, radius_arcmin=2.0, catalog_name=cat_name,
+                                                                           verbose=False) or []
+                except Exception:
+                    _ts_band_state['cat_cache'][key] = []
+            best = None
+            for st in _ts_band_state['cat_cache'][key]:
+                d = np.hypot((st['ra_deg'] - ra) * np.cos(np.radians(dec)), st['dec_deg'] - dec) * 3600
+                if d < 3.0 and (best is None or d < best[0]):
+                    best = (d, st)
+            return best[1] if best else None
+
+        for i in range(TS_MAX_REFS):
+            if not ts_ref_filled(i):
+                continue
+            name = vars_dict[f"ts_ref_{i}_name"][0].get().strip()
+            try:
+                ra, dec = float(vars_dict[f"ts_ref_{i}_ra"][0].get()), float(vars_dict[f"ts_ref_{i}_dec"][0].get())
+            except (tk.TclError, ValueError):
+                ra = dec = np.nan
+            src = _src_of_row(i)
+            lbl = vars_dict[f"ts_ref_{i}_coord_label"][0].get()
+            res, key = None, name or f"row {i + 1}"
+            try:
+                cur = float(vars_dict[f"ts_ref_{i}_mag"][0].get())
+            except (tk.TclError, ValueError):
+                cur = np.nan
+            # where do the row's values come from? tag of the label, else by comparing the value with
+            # the chart / catalogue value of the old band (rows sent from the FITS viewer have no tag)
+            if src.startswith('AAVSO') or 'no chart value' in src:
+                kind = 'aavso'
+            elif src.split()[0] in _CAT_TAGS:
+                kind = 'cat'
+            else:
+                kind = 'manual'
+                if old_band and np.isfinite(cur) and cur > 0 and np.isfinite(ra):
+                    st = _seq_star(name, ra, dec)
+                    v_ = aavso_band_values(st, old_band, False, cat_name) if st is not None else None
+                    cs = _cat_star(ra, dec)
+                    if v_ is not None and abs(v_[0] - cur) < 0.015:
+                        kind = 'aavso'
+                    elif cs is not None and abs(band_mag(cs, old_band) - cur) < 0.015:
+                        kind = 'cat'
+            if kind == 'aavso':
+                st = _seq_star(name, ra, dec)
+                if st is None:
+                    kept.append(key)
+                    continue
+                res = aavso_band_values(st, new_band, False, cat_name)
+            elif kind == 'cat' and np.isfinite(ra):
+                cs = _cat_star(ra, dec)
+                if cs is not None and np.isfinite(band_mag(cs, new_band)):
+                    c_ = colour_index(cs, new_band)
+                    res = (round(float(band_mag(cs, new_band)), 3), round(float(c_), 3) if np.isfinite(c_) else 0.0,
+                           src if src.split()[0] in _CAT_TAGS else 'Cat')
+            else:
+                kept.append(key)
+                continue
+            if res is None:
+                missing.append(key)
+                if vars_dict[f"ts_ref_{i}_use"][0].get():
+                    vars_dict[f"ts_ref_{i}_use"][0].set(False)
+                    _ts_band_state['unchecked'].add(i)
+                continue
+            m_, c_, lab_ = res
+            vars_dict[f"ts_ref_{i}_mag"][0].set(round(float(m_), 3))
+            vars_dict[f"ts_ref_{i}_bv"][0].set(round(float(c_), 3))
+            if f"[{src}]" in lbl:
+                if lab_ != src:
+                    vars_dict[f"ts_ref_{i}_coord_label"][0].set(lbl.replace(f"[{src}]", f"[{lab_}]"))
+            else:
+                vars_dict[f"ts_ref_{i}_coord_label"][0].set((lbl + " " if lbl else "") + f"[{lab_}]")
+            if i in _ts_band_state['unchecked'] and i != ts_check_star_idx_var.get():
+                vars_dict[f"ts_ref_{i}_use"][0].set(True)
+                _ts_band_state['unchecked'].discard(i)
+            done += 1
+        # assumed target colour: remembered per band (B-V for V/B, V-R for R, ...)
+        tc = _ts_band_state['target_colour']
+        if old_band:
+            try:
+                tc[old_band] = float(ts_target_bv_var.get())
+            except (tk.TclError, ValueError, NameError):
+                pass
+        note_tc = ""
+        if new_band in tc:
+            ts_target_bv_var.set(tc[new_band])
+        else:
+            from python.transforms import COLOUR_NAME
+            if COLOUR_NAME.get(new_band, 'B-V') != COLOUR_NAME.get(old_band, 'B-V'):
+                note_tc = f" Check the assumed target colour ({COLOUR_NAME.get(new_band, 'B-V')})."
+        msg = f"Comparison stars switched to {new_band}: {done} row(s) updated"
+        if missing:
+            msg += f"; no {new_band} value (row left out): {', '.join(missing)}"
+        if kept:
+            msg += f"; kept as typed in (no source to look up): {', '.join(kept)}"
+        return msg + "." + note_tc
+
+    def _on_ts_band_change(*_):
+        new_band = ts_filter_var.get().upper()
+        old_band = ts_refs_band_var.get().upper()
+        if not new_band or new_band == old_band:
+            return
+        if not any(ts_ref_filled(i) for i in range(TS_MAX_REFS)):
+            ts_refs_band_var.set(new_band)
+            return
+        try:
+            msg = ts_refs_to_band(new_band, old_band)
+            ts_refs_band_var.set(new_band)
+            ts_status_var.set(msg)
+            print(msg)
+        except Exception as e:
+            print(f"Comparison stars not switched to {new_band}: {e}")
+    ts_filter_var.trace_add("write", _on_ts_band_change)
+
     def stored_aavso_sequence(target, cat_name=None):
         """v4.35: stored sequence of target (list of stars) or None - no query."""
         from python import aavso_sequences as _aseq
@@ -5496,39 +5690,14 @@ def run_config_gui(pipeline_callback=None):
                 star_data = next((s for s in stars if s['auid'] == auid), None)
                 if not star_data: continue
                 
-                v_to_use = star_data['V_mag']
-                b_to_use = star_data['B_mag']
-                src_label = "AAVSO"
-                if use_catalog and star_data.get('cat_match'):
-                    v_to_use = star_data['cat_v']
-                    b_to_use = star_data['cat_b']
-                    src_label = cat_name.split()[0] # Short name
                 
-                # v5.7.2: R/I - Cousins Rc/Ic of the AAVSO chart (source AAVSO); the catalogue value of
-                # the matched star if the chart has none (marked) or if the source is the catalogue.
-                # U: catalogue only (AAVSO charts give no U).
+                # v5.7.2 / v5.8: magnitude and colour of the light-curve band (helper aavso_band_values)
                 lc_band = ts_filter_var.get().upper()
-                colour_ = round(b_to_use - v_to_use, 3)
-                if lc_band in ('U', 'R', 'I'):
-                    cat_m = (star_data.get('cat_mags') or {}).get(lc_band, np.nan)
-                    cat_m = float(cat_m) if cat_m is not None else np.nan
-                    chart_m = star_data.get(f'{lc_band}_mag') if lc_band in ('R', 'I') else None
-                    if not use_catalog and chart_m is not None:
-                        band_to_use, src_label = float(chart_m), "AAVSO"
-                        colour_ = round(float(star_data['V_mag']) - band_to_use, 3)          # V-R / V-I of the chart
-                    elif np.isfinite(cat_m):
-                        band_to_use, src_label = cat_m, cat_name.split()[0]
-                        cv_ = star_data.get('cat_v', np.nan)
-                        if lc_band in ('R', 'I') and cv_ is not None and np.isfinite(cv_):
-                            colour_ = round(float(cv_) - cat_m, 3)
-                        if not use_catalog:
-                            src_label += " (no chart value)"
-                    else:
-                        no_band.append(star_data['auid'])
-                        continue
-                else:
-                    # v4.23: B light curves need the B magnitudes of the comparison stars (V and L use V)
-                    band_to_use = b_to_use if lc_band == 'B' else v_to_use
+                bv_ = aavso_band_values(star_data, lc_band, use_catalog, cat_name)
+                if bv_ is None:
+                    no_band.append(star_data['auid'])
+                    continue
+                band_to_use, colour_, src_label = bv_
                 vars_dict[f"ts_ref_{count}_name"][0].set(star_data['auid'])
                 vars_dict[f"ts_ref_{count}_mag"][0].set(band_to_use)
                 vars_dict[f"ts_ref_{count}_bv"][0].set(colour_)       # v5.7.2: colour of the band (V-R for R)
@@ -5545,6 +5714,7 @@ def run_config_gui(pipeline_callback=None):
             
             ts_ref_show_at_least(count)
             tidy_numbers()
+            ts_refs_band_var.set(ts_filter_var.get().upper())     # v5.8: band the rows' values belong to
             left_out = len(selected_items) - count
             ts_status_var.set(f"Imported {count} stars to ensemble ("
                               + ("AAVSO chart values" if not use_catalog else f"catalogue values: {cat_lbl}") + ")."

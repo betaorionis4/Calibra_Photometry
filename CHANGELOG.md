@@ -4,6 +4,26 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.8.1] — 2026-11-30 — Comparison stars follow the light-curve filter
+
+Changed files: `gui.py`, `python/version.py`, `docs/user_manual.md`, `README.md`.
+
+### Background
+Stephan reduces nine Miras with B, V and R frames from the same nights. Selecting the frames by filter already worked (a run uses the checked frames of the *Light Curve Filter*), but the comparison-star values stayed those of the band they were imported for.
+
+### Changed
+- `aavso_band_values()`: the band logic of the AAVSO import (v5.7.2) as one helper; the import uses it.
+- New `ts_refs_to_band()` (trace on the light-curve filter; `vars_dict['ts_refs_band']` = band of the row values, saved with the session): AAVSO rows -> chart value of the new band (catalogue fallback marked), catalogue rows -> catalogue value (one cached query per field), untagged rows (from the FITS Viewer) -> source recognised by comparing with the chart/catalogue value of the old band and tagged, hand-typed rows kept. Rows without a value are switched off for that band and on again later. Assumed target colour remembered per band.
+- Rows sent from the FITS Viewer set the band too.
+
+### Checked
+- Scripted GUI test with the stored TW Cep sequence, offline: 5 AAVSO rows + one viewer-style row + one typed row; V -> R (chart Rc, chart V−R; viewer row -> RefCat2 R, tagged [Cat]; typed row kept) -> B (chart B) -> V (original values); target colour 1.6 (V) / 2.9 (R) remembered; no online query. 10/10 checks.
+- 91 unit tests pass.
+- AAVSO sequences of CM Cas, TW Cep, UW Cep, V0464 Cep, V0475 Cep, V0524 Cas, V0530 Cep, V0727 Cas fetched (with Rc/Ic) and stored with the RefCat2 cross-match.
+- Measured with this version (no code change): Tl_bv of the MWT setup from SA92 (Lum/B/V, Stetson standards) = +0.008 ± 0.017 (72 stars) - the luminance band is almost V.
+
+---
+
 ## [5.8] — 2026-11-29 — Two-band transformation; band in light-curve file names; catalogue value of the image band in the FITS Viewer
 
 New files: `python/two_band.py`, `python/two_band_window.py`. Changed files: `gui.py`, `python/fits_viewer.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
