@@ -910,7 +910,10 @@ def date_label(jds):
 def save_aavso_report(results, output_path, target_name, filter_name, obs_code, 
                       comp_name="ENSEMBLE", comp_mag="na", check_name="na", check_mag="na",
                       trans="NO", software_version=None, comments="na", notes="na", chart="na"):
-    """ Generates a report in AAVSO Extended Format. """
+    """ Generates a report in AAVSO Extended Format.
+    v5.9: a row (dict) may override per observation: 'aavso_filter' (FILT), 'group' (GROUP),
+    'cname'/'cmag', 'kname'/'kmag_ref' (catalogue value of the check star) and 'notes' - used for
+    multi-filter submission files. """
     try:
         def fmt_mag(val, precision=3):
             if val is None or val == "" or str(val).lower() in ("none", "nan"):
@@ -946,20 +949,25 @@ def save_aavso_report(results, output_path, target_name, filter_name, obs_code,
                 mag_str = ("<" if r.get('upper_limit') else "") + f"{r['mag']:.3f}"
                 err_str = f"{r['mag_err']:.4f}" if np.isfinite(r['mag_err']) else "na"
                 date_str = f"{r['hjd']:.5f}"
-                c_mag_str = fmt_mag(comp_mag, 3)
+                c_mag_str = fmt_mag(r.get('cmag', comp_mag), 3)
                 
                 # Use frame-specific measured check magnitude if available, otherwise catalog mag fallback
                 k_val = r.get('check_mag', np.nan)
                 if k_val is None or not isinstance(k_val, (int, float)) or np.isnan(k_val):
-                    k_val = check_mag
+                    k_val = r.get('kmag_ref', check_mag)
                 k_mag_str = fmt_mag(k_val, 3)
                 
-                line = f"{target_name},{date_str},{mag_str},{err_str},{filter_name},{trans},STD,"
+                line = f"{target_name},{date_str},{mag_str},{err_str},{r.get('aavso_filter', filter_name)},{trans},STD,"
                 am = r.get('airmass', np.nan)
                 am_str = f"{am:.3f}" if isinstance(am, (int, float)) and np.isfinite(am) else "na"
-                nf = int(r.get('n_frames', 1) or 1)
-                line_notes = notes + (f" | {nf} frames combined" if nf > 1 else "")
-                line += f"{comp_name},{c_mag_str},{check_name},{k_mag_str},{am_str},na,{chart_val},{line_notes}\n"
+                try:
+                    nf = int(float(r.get('n_frames', 1) or 1))
+                except (TypeError, ValueError):
+                    nf = 1
+                line_notes = r.get('notes', notes) + (f" | {nf} frames combined" if nf > 1 else "")
+                grp = str(r.get('group', 'na') or 'na')[:5]
+                line += (f"{r.get('cname', comp_name)},{c_mag_str},{r.get('kname', check_name)},{k_mag_str},{am_str},"
+                         f"{grp},{chart_val},{line_notes}\n")
                 f.write(line)
         return True
     except Exception as e:

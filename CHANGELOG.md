@@ -4,6 +4,26 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.9] — 2026-11-30 — Multiband Analysis
+
+Changed files: `gui.py`, `python/two_band.py`, `python/two_band_window.py`, `python/time_series.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- **AAVSO submission file** of the multiband analysis (`two_band.submission_report`): the recommended version of every band in one AAVSO Extended file, TRANS=YES, GROUP = night (`night_groups`: points within 0.25 d, label = last 5 digits of the HJD). `save_aavso_report` accepts per-row FILT, GROUP, CNAME/CMAG, KNAME/KMAG and NOTES. The summary says to submit only this file.
+- Light Curves: button **Multiband Analysis** (`on_run_multiband`). For every band of the checked frames (V, B, R, I, U, L): filter switched (comparison values and coefficient follow), light curve run, grouped with *Combine in groups of* (`comb_publish`); then two-band B+V, V+R, V+I with the setup coefficients (CSV, AAVSO, plot per pair); summary window + `multiband_<target>_<dates>.txt` + `plot_<target>_multiband_<dates>.png`; recommended version per band = pair with the smallest median colour error; filter restored.
+- `on_run_ts(on_done=None)`: callback (Tk thread) when a run has finished or could not start - used to chain the runs.
+- `two_band.aavso_reports`, `plot`, `save_plot`, `colour_quality` (moved from / added next to the dialog; the dialog uses them).
+
+### Changed
+- On a filter change the transformation coefficient of the new band is taken from the instrument setup (`_coeff_to_band`); without one and with transformation on it is set to 0 (status note). Before, the previous band's coefficient stayed.
+- Two-band file names contain the pair: `light_curve_<t>_<band>_2band_<pair>_<dates>.csv`, `aavso_<t>_<band>_2band_<pair>_...` (V from B+V and from V+R no longer overwrite each other).
+
+### Checked
+- Scripted GUI test with the real Tk main loop (all CM Cas frames, 6 chart stars, groups of 2, transformation on): grouped V/B/R light curves, two-band B+V and V+R files, AAVSO report, summary file and plot; R run used chart Rc and Tr_vr, B run chart B and Tb_bv; filter restored; no online query; one submission file with B (from B+V), V and R (from V+R), 9 observations, GROUP 61372 (27 Nov, 6 points) and 61373 (28 Nov, 3 points), V values = V from V+R - all checks passed.
+- `test_two_band_transformation` extended (pair in file names, AAVSO report TRANS=YES, plot, submission file: both filters, 5 nights -> 5 groups of 2). 91 tests pass.
+
+---
+
 ## [5.8.2] — 2026-11-30 — Flag for chart values that disagree with the catalogue
 
 Changed files: `gui.py`, `python/version.py` (also `VERSION_DATE` 2026-11-30, shown in *About Calibra*), `docs/user_manual.md`, `README.md`.

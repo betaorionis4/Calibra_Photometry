@@ -150,67 +150,13 @@ class TwoBandWindow(tk.Toplevel):
         self._plot(res, target)
 
     def _aavso(self, res, target):
-        from python.time_series import save_aavso_report, date_label
-        out = []
-        cn = f"{res['pair'][0]}-{res['pair'][1]}"
-        for band in res['pair']:
-            d = res['bands'][band]
-            if not d['rows']:
-                continue
-            ens = [s for s in d['stars'] if s['role'] == 'ensemble']
-            chk = next((s for s in d['stars'] if s['role'] == 'check'), None)
-            safe = target.replace(' ', '_')
-            p = os.path.join(self.out_dir, f"aavso_{safe}_{band}_2band_{date_label([r['hjd'] for r in d['rows']])}.txt")
-            filt = band                     # AAVSO codes B, V, R (= Cousins Rc), I (= Ic)
-            n1, n2, _ = tb.PAIRS[res['pair']]
-            save_aavso_report(d['rows'], p, target, filt, self.obs.get() or "na",
-                              comp_name="ENSEMBLE" if len(ens) > 1 else (ens[0]['name'] if ens else "na"),
-                              comp_mag="na" if len(ens) != 1 else ens[0]['mag_used'],
-                              check_name=chk['name'] if chk else "na", check_mag=chk['mag_used'] if chk else "na",
-                              trans="YES", software_version=self.version,
-                              comments=f"RefCat: {d['meta'].get('reference_catalogue', 'na')} | two-band transformation "
-                                       f"{cn} ({n1}={res['T'][0]:+.3f} {n2}={res['T'][1]:+.3f})",
-                              notes=f"Ensemble of {len(ens)}- " + " ".join(s['name'] for s in ens)
-                                    + f" | target {cn} from the same night",
-                              chart=d['meta'].get('chart', 'na'))
-            out.append(f"AAVSO report: {p}")
-        return out
+        return [f"AAVSO report: {p}" for p in tb.aavso_reports(res, self.out_dir, target, self.obs.get() or "na",
+                                                               self.version).values()]
 
     def _plot(self, res, target):
-        self.fig.clear()
-        p = res['pair']
-        cn = f"{p[0]}-{p[1]}"
-        ax = self.fig.add_subplot(211)
-        ax2 = self.fig.add_subplot(212, sharex=ax)
-        cols = {p[0]: '#1f5fbf', p[1]: '#c0392b'}
-        t0 = None
-        for band in p:
-            rows = res['bands'][band]['rows']
-            if not rows:
-                continue
-            t = np.array([r['hjd'] for r in rows])
-            t0 = t0 if t0 is not None else np.floor(t.min())
-            ax.errorbar(t - t0, [r['mag'] for r in rows], yerr=[r['mag_err'] for r in rows], fmt='o', ms=3,
-                        color=cols[band], label=f"{band} transformed")
-            ax.plot(t - t0, [r['mag_untransformed'] for r in rows], '.', ms=3, color=cols[band], alpha=0.35,
-                    label=f"{band} untransformed")
-            ax2.errorbar(t - t0, [r[cn] for r in rows], yerr=[r['colour_err'] for r in rows], fmt='o', ms=3,
-                         color=cols[band], alpha=0.7, label=f"from {band} points")
-        ax.invert_yaxis()
-        ax.set_ylabel("mag")
-        ax.set_title(f"{target}: two-band transformation {cn}", fontsize=10)
-        ax.legend(fontsize=7, ncol=2)
-        ax.grid(alpha=0.3)
-        ax2.set_ylabel(f"{cn} (target)")
-        ax2.set_xlabel(f"HJD - {t0:.0f}" if t0 is not None else "HJD")
-        ax2.grid(alpha=0.3)
-        ax2.legend(fontsize=7)
-        self.fig.tight_layout()
+        tb.plot(res, target, self.fig)
         self.canvas.draw_idle()
         try:
-            from python.time_series import date_label
-            rows = [r for b in p for r in res['bands'][b]['rows']]
-            self.fig.savefig(os.path.join(self.out_dir, f"plot_{target.replace(' ', '_')}_{p[0]}{p[1]}_2band_"
-                                                        f"{date_label([r['hjd'] for r in rows])}.png"), dpi=120)
+            tb.save_plot(res, target, self.out_dir, self.fig)
         except Exception:
             pass

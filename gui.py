@@ -5534,16 +5534,37 @@ def run_config_gui(pipeline_callback=None):
                     f"for {', '.join(flagged)}")
         return msg + "." + note_tc
 
+    def _coeff_to_band(new_band):
+        '''v5.9: transformation coefficient of the light-curve band from the active instrument setup
+        (before, the coefficient of the previous band stayed in the field). Returns a note.'''
+        try:
+            from python.transforms import setup_coeff, BAND_COEFF
+            setup_ = vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else ""
+            val_, _c = setup_coeff(setup_, new_band)
+            name_ = BAND_COEFF.get(new_band, '?')
+            if val_ is not None:
+                ts_coeff_var.set(round(val_, 4))
+                return f" Coefficient {name_} = {val_:+.4f} (setup)."
+            if ts_do_trans_var.get():
+                ts_coeff_var.set(0.0)
+                return f" No {name_} in setup '{setup_}' - coefficient set to 0."
+        except Exception as e_:
+            print(f"Coefficient not switched: {e_}")
+        return ""
+
     def _on_ts_band_change(*_):
         new_band = ts_filter_var.get().upper()
         old_band = ts_refs_band_var.get().upper()
         if not new_band or new_band == old_band:
             return
+        note_c = _coeff_to_band(new_band) if old_band else ""
         if not any(ts_ref_filled(i) for i in range(TS_MAX_REFS)):
             ts_refs_band_var.set(new_band)
+            if note_c:
+                ts_status_var.set(note_c.strip())
             return
         try:
-            msg = ts_refs_to_band(new_band, old_band)
+            msg = ts_refs_to_band(new_band, old_band) + note_c
             ts_refs_band_var.set(new_band)
             ts_status_var.set(msg)
             print(msg)
@@ -6413,7 +6434,13 @@ def run_config_gui(pipeline_callback=None):
         vars_dict["ts_faint_state"] = faint.get('state') if faint else None
         ts_status_var.set(f"Complete! Results saved." + (f"  ({len(results)} points)" if faint else ""))
 
-    def on_run_ts():
+    def on_run_ts(on_done=None):
+        '''v5.9: on_done(ok) is called (in the Tk thread) when the run has finished or could not start.'''
+        started = _on_run_ts_impl(on_done)
+        if not started and on_done:
+            on_done(False)
+
+    def _on_run_ts_impl(on_done=None):
         selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
         if not selected_iids:
             messagebox.showwarning("No Selection", "Please check at least one FITS file in the File Manager.")
@@ -6585,6 +6612,7 @@ def run_config_gui(pipeline_callback=None):
                 if results:
                     vars_dict["ts_last_run_kind"] = 'faint'          # v5.6
                     ts_publish(results, lc_mode, resolved_ensemble, check_star_data, faint_ctx)
+                    return True
                 else:
                     ts_status_var.set(f"Failed: {msg}")
                 return
@@ -6632,10 +6660,223 @@ def run_config_gui(pipeline_callback=None):
                              'flux_per_second': flux_per_second, 'stack_mode': lc_stack_mode, 'sky_factor': lc_sky_factor}}
                 vars_dict["ts_last_run_kind"] = 'normal'
                 ts_publish(results, lc_mode, resolved_ensemble, check_star_data, faint_ctx)
+                return True
             else:
                 ts_status_var.set(f"Failed: {msg}")
 
-        threading.Thread(target=ts_thread, daemon=True).start()
+        def _ts_thread_done():                      # v5.9: report the end of the run
+            ok = False
+            try:
+                ok = bool(ts_thread())
+            except Exception as e_:
+                print(f"Light curve run failed: {e_}")
+                ts_status_var.set(f"Failed: {e_}")
+            finally:
+                if on_done:
+                    root.after(0, lambda: on_done(ok))
+
+        threading.Thread(target=_ts_thread_done, daemon=True).start()
+        return True
+    def on_run_multiband():
+        """v5.9: one click for multiband data (e.g. Miras in B, V, R): a light curve of every band of the
+        checked frames (comparison stars and coefficient follow the band), grouped as set in 'Combine
+        Frames', then the two-band transformations B+V, V+R, V+I and a summary window."""
+        from python.faint_target import groups_consecutive
+        if (ts_lc_mode_var.get() or 'calibrated') != 'calibrated':
+            messagebox.showinfo("Multiband Analysis", "The multiband analysis needs the mode 'Calibrated magnitudes'.")
+            return
+        if not any(ts_ref_filled(i) for i in range(TS_MAX_REFS)):
+            messagebox.showinfo("Multiband Analysis", "Select the comparison stars first (e.g. 'Get AAVSO Ref Stars').")
+            return
+        counts = {}
+        for iid in tree.get_children():
+            if tree.item(iid, 'values')[0] != '[X]':
+                continue
+            f_ = str(loaded_files[int(iid)]['filter']).upper()
+            b_ = lband_of(f_)
+            if b_:
+                counts[b_] = counts.get(b_, 0) + 1
+        order = ['V', 'B', 'R', 'I', 'U', 'L']
+        bands = [b for b in order if b in counts]
+        if not bands:
+            messagebox.showinfo("Multiband Analysis", "No checked frames with a recognised filter (U B V R I L).")
+            return
+        try:
+            group = max(1, int(ts_faint_group_var.get()))
+        except (tk.TclError, ValueError):
+            group = 1
+        pairs = [(a_, b_) for a_, b_ in (('B', 'V'), ('V', 'R'), ('V', 'I')) if a_ in counts and b_ in counts]
+        text = (f"Target: {ts_target_name_var.get()}\n\nLight curves: " + ", ".join(f"{b} ({counts[b]} frames)" for b in bands)
+                + (f"\nGrouping: {group} consecutive frames per point" if group > 1 else "\nGrouping: none (single frames)")
+                + ("\nFaint-target method (fixed position)" if ts_faint_var.get() else "")
+                + ("\nTwo-band transformations: " + ", ".join(f"{a_}+{b_}" for a_, b_ in pairs) if pairs
+                   else "\nNo two-band transformation possible (needs V and B, R or I)")
+                + "\n\nContinue?")
+        if not messagebox.askyesno("Multiband Analysis", text):
+            return
+        state = {'bands': bands, 'i': 0, 'csv': {}, 'csv_single': {}, 'failed': [], 'orig': ts_filter_var.get(),
+                 'group': group, 'pairs': pairs, 'counts': counts}
+        cancel_event.clear()
+
+        def next_band():
+            if state['i'] >= len(bands) or cancel_event.is_set():
+                finish()
+                return
+            b = bands[state['i']]
+            ts_filter_var.set(b)                         # comparison stars and coefficient follow (v5.8.1 / v5.9)
+            root.update_idletasks()
+            on_run_ts(on_done=lambda ok, b=b: band_done(b, ok))
+            ts_status_var.set(f"Multiband {state['i'] + 1}/{len(bands)}: light curve {b} ...")
+
+        def band_done(b, ok):
+            if ok:
+                state['csv_single'][b] = vars_dict.get("ts_last_csv_path")
+                state['csv'][b] = state['csv_single'][b]
+                st_ = vars_dict.get("ts_comb_state")
+                if group > 1 and vars_dict.get("ts_last_run_kind") == 'normal' and st_:
+                    try:
+                        st_['groups'] = [{'idx': g, 'faint': False} for g in groups_consecutive(st_['frames'], group)]
+                        comb_publish(st_)
+                        state['csv'][b] = vars_dict.get("ts_last_csv_path")
+                    except Exception as e_:
+                        print(f"Multiband: grouping of {b} failed: {e_}")
+            else:
+                state['failed'].append(b)
+            state['i'] += 1
+            root.after(50, next_band)
+
+        def finish():
+            import re
+            from python import two_band as tb
+            try:
+                ts_filter_var.set(state['orig'])
+            except tk.TclError:
+                pass
+            target = ts_target_name_var.get().strip() or 'target'
+            setup_ = vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else ""
+            lines = [f"Multiband analysis of {target} - Calibra {APP_VERSION}", ""]
+            for b in bands:
+                if b in state['csv']:
+                    try:
+                        n_ = len(tb.read_lc(state['csv'][b])['rows'])
+                    except Exception:
+                        n_ = '?'
+                    lines.append(f"{b}: {counts[b]} frames -> {n_} points   {os.path.basename(state['csv'][b])}")
+                else:
+                    lines.append(f"{b}: FAILED (see the messages / status line)")
+            results = {}
+            for a_, b_ in pairs:
+                if a_ not in state['csv'] or b_ not in state['csv']:
+                    continue
+                lines.append("")
+                try:
+                    res = tb.solve(tb.read_lc(state['csv'][a_]), tb.read_lc(state['csv'][b_]), setup=setup_, window=0.5)
+                    files_ = tb.write(res, paths.OUTPUT_DIR, target)
+                    rep_ = tb.aavso_reports(res, paths.OUTPUT_DIR, target, ts_obs_var.get(), APP_VERSION)
+                    png_ = tb.save_plot(res, target, paths.OUTPUT_DIR)
+                    results[(a_, b_)] = res
+                    lines += tb.summary_lines(res)
+                    lines += [f"  files: " + ", ".join(os.path.basename(x) for x in list(files_.values()) + list(rep_.values()) + [png_])]
+                except Exception as e_:
+                    lines.append(f"Two-band {a_}+{b_} not possible: {e_}")
+            # recommended version per band: the pair with the smallest colour error
+            best = {}
+            for pr, res in results.items():
+                q_ = tb.colour_quality(res)
+                for b in pr:
+                    if b not in best or q_ < best[b][1]:
+                        best[b] = (pr, q_)
+            if best:
+                lines += ["", "Recommended transformed light curves (pair with the smallest colour error):"]
+                for b in [x for x in order if x in best]:
+                    pr, q_ = best[b]
+                    lines.append(f"  {b}: from {pr[0]}+{pr[1]} (median colour error {q_:.3f})")
+            for b in bands:
+                if b not in best and b in state['csv']:
+                    lines.append(f"  {b}: no two-band partner - light curve with the assumed target colour only")
+            if best:                                     # v5.9: one submission file, GROUP = night
+                try:
+                    sub_, n_sub, used_ = tb.submission_report({b: results[best[b][0]] for b in best}, paths.OUTPUT_DIR,
+                                                              target, ts_obs_var.get(), APP_VERSION)
+                    if sub_:
+                        lines += ["", f"AAVSO submission file ({n_sub} observations, "
+                                      + ", ".join(f"{b} from {p_[0]}+{p_[1]}" for b, p_ in used_.items())
+                                      + ", GROUP = night): " + os.path.basename(sub_),
+                                  "  Submit this file only - the per-pair and single-band AAVSO files contain the same "
+                                  "observations again."]
+                except Exception as e_:
+                    lines.append(f"AAVSO submission file not written: {e_}")
+            # combined plot
+            png_all = None
+            try:
+                from matplotlib.figure import Figure
+                fig = Figure(figsize=(10, 6))
+                ax = fig.add_subplot(211); ax2 = fig.add_subplot(212, sharex=ax)
+                cols = {'U': '#7b3294', 'B': '#1f5fbf', 'V': '#2ca02c', 'R': '#c0392b', 'I': '#8c564b', 'L': '#555555'}
+                t0 = None
+                allrows = []
+                for b in bands:
+                    if b in best:
+                        pr = best[b][0]; rows_ = results[pr]['bands'][b]['rows']
+                        x_, y_, e_ = [r['hjd'] for r in rows_], [r['mag'] for r in rows_], [r['mag_err'] for r in rows_]
+                        lab_ = f"{b} (two-band {pr[0]}+{pr[1]})"
+                    elif b in state['csv']:
+                        rows_ = tb.read_lc(state['csv'][b])['rows']
+                        x_, y_, e_ = [r['hjd'] for r in rows_], [r['mag'] for r in rows_], [r['mag_err'] for r in rows_]
+                        lab_ = f"{b} (single band)"
+                    else:
+                        continue
+                    if not x_:
+                        continue
+                    allrows += x_
+                    t0 = t0 if t0 is not None else np.floor(min(x_))
+                    ax.errorbar(np.array(x_) - t0, y_, yerr=e_, fmt='o', ms=3, color=cols.get(b, 'k'), label=lab_)
+                for pr, res in results.items():
+                    cn_ = f"{pr[0]}-{pr[1]}"
+                    rows_ = [r for b in pr for r in res['bands'][b]['rows']]
+                    if rows_ and t0 is not None:
+                        ax2.errorbar(np.array([r['hjd'] for r in rows_]) - t0, [r[cn_] for r in rows_],
+                                     yerr=[r['colour_err'] for r in rows_], fmt='o', ms=3, label=cn_)
+                ax.invert_yaxis(); ax.set_ylabel("mag"); ax.grid(alpha=0.3); ax.legend(fontsize=7)
+                ax.set_title(f"{target}: multiband analysis", fontsize=10)
+                ax2.set_ylabel("colour"); ax2.grid(alpha=0.3)
+                ax2.set_xlabel(f"HJD - {t0:.0f}" if t0 is not None else "HJD")
+                if results:
+                    ax2.legend(fontsize=7)
+                fig.tight_layout()
+                from python.time_series import date_label
+                safe_ = re.sub(r'[^A-Za-z0-9_.+-]+', '_', target).strip('_') or 'target'
+                tag_ = date_label(allrows) if allrows else 'nodate'
+                png_all = os.path.join(paths.OUTPUT_DIR, f"plot_{safe_}_multiband_{tag_}.png")
+                fig.savefig(png_all, dpi=120)
+                txt_ = os.path.join(paths.OUTPUT_DIR, f"multiband_{safe_}_{tag_}.txt")
+                with open(txt_, 'w', encoding='utf-8') as fh:
+                    fh.write("\n".join(lines) + "\n")
+                lines += ["", f"Summary: {txt_}", f"Plot: {png_all}"]
+            except Exception as e_:
+                print(f"Multiband plot failed: {e_}")
+                fig = None
+            print("\n".join(lines))
+            ts_status_var.set(f"Multiband analysis finished: {len(state['csv'])} band(s), {len(results)} two-band "
+                              f"transformation(s)" + (f"; failed: {', '.join(state['failed'])}" if state['failed'] else "") + ".")
+            vars_dict["ts_multiband_last"] = {'csv': dict(state['csv']), 'pairs': [list(p_) for p_ in results],
+                                             'summary': list(lines), 'plot': png_all}
+            # summary window
+            win = tk.Toplevel(root)
+            win.title(f"Multiband analysis: {target}")
+            win.geometry("1000x820")
+            txtw = tk.Text(win, height=16, font=("Consolas", 9), wrap='word')
+            txtw.pack(fill='x', padx=6, pady=4)
+            txtw.insert('end', "\n".join(lines))
+            if fig is not None:
+                from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+                cv_ = FigureCanvasTkAgg(fig, master=win)
+                cv_.get_tk_widget().pack(fill='both', expand=True)
+                cv_.draw()
+            tk.Button(win, text="Open Output Folder", command=lambda: open_path(paths.output())).pack(pady=4)
+
+        next_band()
+
     # --- Light Curve Generation Button Row ---
     def on_clear_cache():
         from python.time_series import clear_session_cache
@@ -6750,6 +6991,8 @@ def run_config_gui(pipeline_callback=None):
     run_ts_btn = tk.Button(ts_btn_row1, text="Generate Light Curve", command=on_run_ts,
                            bg="#00796b", fg="white", font=("Arial", 11, "bold"), pady=6, width=22)
     run_ts_btn.pack(side=tk.LEFT, padx=8)
+    tk.Button(ts_btn_row1, text="Multiband Analysis", command=on_run_multiband,            # v5.9
+              bg="#00695c", fg="white", font=("Arial", 10, "bold"), pady=6).pack(side=tk.LEFT, padx=4)
 
     ts_open_viewer_btn = tk.Button(ts_btn_row1, text=f"{get_icon('🔍', '')} Open Selected FITS in Viewer".strip(), command=on_open_viewer_button,
                                    bg="#1a3a5f", fg="white", font=("Arial", 10, "bold"), pady=6, padx=10)

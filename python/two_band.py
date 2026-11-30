@@ -287,7 +287,7 @@ def write(res, out_dir, target):
         if not d['rows']:
             continue
         night = date_label([r['hjd'] - 0.0 for r in d['rows']]) if d['rows'] else 'nodate'
-        fn = os.path.join(out_dir, f"light_curve_{safe}_{b}_2band_{night}.csv")
+        fn = os.path.join(out_dir, f"light_curve_{safe}_{b}_2band_{p[0]}{p[1]}_{night}.csv")    # v5.9: pair in the name
         m = d['meta']
         cols = []
         for r in d['rows']:
@@ -309,3 +309,144 @@ def write(res, out_dir, target):
             w.writerows(d['rows'])
         paths_[b] = fn
     return paths_
+
+
+def aavso_reports(res, out_dir, target, obs_code='na', version=''):
+    """AAVSO Extended reports (TRANS=YES) of both bands of a two-band result (v5.9: moved here from the
+    dialog). Returns {band: path}."""
+    from python.time_series import save_aavso_report, date_label
+    p = res['pair']
+    cn = f"{p[0]}-{p[1]}"
+    n1, n2, _ = PAIRS[p]
+    safe = re.sub(r'[^A-Za-z0-9_.+-]+', '_', target).strip('_') or 'target'
+    out = {}
+    for band in p:
+        d = res['bands'][band]
+        if not d['rows']:
+            continue
+        ens = [s for s in d['stars'] if s['role'] == 'ensemble']
+        chk = next((s for s in d['stars'] if s['role'] == 'check'), None)
+        fn = os.path.join(out_dir, f"aavso_{safe}_{band}_2band_{p[0]}{p[1]}_{date_label([r['hjd'] for r in d['rows']])}.txt")
+        save_aavso_report(d['rows'], fn, target, band, obs_code or "na",       # AAVSO codes B, V, R (= Rc), I (= Ic)
+                          comp_name="ENSEMBLE" if len(ens) > 1 else (ens[0]['name'] if ens else "na"),
+                          comp_mag="na" if len(ens) != 1 else ens[0]['mag_used'],
+                          check_name=chk['name'] if chk else "na", check_mag=chk['mag_used'] if chk else "na",
+                          trans="YES", software_version=version,
+                          comments=f"RefCat: {d['meta'].get('reference_catalogue', 'na')} | two-band transformation "
+                                   f"{cn} ({n1}={res['T'][0]:+.3f} {n2}={res['T'][1]:+.3f})",
+                          notes=f"Ensemble of {len(ens)}- " + " ".join(s['name'] for s in ens)
+                                + f" | target {cn} from the same night",
+                          chart=d['meta'].get('chart', 'na'))
+        out[band] = fn
+    return out
+
+
+def plot(res, target, fig):
+    """Both bands (transformed and untransformed) and the target colour into a matplotlib Figure."""
+    fig.clear()
+    p = res['pair']
+    cn = f"{p[0]}-{p[1]}"
+    ax = fig.add_subplot(211)
+    ax2 = fig.add_subplot(212, sharex=ax)
+    cols = {p[0]: '#1f5fbf', p[1]: '#c0392b'}
+    t0 = None
+    for band in p:
+        rows = res['bands'][band]['rows']
+        if not rows:
+            continue
+        t = np.array([r['hjd'] for r in rows])
+        t0 = t0 if t0 is not None else np.floor(t.min())
+        ax.errorbar(t - t0, [r['mag'] for r in rows], yerr=[r['mag_err'] for r in rows], fmt='o', ms=3,
+                    color=cols[band], label=f"{band} transformed")
+        ax.plot(t - t0, [r['mag_untransformed'] for r in rows], '.', ms=3, color=cols[band], alpha=0.35,
+                label=f"{band} untransformed")
+        ax2.errorbar(t - t0, [r[cn] for r in rows], yerr=[r['colour_err'] for r in rows], fmt='o', ms=3,
+                     color=cols[band], alpha=0.7, label=f"from {band} points")
+    ax.invert_yaxis()
+    ax.set_ylabel("mag")
+    ax.set_title(f"{target}: two-band transformation {cn}", fontsize=10)
+    ax.legend(fontsize=7, ncol=2)
+    ax.grid(alpha=0.3)
+    ax2.set_ylabel(f"{cn} (target)")
+    ax2.set_xlabel(f"HJD - {t0:.0f}" if t0 is not None else "HJD")
+    ax2.grid(alpha=0.3)
+    ax2.legend(fontsize=7)
+    fig.tight_layout()
+    return fig
+
+
+def save_plot(res, target, out_dir, fig=None):
+    """PNG of plot() in out_dir; returns the path."""
+    from python.time_series import date_label
+    if fig is None:
+        from matplotlib.figure import Figure
+        fig = Figure(figsize=(9, 5))
+        plot(res, target, fig)
+    p = res['pair']
+    rows = [r for b in p for r in res['bands'][b]['rows']]
+    safe = re.sub(r'[^A-Za-z0-9_.+-]+', '_', target).strip('_') or 'target'
+    fn = os.path.join(out_dir, f"plot_{safe}_{p[0]}{p[1]}_2band_{date_label([r['hjd'] for r in rows])}.png")
+    fig.savefig(fn, dpi=120)
+    return fn
+
+
+def colour_quality(res):
+    """Median error of the target colour over all transformed points (smaller = better partner band)."""
+    e = [r['colour_err'] for b in res['pair'] for r in res['bands'][b]['rows'] if np.isfinite(r.get('colour_err', np.nan))]
+    return float(np.median(e)) if e else np.inf
+
+
+def night_groups(times, gap=0.25):
+    """AAVSO GROUP label per time: points closer than `gap` days in time form one group (one night);
+    label = integer part of the group's first HJD, last 5 digits (e.g. 61372 for HJD 2461372.34)."""
+    order = np.argsort(times)
+    labels = [None] * len(times)
+    start, prev = None, None
+    for i in order:
+        t = times[i]
+        if prev is None or t - prev > gap:
+            start = t
+        labels[i] = f"{int(np.floor(start)) % 100000:05d}"
+        prev = t
+    return labels
+
+
+def submission_report(chosen, out_dir, target, obs_code='na', version='', gap=0.25):
+    """v5.9: ONE AAVSO Extended file with the recommended transformed light curve of every band.
+    chosen: {band: two-band result to take that band from}. GROUP links the points of all bands of one
+    night (multi-filter set). Returns (path, number of rows, {band: pair})."""
+    from python.time_series import save_aavso_report, date_label
+    rows, used, comments = [], {}, []
+    chart = 'na'
+    for band, res in chosen.items():
+        d = res['bands'][band]
+        p = res['pair']
+        n1, n2, _ = PAIRS[p]
+        ens = [s for s in d['stars'] if s['role'] == 'ensemble']
+        chk = next((s for s in d['stars'] if s['role'] == 'check'), None)
+        chart = d['meta'].get('chart') or chart
+        used[band] = p
+        comments.append(f"{band} from {p[0]}+{p[1]} ({n1}={res['T'][0]:+.3f} {n2}={res['T'][1]:+.3f})")
+        for r in d['rows']:
+            rr = dict(r)
+            rr.update(aavso_filter=band,
+                      cname="ENSEMBLE" if len(ens) > 1 else (ens[0]['name'] if ens else "na"),
+                      cmag="na" if len(ens) != 1 else ens[0]['mag_used'],
+                      kname=chk['name'] if chk else "na", kmag_ref=chk['mag_used'] if chk else "na",
+                      notes=f"Ensemble of {len(ens)}- " + " ".join(s['name'] for s in ens)
+                            + f" | two-band {p[0]}-{p[1]}, target colour from the same night")
+            rows.append(rr)
+    if not rows:
+        return None, 0, used
+    rows.sort(key=lambda r: r['hjd'])
+    for r, g in zip(rows, night_groups([r['hjd'] for r in rows], gap)):
+        r['group'] = g
+    safe = re.sub(r'[^A-Za-z0-9_.+-]+', '_', target).strip('_') or 'target'
+    fn = os.path.join(out_dir, f"aavso_{safe}_multiband_submission_{date_label([r['hjd'] for r in rows])}.txt")
+    b0 = next(iter(chosen))
+    meta0 = chosen[b0]['bands'][b0]['meta']
+    save_aavso_report(rows, fn, target, 'V', obs_code or 'na', trans="YES", software_version=version,
+                      comments=f"RefCat: {meta0.get('reference_catalogue', 'na')} | two-band transformation: "
+                               + "; ".join(comments) + " | GROUP = night",
+                      chart=chart)
+    return fn, len(rows), used

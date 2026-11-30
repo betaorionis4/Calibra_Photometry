@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.8.2 — 2026-11-30  
+**Version:** 5.9 — 2026-11-30  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,11 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.9 (2026-11-30)
+
+- **Multiband Analysis** (Light Curves): one click runs the light curves of all filters of the checked frames (comparison values and coefficient follow the band), groups them as set in *Combine Frames*, runs the two-band transformations B+V, V+R, V+I, writes one AAVSO submission file with the recommended version of every band (GROUP = night) and shows a summary.
+- The transformation coefficient follows the light-curve filter; two-band file names contain the pair (`_2band_VR_`).
 
 ## What's new in v5.8.2 (2026-11-30)
 

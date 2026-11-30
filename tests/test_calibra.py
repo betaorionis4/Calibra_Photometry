@@ -2202,6 +2202,25 @@ def test_two_band_transformation(tmp_path):
     out = tb.write(res, str(tmp_path), 'X Cep')
     assert set(out) == {'V', 'R'} and all(os.path.exists(p) for p in out.values())
     assert tb.read_lc(out['R'])['band'] == 'R'
+    # v5.9: the pair is part of the file names (V from B+V and from V+R must not overwrite each other)
+    assert all('_2band_VR_' in os.path.basename(p) for p in out.values())
+    reps = tb.aavso_reports(res, str(tmp_path), 'X Cep', 'TEST', '5.9')
+    assert set(reps) == {'V', 'R'} and all('_2band_VR_' in p for p in reps.values())
+    txt = open(reps['R']).read()
+    assert '#TRANS=YES' in txt and ',R,YES,STD,' in txt
+    png = tb.save_plot(res, 'X Cep', str(tmp_path))
+    assert os.path.exists(png) and tb.colour_quality(res) < 1.0
+    # v5.9: one submission file with both bands, GROUP = night
+    sub, n, used = tb.submission_report({'V': res, 'R': res}, str(tmp_path), 'X Cep', 'TEST', '5.9')
+    lines = [l for l in open(sub).read().splitlines() if not l.startswith('#')]
+    assert n == 10 and len(lines) == 10 and used == {'V': ('V', 'R'), 'R': ('V', 'R')}
+    f = [l.split(',') for l in lines]
+    assert {x[4] for x in f} == {'V', 'R'} and all(x[5] == 'YES' for x in f)
+    groups = {x[12] for x in f}
+    assert len(groups) == 5 and all(len(g) == 5 for g in groups)          # 5 nights -> 5 groups
+    for x in f:                                                          # V and R of a night share the group
+        assert sum(1 for y in f if y[12] == x[12]) == 2
+    assert abs(float(f[0][2]) - (V[0] if f[0][4] == 'V' else R[0])) < 1e-3
     # a point without a partner within the window is left out
     fV2 = write(tmp_path / "v2.csv", 'V', np.append(t, t[-1] + 10), np.append(aV, 15.0))
     res2 = tb.solve(tb.read_lc(fV2), tb.read_lc(fR), T=(TV, TR))
