@@ -61,14 +61,24 @@ def read_lc(path):
                 lines.append(ln)
     rows = []
     for r in csv.DictReader(lines):
-        if str(r.get('upper_limit', '')).lower() in ('true', '1', 'yes'):
-            continue
         if str(r.get('lc_mode', 'calibrated') or 'calibrated') != 'calibrated':
+            continue
+        if str(r.get('upper_limit', '')).lower() in ('true', '1', 'yes'):
+            # v5.9.2: upper limits ("fainter than") are kept - mag = the limit, no error; they are
+            # transformed as limits but never used as colour partners
+            lim, t = _f(r.get('mag_limit')), _f(r.get('hjd'))
+            if not (np.isfinite(lim) and np.isfinite(t)):
+                lim = _f(r.get('mag'))
+            if np.isfinite(lim) and np.isfinite(t):
+                r = dict(r)
+                r.update(mag=lim, mag_err=np.nan, hjd=t, upper_limit=True, airmass=_f(r.get('airmass')),
+                         check_mag=_f(r.get('check_mag')))
+                rows.append(r)
             continue
         m, e, t = _f(r.get('mag')), _f(r.get('mag_err')), _f(r.get('hjd'))
         if np.isfinite(m) and np.isfinite(t):
             r = dict(r)
-            r.update(mag=m, mag_err=e if np.isfinite(e) and e > 0 else 0.05, hjd=t,
+            r.update(mag=m, mag_err=e if np.isfinite(e) and e > 0 else 0.05, hjd=t, upper_limit=False,
                      airmass=_f(r.get('airmass')), check_mag=_f(r.get('check_mag')))
             rows.append(r)
     band = (meta.get('filter') or '').upper()
@@ -213,7 +223,8 @@ def solve(lc_a, lc_b, T=None, window=0.5, setup=None):
 
     out = {'pair': pair, 'T': (T1, T2), 'note': note, 'window': window, 'bands': {}}
     for me, oth, sign in ((pair[0], pair[1], 1), (pair[1], pair[0], -1)):
-        d, rows_o = info[me], info[oth]['lc']['rows']
+        d = info[me]
+        rows_o = [r for r in info[oth]['lc']['rows'] if not r.get('upper_limit')]   # limits are no partners
         res, n_out = [], 0
         for r in d['lc']['rows']:
             b_me, s_me = b_of(me)(r), r['mag_err']
@@ -229,6 +240,11 @@ def solve(lc_a, lc_b, T=None, window=0.5, setup=None):
             sX = np.hypot((1 + sign * d['T'] / D) * s_me, d['T'] / D * s_o)
             # error of the run includes the zero point; keep the larger of the two
             sX = max(sX, s_me)
+            ul = bool(r.get('upper_limit'))
+            if ul:
+                # a fainter instrumental magnitude always gives a fainter transformed one (dX/db_me > 0),
+                # so the transformed limit is a valid limit; colour and errors are not defined
+                sX, sC = np.nan, np.nan
             k = r.get('check_mag', np.nan)
             if np.isfinite(k) and np.isfinite(d['check_colour']):
                 cu = d['check']['colour_used'] if np.isfinite(d['check']['colour_used']) else 0.0
@@ -241,7 +257,7 @@ def solve(lc_a, lc_b, T=None, window=0.5, setup=None):
             row.update({'mag': X, 'mag_err': sX, 'mag_untransformed': r['mag'] - d['corr'],
                         'transformation': X - (r['mag'] - d['corr']),
                         f'{pair[0]}-{pair[1]}': C, 'colour_err': sC, 'partner_n': n_o, 'partner_dt_d': dt,
-                        'check_mag': k})
+                        'check_mag': k, 'upper_limit': ul, 'mag_limit': X if ul else np.nan})
             res.append(row)
         out['bands'][me] = {'rows': res, 'n_in': len(d['lc']['rows']), 'n_out': n_out, 'T': d['T'],
                             'cbar': d['cbar'], 'cbar_note': d['cbar_note'], 'T_used': d['T_used'],
@@ -259,15 +275,19 @@ def summary_lines(res):
         d = res['bands'][b]
         L.append(f"  {b}: {len(d['rows'])} of {d['n_in']} points transformed ({d['n_out']} without a {p[1] if b == p[0] else p[0]} "
                  f"point within the window); ensemble mean {cn} = {d['cbar']:.3f} [{d['cbar_note']}]")
-        if d['rows']:
-            tr = np.array([r['transformation'] for r in d['rows']])
-            cc = np.array([r[cn] for r in d['rows']])
+        meas = [r for r in d['rows'] if not r.get('upper_limit')]
+        n_ul = len(d['rows']) - len(meas)
+        if n_ul:
+            L.append(f"     {n_ul} upper limit(s) ('fainter than') transformed as limits")
+        if meas:
+            tr = np.array([r['transformation'] for r in meas])
+            cc = np.array([r[cn] for r in meas])
             L.append(f"     target {cn} {np.min(cc):.2f} .. {np.max(cc):.2f} (median {np.median(cc):.2f}); "
                      f"transformation {np.min(tr):+.3f} .. {np.max(tr):+.3f} mag")
             if d['T_used']:
                 L.append(f"     (the run's own transformation, coefficient {d['T_used']:+.4f}, was removed first)")
     rng = [c for b in p for c in [res['bands'][b]['cbar']]]
-    allc = [r[cn] for b in p for r in res['bands'][b]['rows']]
+    allc = [r[cn] for b in p for r in res['bands'][b]['rows'] if not r.get('upper_limit')]
     if allc and np.median(allc) - max(rng) > 1.5:
         L.append(f"  NOTE: the target is {np.median(allc) - max(rng):.1f} mag redder in {cn} than the comparison stars - "
                  f"the transformation is an extrapolation; the coefficients' colour range and red comparison stars matter.")
@@ -351,7 +371,12 @@ def plot(res, target, fig):
     cols = {p[0]: '#1f5fbf', p[1]: '#c0392b'}
     t0 = None
     for band in p:
-        rows = res['bands'][band]['rows']
+        lims = [r for r in res['bands'][band]['rows'] if r.get('upper_limit')]
+        rows = [r for r in res['bands'][band]['rows'] if not r.get('upper_limit')]
+        if lims:
+            tl = np.array([r['hjd'] for r in lims])
+            t0 = t0 if t0 is not None else np.floor(tl.min())
+            ax.plot(tl - t0, [r['mag'] for r in lims], 'v', ms=6, mfc='none', color=cols[band], label=f"{band} upper limit")
         if not rows:
             continue
         t = np.array([r['hjd'] for r in rows])

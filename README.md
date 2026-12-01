@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.9 — 2026-11-30  
+**Version:** 5.9.2 — 2026-12-01  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,14 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.9.2 (2026-12-01)
+
+- Upper limits ("fainter than") of a faint band are kept in the two-band transformation and written to the AAVSO submission file (before, they were dropped).
+
+## What's new in v5.9.1 (2026-12-01)
+
+- Multiband Analysis: a band whose target S/N per frame is too low (median below 5, adjustable) gets a warning and is measured at a fixed position (faint-target method); the other bands stay centroided.
 
 ## What's new in v5.9 (2026-11-30)
 

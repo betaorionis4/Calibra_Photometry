@@ -2242,3 +2242,32 @@ def test_fits_viewer_catalogue_value_of_image_band():
     assert txt.splitlines() == ['Catalog R: 11.500', 'Catalog V: 12.000']
     assert FitsViewer._cat_mag_lines(_V('V'), star, extra=('V', 'B')).splitlines() == ['Catalog V: 12.000', 'Catalog B: 12.800']
     assert FitsViewer._cat_mag_lines(_V('I'), star).splitlines()[0] == 'Catalog I: N/A'
+
+
+def test_two_band_upper_limits(tmp_path):
+    """v5.9.2: upper limits of a band are kept, transformed as limits (never used as colour partners)
+    and written as '<mag' to the submission file."""
+    from python import two_band as tb
+
+    def write(path, band, rows):
+        lines = ["# test", f"# target=X, target_ra=0, target_dec=0, filter={band}, mode=calibrated, target_colour=0, "
+                 "transformation=NO, coefficient=0.0, chart=na, reference_catalogue=x",
+                 "# star: ensemble,c1,1.0,70.0,11.0,AAVSO,0.6,id,,11.6,11.0,10.5,,x,0.1",
+                 "# star: ensemble,c2,1.0,70.1,12.0,AAVSO,1.4,id,,13.4,12.0,10.7,,x,0.1",
+                 "file,hjd,mag,mag_err,upper_limit,mag_limit,airmass"]
+        lines += [f"f{i},{t},{m},{e},{ul},{lim},1.2" for i, (t, m, e, ul, lim) in enumerate(rows)]
+        path.write_text("\n".join(lines) + "\n")
+        return str(path)
+    fB = write(tmp_path / "b.csv", 'B', [(2461372.30, 18.5, 0.3, False, 'nan'), (2461373.40, 'nan', 'nan', True, 18.08)])
+    fV = write(tmp_path / "v.csv", 'V', [(2461372.31, 16.4, 0.05, False, 'nan'), (2461373.41, 16.4, 0.05, False, 'nan')])
+    B, V = tb.read_lc(fB), tb.read_lc(fV)
+    assert [r['upper_limit'] for r in B['rows']] == [False, True]
+    res = tb.solve(B, V, T=(0.09, 0.018))
+    rb = res['bands']['B']['rows']
+    assert len(rb) == 2 and rb[1]['upper_limit'] and np.isnan(rb[1]['mag_err'])
+    # a fainter instrumental limit gives a fainter transformed limit
+    assert rb[1]['mag_limit'] > 18.08
+    assert len(res['bands']['V']['rows']) == 1          # the limit is no colour partner for V
+    sub, n, _ = tb.submission_report({'B': res, 'V': res}, str(tmp_path), 'X', 'TEST', 'x')
+    body = [l for l in open(sub).read().splitlines() if not l.startswith('#')]
+    assert any(',<' in l and ',B,' in l and ',na,' in l for l in body) and n == 3

@@ -4,5 +4,5 @@ Used by the About tab, the window title, AAVSO reports (#SOFTWARE), saved plot
 metadata and pyproject.toml. When releasing a new version: change both values
 here and add the entry to CHANGELOG.md.
 """
-__version__ = "5.9"
-VERSION_DATE = "2026-11-30"
+__version__ = "5.9.2"
+VERSION_DATE = "2026-12-01"

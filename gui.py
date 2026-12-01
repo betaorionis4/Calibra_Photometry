@@ -4789,6 +4789,18 @@ def run_config_gui(pipeline_callback=None):
                   "star is too faint. Faint-target run: all groups sum the fixed-position fluxes. Time of a combined point = "
                   "middle between the start of the first and the end of the last exposure.").grid(
         row=2, column=0, columnspan=8, sticky=tk.W, padx=10, pady=(0, 4))
+    # v5.9.1: Multiband Analysis - bands too faint for centroiding are measured at a fixed position
+    ts_mb_faint_var = tk.BooleanVar(value=True)
+    vars_dict["ts_mb_faint_auto"] = (ts_mb_faint_var, bool)
+    ts_mb_faint_snr_var = tk.DoubleVar(value=5.0)
+    vars_dict["ts_mb_faint_snr"] = (ts_mb_faint_snr_var, float)
+    _mbf = tk.Frame(lf_ts_comb)
+    _mbf.grid(row=3, column=0, columnspan=8, sticky=tk.W, padx=6, pady=(0, 4))
+    ttk.Checkbutton(_mbf, text="Multiband Analysis: measure a band at a fixed position (faint-target method) when the "
+                    "target's median S/N per frame is below", variable=ts_mb_faint_var).pack(side=tk.LEFT)
+    ttk.Entry(_mbf, textvariable=ts_mb_faint_snr_var, width=4).pack(side=tk.LEFT, padx=2)
+    tk.Label(_mbf, text="(or frames are lost); the other bands are centroided as usual",
+             fg="#555", font=("Arial", 8)).pack(side=tk.LEFT, padx=4)
     def get_coords_ts(mode, name, ra_s, dec_s):
         from astropy.coordinates import SkyCoord
         import astropy.units as u
@@ -6677,6 +6689,12 @@ def run_config_gui(pipeline_callback=None):
 
         threading.Thread(target=_ts_thread_done, daemon=True).start()
         return True
+    def _mb_snr():
+        try:
+            return max(0.0, float(ts_mb_faint_snr_var.get()))
+        except (tk.TclError, ValueError):
+            return 5.0
+
     def on_run_multiband():
         """v5.9: one click for multiband data (e.g. Miras in B, V, R): a light curve of every band of the
         checked frames (comparison stars and coefficient follow the band), grouped as set in 'Combine
@@ -6708,14 +6726,18 @@ def run_config_gui(pipeline_callback=None):
         pairs = [(a_, b_) for a_, b_ in (('B', 'V'), ('V', 'R'), ('V', 'I')) if a_ in counts and b_ in counts]
         text = (f"Target: {ts_target_name_var.get()}\n\nLight curves: " + ", ".join(f"{b} ({counts[b]} frames)" for b in bands)
                 + (f"\nGrouping: {group} consecutive frames per point" if group > 1 else "\nGrouping: none (single frames)")
-                + ("\nFaint-target method (fixed position)" if ts_faint_var.get() else "")
+                + ("\nFaint-target method (fixed position) for all bands" if ts_faint_var.get() else
+                   (f"\nBands with a median target S/N per frame below {_mb_snr():g} (or lost frames): measured again at a "
+                    f"fixed position (upper limit when S/N < {_faint_params()['snr_limit']:g})" if ts_mb_faint_var.get()
+                    else f"\nBands with a median target S/N per frame below {_mb_snr():g}: warning only"))
                 + ("\nTwo-band transformations: " + ", ".join(f"{a_}+{b_}" for a_, b_ in pairs) if pairs
                    else "\nNo two-band transformation possible (needs V and B, R or I)")
                 + "\n\nContinue?")
         if not messagebox.askyesno("Multiband Analysis", text):
             return
         state = {'bands': bands, 'i': 0, 'csv': {}, 'csv_single': {}, 'failed': [], 'orig': ts_filter_var.get(),
-                 'group': group, 'pairs': pairs, 'counts': counts}
+                 'group': group, 'pairs': pairs, 'counts': counts, 'faint': {}, 'faint_redo': None,
+                 'faint_was': bool(ts_faint_var.get())}
         cancel_event.clear()
 
         def next_band():
@@ -6729,6 +6751,33 @@ def run_config_gui(pipeline_callback=None):
             ts_status_var.set(f"Multiband {state['i'] + 1}/{len(bands)}: light curve {b} ...")
 
         def band_done(b, ok):
+            if state['faint_redo'] == b:                 # v5.9.1: fixed-position re-run of a faint band finished
+                state['faint_redo'] = None
+                ts_faint_var.set(state['faint_was'])
+                if ok:
+                    state['csv'][b] = vars_dict.get("ts_last_csv_path")
+                    state['faint'][b]['file'] = state['csv'][b]
+                else:
+                    state['faint'][b]['file'] = None
+                state['i'] += 1
+                root.after(50, next_band)
+                return
+            if ok and not state['faint_was'] and vars_dict.get("ts_last_run_kind") == 'normal':
+                fr_ = (vars_dict.get("ts_comb_state") or {}).get('frames') or []
+                sn_ = [float(r.get('snr', np.nan)) for r in fr_]
+                sn_ = [x for x in sn_ if np.isfinite(x)]
+                med_ = float(np.median(sn_)) if sn_ else 0.0
+                lost_ = max(0, counts[b] - len(fr_))
+                if med_ < _mb_snr() or (lost_ and med_ < 2 * _mb_snr()):
+                    state['faint'][b] = {'median_snr': med_, 'lost': lost_, 'n': counts[b],
+                                         'normal': vars_dict.get("ts_last_csv_path"), 'file': None}
+                    if ts_mb_faint_var.get():
+                        state['csv_single'][b] = vars_dict.get("ts_last_csv_path")
+                        state['faint_redo'] = b
+                        ts_faint_var.set(True)
+                        ts_status_var.set(f"Multiband: {b} too faint (median S/N {med_:.1f}) - measuring at a fixed position ...")
+                        root.after(50, lambda: on_run_ts(on_done=lambda ok2, b=b: band_done(b, ok2)))
+                        return
             if ok:
                 state['csv_single'][b] = vars_dict.get("ts_last_csv_path")
                 state['csv'][b] = state['csv_single'][b]
@@ -6764,6 +6813,20 @@ def run_config_gui(pipeline_callback=None):
                     lines.append(f"{b}: {counts[b]} frames -> {n_} points   {os.path.basename(state['csv'][b])}")
                 else:
                     lines.append(f"{b}: FAILED (see the messages / status line)")
+            for b, fi_ in state['faint'].items():        # v5.9.1: warnings for faint bands
+                why_ = f"median target S/N per frame {fi_['median_snr']:.1f}" + (
+                    f", {fi_['lost']} of {fi_['n']} frame(s) without a measurement (negative net flux)" if fi_['lost'] else "")
+                lines.append(f"WARNING {b}: {why_} - too faint for the centroided method (the aperture drifts onto noise "
+                             f"and frames with negative flux are lost, both make the point too bright).")
+                if fi_.get('file'):
+                    lines.append(f"  -> {b} measured at a fixed position (faint-target method, groups of "
+                                 f"{_faint_params()['group']}, upper limit when S/N < {_faint_params()['snr_limit']:g}): "
+                                 f"{os.path.basename(fi_['file'])}; this version is used below.")
+                elif ts_mb_faint_var.get():
+                    lines.append(f"  -> the fixed-position run of {b} failed; the centroided version is used - treat it with care.")
+                else:
+                    lines.append(f"  -> switch on 'measure a band at a fixed position' (box Combine Frames) or run {b} with "
+                                 f"'Faint target'; the centroided version is used below - treat it with care.")
             results = {}
             for a_, b_ in pairs:
                 if a_ not in state['csv'] or b_ not in state['csv']:

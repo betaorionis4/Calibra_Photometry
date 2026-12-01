@@ -4,6 +4,35 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.9.2] — 2026-12-01 — Upper limits in the two-band transformation
+
+Changed files: `python/two_band.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Fixed
+- `two_band.read_lc` skipped upper-limit rows, so a limit of a faint band (e.g. UW Cep B on 28 Nov, S/N 1.4 with 'Upper limit when S/N <' 2) was in the single-band AAVSO file but missing from the two-band files and the multiband submission file. Limits are now read (mag = limit, no error), transformed like a measurement (dX/db > 0, so the transformed limit is valid), marked `upper_limit` / `mag_limit` and written as `<mag` (MERR na); they are never used as colour partners. Measured rows get `upper_limit=False` (the CSV text 'False' is no longer taken as true). Summary counts the limits; plots show them as open triangles.
+
+### Checked
+- Real UW Cep files: B 27 Nov 18.630 +- 0.320 (B+V), B 28 Nov `<18.149` (transformed limit, GROUP 61373) in the submission file; V from B+V only from the measured B.
+- `test_two_band_upper_limits`; 92 tests pass.
+
+---
+
+## [5.9.1] — 2026-12-01 — Faint bands in the Multiband Analysis
+
+Changed files: `gui.py`, `python/version.py`, `docs/user_manual.md`, `README.md`.
+
+### Background
+V0524 Cas in B (S/N 1-2 per frame): on 44 empty sky positions the centroided Light Curves run gave a point in 71 % of the frames (S/N >= 2 in 15 %) - the aperture drifts onto noise bumps and frames with negative flux are dropped, so a faint band's point is biased bright. Fixed-position fluxes are unbiased (sky S/N mean -0.05, sd 0.91).
+
+### Added
+- Box *Combine Frames*: "Multiband Analysis: measure a band at a fixed position when the target's median S/N per frame is below [5]" (`ts_mb_faint_auto`, `ts_mb_faint_snr`, saved with the session).
+- `on_run_multiband`: after the normal run of a band, median target S/N per frame and lost frames are checked; below the threshold (or lost frames and median below twice the threshold) the band is run again with *Faint target* on (groups and upper-limit S/N of the Faint Target box), that file is used for the two-band transformations and the submission file, *Faint target* is restored. Summary: WARNING line with the reason and what was done (or a hint when the option is off).
+
+### Checked
+- Scripted GUI test V0524 Cas (all 18 frames, 6 chart stars, groups of 4, upper limit when S/N < 1): B flagged (median S/N 1.1) and measured at a fixed position (27 Nov 19.79 +- 0.47, 4 frames; 28 Nov 19.17 +- 0.53), V and R centroided and grouped, no warning for them; submission file B (B+V), V and R (V+R); Faint target off again - all checks passed. 91 unit tests pass.
+
+---
+
 ## [5.9] — 2026-11-30 — Multiband Analysis
 
 Changed files: `gui.py`, `python/two_band.py`, `python/two_band_window.py`, `python/time_series.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
