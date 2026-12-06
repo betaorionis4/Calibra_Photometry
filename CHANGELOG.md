@@ -4,6 +4,19 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.9.3] — 2026-12-06 — Fix: comma in the notes of AAVSO submission files
+
+Changed files: `python/time_series.py`, `python/two_band.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Fixed
+- AAVSO rejected the multiband submission file: "Length of names argument (15) does not match number of table columns (16)". The note written by `two_band.submission_report` ("two-band B-V, target colour from the same night") contained a comma, the field delimiter. The note now uses a semicolon, and `save_aavso_report` cleans every text field (target name, filter, CNAME, CMAG, KNAME, KMAG, GROUP, CHART, NOTES: comma -> semicolon, line breaks -> space), so no text can break the format again.
+- Stephan's three submission files (UW Cep, TW Cep, V0524 Cas, 27-28 Nov) repaired in place (only that comma replaced; backups kept).
+
+### Checked
+- `test_aavso_report_no_commas_in_fields` (commas in name, notes, comparison name, chart; upper limit): every data line has 15 fields. 93 tests pass.
+
+---
+
 ## [5.9.2] — 2026-12-01 — Upper limits in the two-band transformation
 
 Changed files: `python/two_band.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

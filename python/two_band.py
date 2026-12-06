@@ -459,7 +459,7 @@ def submission_report(chosen, out_dir, target, obs_code='na', version='', gap=0.
                       cmag="na" if len(ens) != 1 else ens[0]['mag_used'],
                       kname=chk['name'] if chk else "na", kmag_ref=chk['mag_used'] if chk else "na",
                       notes=f"Ensemble of {len(ens)}- " + " ".join(s['name'] for s in ens)
-                            + f" | two-band {p[0]}-{p[1]}, target colour from the same night")
+                            + f" | two-band {p[0]}-{p[1]}; target colour from the same night")
             rows.append(rr)
     if not rows:
         return None, 0, used

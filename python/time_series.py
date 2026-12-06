@@ -933,7 +933,13 @@ def save_aavso_report(results, output_path, target_name, filter_name, obs_code,
             f.write(f"#COMMENTS={comments}\n")
             f.write("#NAME,DATE,MAG,MERR,FILT,TRANS,MTYPE,CNAME,CMAG,KNAME,KMAG,AMASS,GROUP,CHART,NOTES\n")
             
-            chart_val = chart if chart and str(chart).strip() else "na"
+            # v5.9.3: the delimiter is a comma - no text field may contain one (AAVSO rejects the file:
+            # 'Length of names argument (15) does not match number of table columns (16)')
+            def txt(v):
+                v = str(v if v is not None else "na").replace(",", ";").replace("\n", " ").replace("\r", " ").strip()
+                return v or "na"
+            target_name = txt(target_name)
+            chart_val = txt(chart if chart and str(chart).strip() else "na")
 
             for r in results:
                 # v4.44: upper limit ("fainter than") of a faint-target point -> "<mag", MERR na
@@ -957,17 +963,17 @@ def save_aavso_report(results, output_path, target_name, filter_name, obs_code,
                     k_val = r.get('kmag_ref', check_mag)
                 k_mag_str = fmt_mag(k_val, 3)
                 
-                line = f"{target_name},{date_str},{mag_str},{err_str},{r.get('aavso_filter', filter_name)},{trans},STD,"
+                line = f"{target_name},{date_str},{mag_str},{err_str},{txt(r.get('aavso_filter', filter_name))},{trans},STD,"
                 am = r.get('airmass', np.nan)
                 am_str = f"{am:.3f}" if isinstance(am, (int, float)) and np.isfinite(am) else "na"
                 try:
                     nf = int(float(r.get('n_frames', 1) or 1))
                 except (TypeError, ValueError):
                     nf = 1
-                line_notes = r.get('notes', notes) + (f" | {nf} frames combined" if nf > 1 else "")
-                grp = str(r.get('group', 'na') or 'na')[:5]
-                line += (f"{r.get('cname', comp_name)},{c_mag_str},{r.get('kname', check_name)},{k_mag_str},{am_str},"
-                         f"{grp},{chart_val},{line_notes}\n")
+                line_notes = txt(str(r.get('notes', notes)) + (f" | {nf} frames combined" if nf > 1 else ""))
+                grp = txt(str(r.get('group', 'na') or 'na')[:5])
+                line += (f"{txt(r.get('cname', comp_name))},{txt(c_mag_str)},{txt(r.get('kname', check_name))},{txt(k_mag_str)},"
+                         f"{am_str},{grp},{chart_val},{line_notes}\n")
                 f.write(line)
         return True
     except Exception as e:

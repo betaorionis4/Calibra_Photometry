@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.9.2 — 2026-12-01  
+**Version:** 5.9.3 — 2026-12-06  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,10 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.9.3 (2026-12-06)
+
+- Fix: the AAVSO multiband submission file had a comma in the notes (16 instead of 15 columns) and was rejected by AAVSO. All text fields of AAVSO files are now cleaned (commas -> semicolons).
 
 ## What's new in v5.9.2 (2026-12-01)
 

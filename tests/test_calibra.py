@@ -2271,3 +2271,17 @@ def test_two_band_upper_limits(tmp_path):
     sub, n, _ = tb.submission_report({'B': res, 'V': res}, str(tmp_path), 'X', 'TEST', 'x')
     body = [l for l in open(sub).read().splitlines() if not l.startswith('#')]
     assert any(',<' in l and ',B,' in l and ',na,' in l for l in body) and n == 3
+
+
+def test_aavso_report_no_commas_in_fields(tmp_path):
+    """v5.9.3: AAVSO rejected a submission file because a note contained a comma (16 columns instead
+    of 15). Every text field is cleaned; every data line has exactly 15 fields."""
+    from python.time_series import save_aavso_report
+    rows = [{'hjd': 2461372.3, 'mag': 12.3, 'mag_err': 0.02, 'airmass': 1.2, 'notes': 'two-band B-V, target colour',
+             'cname': 'A,B', 'group': '61372'},
+            {'hjd': 2461373.4, 'mag': np.nan, 'mag_err': np.nan, 'upper_limit': True, 'mag_limit': 18.1, 'n_frames': '2'}]
+    p = str(tmp_path / 'r.txt')
+    save_aavso_report(rows, p, 'X, Cep', 'B', 'TEST', notes='a, b', chart='X1,2', trans='YES')
+    data = [l for l in open(p).read().splitlines() if not l.startswith('#')]
+    assert len(data) == 2 and all(l.count(',') == 14 for l in data)
+    assert data[0].startswith('X; Cep,') and 'target colour' in data[0] and ',<18.100,na,' in data[1]
