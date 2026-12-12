@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.13 — 2026-12-12  
+**Version:** 5.13.1 — 2026-12-12  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,10 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.13.1 (2026-12-12)
+
+- Cluster CMD faster: the robust main-sequence fit takes about 1 s instead of up to a minute (M45, 646 stars: 69 s before); fits are reused when cuts are switched back and forth; cached member lists of a larger circle are reused.
 
 ## What's new in v5.13 (2026-12-12)
 

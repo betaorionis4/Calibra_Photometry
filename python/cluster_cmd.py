@@ -787,6 +787,23 @@ def fetch_members(ra, dec, radius_arcmin, source='HR23', refresh=False, log=prin
     if os.path.exists(fn) and not refresh:
         log(f"Members from the cache: {os.path.basename(fn)}")
         return read_member_file(fn), fn
+    if not refresh:                     # v5.13.1: a cached list of a larger circle that covers this one
+        import glob as _glob
+        import re as _re
+        best = None
+        for f_ in _glob.glob(os.path.join(_cache_dir(), f"members_{source}_*.csv")):
+            m_ = _re.match(rf"members_{source}_(-?[0-9.]+)_([-+][0-9.]+)_([0-9.]+)\.csv$", os.path.basename(f_))
+            if not m_:
+                continue
+            r0, d0, R0 = (float(x) for x in m_.groups())
+            if ang_sep_arcmin(ra, dec, r0, d0) + radius_arcmin <= R0 + 0.05 and (best is None or R0 < best[1]):
+                best = (f_, R0)
+        if best:
+            mem = [m for m in read_member_file(best[0])
+                   if ang_sep_arcmin(ra, dec, m['ra'], m['dec']) <= radius_arcmin]
+            log(f"Members from the cache (larger circle): {os.path.basename(best[0])}, {len(mem)} within "
+                f"{radius_arcmin:g}'")
+            return mem, best[0]
 
     def q(kw):
         from astroquery.vizier import Vizier
@@ -1139,13 +1156,17 @@ def _location(r, clip, estimator):
     the median in a window symmetric about it - robust against one-sided contamination (field stars
     below the sequence, binaries above it)."""
     if estimator == 'mode' and len(r) >= 8:
-        h = 0.12                                                   # smoothing (mag)
+        h, bw = 0.12, 0.01                                         # smoothing (mag), bin width
         lo_, hi_ = np.percentile(r, 1) - 3 * h, np.percentile(r, 99) + 3 * h
-        g = np.arange(lo_, hi_ + 0.01, 0.01)
-        if len(g) > 4000:                                          # absurd spread: fall back
+        nb = int(np.ceil((hi_ - lo_) / bw)) + 1
+        if nb > 4000:                                              # absurd spread: fall back
             return _location(r, clip, 'median')
-        dens = np.exp(-0.5 * ((g[:, None] - r[None, :]) / h) ** 2).sum(axis=1)
-        dm = g[np.argmax(dens)]
+        # v5.13.1: binned histogram convolved with the Gaussian (was: one Gaussian per star and grid point,
+        # 69 s for a fit of 646 stars, now well below 1 s)
+        cnt = np.bincount(np.clip(np.round((r - lo_) / bw).astype(int), 0, nb - 1), minlength=nb)
+        kx = np.arange(-int(4 * h / bw), int(4 * h / bw) + 1) * bw
+        dens = np.convolve(cnt, np.exp(-0.5 * (kx / h) ** 2), mode='same')
+        dm = lo_ + bw * int(np.argmax(dens))
         _location.peak = float(dens.max())                         # stars on the sequence (for the E search)
         core = np.abs(r - dm) <= 0.5
         s = max(1.4826 * np.median(np.abs(r[core] - dm)), 0.05) if core.sum() >= 3 else 0.1

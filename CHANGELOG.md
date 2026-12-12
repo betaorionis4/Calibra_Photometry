@@ -4,6 +4,23 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.13.1] — 2026-12-12 — Cluster CMD speed
+
+Changed files: `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Fixed
+- Robust main-sequence fit slow: the smoothed residual distribution was one Gaussian per star and grid point, for each of 601 reddening values and 100 bootstrap samples - 69 s for M45 (646 stars), redone on every cut change in the GUI thread (window frozen). Now a binned histogram (0.01 mag) convolved with the Gaussian: 1.0 s, same results within ~1 % (M45 members 152 -> 150 pc, NGC 7790 members 2,950 -> 2,901 pc).
+
+### Changed
+- GUI: fits already done (same measurement, selection, reddening option, estimator, spectral range, sequence file) are reused - switching cuts back and forth is immediate.
+- `fetch_members`: a cached list of the same source whose circle covers the requested one is used and filtered (before: only exactly the same centre and radius, otherwise a new VizieR query with long timeouts while CDS is down).
+
+### Checked
+- Timing M45: select 0.003 s, parallax check < 0.001 s, plot 0.2 s, member list from cache 0.00 s, fit median 0.6 s, robust 1.0 s (before 69 s).
+- `test_cluster_cmd_member_cache_and_fit_speed`; 100 tests pass.
+
+---
+
 ## [5.13] — 2026-12-12 — PSF photometry for globular clusters; robust main-sequence fit
 
 Changed files: `python/psf_phot.py` (new), `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

@@ -576,9 +576,23 @@ def build(parent, root, vars_dict, hooks):
             seq = cc.read_sequence(seqfile_var.get().strip() or None)
             mb = i['band1'] if magband_var.get() == 'blue' else i['band2']
             rng = (sptlo_var.get().strip(), spthi_var.get().strip())
-            fit = cc.fit_main_sequence(st['stars'], st['mask'], i['band1'], i['band2'], mb, E_fixed=ef, seq=seq,
-                                       estimator='mode' if robust_var.get() else 'median',
-                                       spt_range=rng if any(rng) else None)
+            est = 'mode' if robust_var.get() else 'median'
+            # v5.13.1: fits already done for this measurement and these settings are reused (switching cuts
+            # back and forth, e.g. members only <-> all, is instant)
+            key = (id(st['stars']), np.asarray(st['mask'], bool).tobytes(), i['band1'], i['band2'], mb, ef,
+                   seqfile_var.get().strip(), est, rng)
+            cache = st.setdefault('fit_cache', {})
+            if cache.get('_stars') is not st['stars']:
+                cache.clear(); cache['_stars'] = st['stars']
+            fields = ('C0', 'M_abs', 'eM_abs', 'spt', 'ms_res', 'fit_used')
+            if key in cache:
+                fit, vals = cache[key]
+                for s_, v_ in zip(st['stars'], vals):
+                    s_.update(v_)
+            else:
+                fit = cc.fit_main_sequence(st['stars'], st['mask'], i['band1'], i['band2'], mb, E_fixed=ef,
+                                           seq=seq, estimator=est, spt_range=rng if any(rng) else None)
+                cache[key] = (fit, [{k: s_.get(k) for k in fields if k in s_} for s_ in st['stars']])
         except Exception as e:
             fit_txt.delete('1.0', 'end')
             fit_txt.insert('end', f"Main-sequence fit not possible: {e}")

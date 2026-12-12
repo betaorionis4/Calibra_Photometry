@@ -2544,3 +2544,32 @@ def test_cluster_cmd_robust_fit_field_stars_and_csv(tmp_path):
     assert sum(1 for r in rows[:90] if r['spectral_class']) >= 80
     cc.write_csv(str(p), stars, mask, {'band1': 'B', 'band2': 'V'})         # without a fit: no such columns
     assert 'spectral_class' not in open(p).read()
+
+
+def test_cluster_cmd_member_cache_and_fit_speed(tmp_path, monkeypatch):
+    """v5.13.1: a cached member list of a larger circle is reused (no online query) and filtered to the
+    smaller circle; the robust main-sequence fit of several hundred stars takes seconds, not a minute."""
+    import time
+    from python import cluster_cmd as cc
+    monkeypatch.setattr(cc, '_cache_dir', lambda: str(tmp_path))
+    f = tmp_path / 'members_HR23_10.000_+20.000_10.0.csv'
+    rows = ["cluster,ra,dec,prob,gmag,bp_rp,plx,id"] + [f"X,{10 + dx:.5f},20.0,1.0,12,0.5,1.0,{i}"
+                                                         for i, dx in enumerate((0.0, 0.05, 0.1, 0.15))]
+    f.write_text("\n".join(rows) + "\n")
+
+    def no_query(*a, **k):
+        raise AssertionError("online query although the cache covers the circle")
+    monkeypatch.setattr(cc, '_vizier_query', no_query)
+    mem, p = cc.fetch_members(10.0, 20.0, 5.0, 'HR23', log=lambda *a: None)
+    assert p == str(f) and len(mem) == 2                 # 0 and 3' from the centre; 6' and 8.5' outside
+    rng = np.random.default_rng(2)
+    seq = cc.read_sequence()
+    stars = []
+    for k in range(600):
+        c0 = -0.1 + 1.3 * rng.random()
+        off = 0.0 if k < 200 else 1.0 + 3 * rng.random()
+        stars.append({'C': c0 + 0.1, 'X2': float(np.interp(c0, seq['bv'], seq['mv'])) + 8.0 + 0.33 + off,
+                      'X1': np.nan, 'eX2': 0.02, 'eX1': 0.02, 'eC': 0.02})
+    t0 = time.time()
+    fit = cc.fit_main_sequence(stars, np.ones(600, bool), 'B', 'V', 'V', estimator='mode')
+    assert time.time() - t0 < 10 and abs(fit['dm0'] - 8.0) < 0.15
