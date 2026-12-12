@@ -631,6 +631,8 @@ def run_config_gui(pipeline_callback=None):
             tab_period_outer.tkraise()
         elif tab_name == "aavso":
             tab_aavso_outer.tkraise()
+        elif tab_name == "cluster":
+            tab_cluster_outer.tkraise()
         elif tab_name == "planner":
             tab_planner_outer.tkraise()
             if 'planner_refresh' in vars_dict:
@@ -3049,6 +3051,13 @@ def run_config_gui(pipeline_callback=None):
     aavso_scroll = ScrollableFrame(tab_aavso_outer)
     aavso_scroll.pack(fill="both", expand=True)
     tab_aavso = aavso_scroll.scrollable_frame
+
+    # --- TAB 5c3: Cluster CMD (v5.10, python/cluster_tab.py) ---
+    tab_cluster_outer = ttk.Frame(content_container)
+    tab_cluster_outer.grid(row=0, column=0, sticky="nsew")
+    cluster_scroll = ScrollableFrame(tab_cluster_outer)
+    cluster_scroll.pack(fill="both", expand=True)
+    tab_cluster = cluster_scroll.scrollable_frame
 
     # --- TAB 5d: Observation Planner (v4.37) ---
     tab_planner_outer = ttk.Frame(content_container)
@@ -10234,6 +10243,7 @@ def run_config_gui(pipeline_callback=None):
     create_sidebar_button(f"{get_icon('✨', '')}  Field Variables".strip(), "fieldvars")
     create_sidebar_button(f"{get_icon('〰', '')}  Period Analysis".strip(), "period")
     create_sidebar_button(f"{get_icon('⭐', '')}  AAVSO Data".strip(), "aavso")
+    create_sidebar_button(f"{get_icon('✳', '')}  Cluster CMD".strip(), "cluster")
     create_sidebar_button(f"{get_icon('🔭', '')}  Observation Planner".strip(), "planner")
     create_sidebar_button(f"{get_icon('🔧', '')}  Settings".strip(), "settings")
     create_sidebar_button(f"{get_icon('ℹ', '')}  About Calibra".strip(), "about")
@@ -10281,6 +10291,21 @@ def run_config_gui(pipeline_callback=None):
     except Exception as _e:
         import traceback; traceback.print_exc()
         tk.Label(tab_aavso, text=f"AAVSO Data tab could not be built: {_e}", fg="red").pack()
+
+    try:
+        from python import cluster_tab as _ctab
+
+        def _cmd_setup():
+            try:
+                return vars_dict["active_instrument"][0].get()
+            except (KeyError, tk.TclError):
+                return ""
+        _ctab.build(tab_cluster, root, vars_dict, {'loaded_files': lambda: [f['path'] for f in loaded_files],
+                                                   'band_of': lband_of, 'resolve': _resolve_name,
+                                                   'setup': _cmd_setup})
+    except Exception as _e:
+        import traceback; traceback.print_exc()
+        tk.Label(tab_cluster, text=f"Cluster CMD tab could not be built: {_e}", fg="red").pack()
 
     try:
         from python import planner_tab as _ptab

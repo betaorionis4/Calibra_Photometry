@@ -317,16 +317,10 @@ def _detect_all_stars_uncached(fits_path, detect_sigma, saturation_limit, edge_b
         # FWHM=3.5 is a generic starting point. Sharpness and roundness help reject cosmic rays.
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", category=AstropyWarning)
-            try:
-                daofind = DAOStarFinder(fwhm=fwhm, threshold=detect_sigma * std_bg,
-                                        sharpness_range=(sharplo, sharphi), 
-                                        roundness_range=(roundlo, roundhi))
-            except TypeError:
-                daofind = DAOStarFinder(fwhm=fwhm, threshold=detect_sigma * std_bg,
-                                        sharplo=sharplo, sharphi=sharphi, 
-                                        roundlo=roundlo, roundhi=roundhi)
-                                        
-        sources = daofind(data - median_bg)
+            # v5.12: minimum separation ~1.2 FWHM (photutils >= 3.0 default 2.5 FWHM hid close companions)
+            from python.cluster_cmd import find_stars
+        sources = find_stars(data - median_bg, fwhm, detect_sigma * std_bg,
+                             sharp=(sharplo, sharphi), round_=(roundlo, roundhi))
         if sources is None:
             return []
             

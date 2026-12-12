@@ -2285,3 +2285,159 @@ def test_aavso_report_no_commas_in_fields(tmp_path):
     data = [l for l in open(p).read().splitlines() if not l.startswith('#')]
     assert len(data) == 2 and all(l.count(',') == 14 for l in data)
     assert data[0].startswith('X; Cep,') and 'target colour' in data[0] and ',<18.100,na,' in data[1]
+
+
+def test_cluster_cmd_combine_saturation_and_exposures():
+    """v5.10: series with different exposure times - saturated measurements are dropped per frame,
+    stars found only in some frames are added, a star saturated everywhere is left out."""
+    from python import cluster_cmd as cc
+
+    def star(ra, m, sat=False, near=False, snr=200.0):
+        return {'ra': ra, 'dec': 10.0, 'x': 1.0, 'y': 1.0, 'r': 0.5, 'm': m, 'e': 1.0857 / snr, 'snr': snr,
+                'sat': sat, 'near_sat': near, 'blend': False, 'edge': False}
+    d = 1.0 / 3600.0
+    good = [star(10 + k * 10 * d, -7.0 + 0.1 * k) for k in range(6)]
+    long_ = {'file': 'long.fts', 'exptime': 60.0, 'stars': good + [
+        star(10 + 100 * d, -10.0, sat=True),            # A: saturated in the long frame
+        star(10 + 110 * d, -10.5, sat=True),            # B: saturated in both
+        star(10 + 120 * d, -4.0, snr=8.0),              # C: faint, only in the long frame
+        star(10 + 130 * d, -6.0)]}                      # extra stars -> long frame is the reference
+    short = {'file': 'short.fts', 'exptime': 10.0, 'stars': [dict(s, m=s['m'] + 0.05) for s in good] + [
+        star(10 + 100 * d, -9.95),                      # A measured fine (offset +0.05)
+        star(10 + 110 * d, -10.45, sat=True),
+        star(10 + 140 * d, -11.0)]}                     # D: only in the short frame (not detected in long)
+    out = cc.combine_band([short, long_], log=lambda *a: None)
+    by = {round((s['ra'] - 10) / d): s for s in out}
+    assert abs(by[100]['m'] - (-10.0)) < 1e-6 and by[100]['n'] == 1 and not by[100]['sat']
+    assert by[110]['sat'] and not np.isfinite(by[110]['m'])
+    assert by[120]['n'] == 1 and abs(by[120]['m'] + 4.0) < 1e-9
+    assert 140 in by and abs(by[140]['m'] - (-11.05)) < 1e-6           # short frame shifted to the reference
+    assert all(by[k * 10]['n'] == 2 for k in range(6))
+    pairs = cc.pair_bands(out, out)
+    assert all(np.isfinite(p['b1']) for p in pairs) and len(pairs) == len(out) - 1
+
+
+def test_cluster_cmd_calibration_members_and_cuts(tmp_path):
+    """v5.10: zero points and colour coefficients (setup and fitted) are recovered from synthetic
+    catalogue stars; member list file, member marking and the cuts."""
+    from python import cluster_cmd as cc
+    rng = np.random.default_rng(1)
+    T1, T2, Z1, Z2 = 0.09, 0.02, 18.9, 19.3
+    stars = []
+    for k in range(60):
+        V = 11 + 5 * rng.random(); C = -0.1 + 1.8 * rng.random(); B = V + C
+        b1, b2 = B - Z1 - T1 * C, V - Z2 - T2 * C
+        stars.append({'ra': 100 + k * 1e-3, 'dec': 20.0, 'r': k * 0.1, 'x': 0, 'y': 0, 'b1': b1, 'b2': b2,
+                      'e1': 0.005, 'e2': 0.005, 'n1': 1, 'n2': 1, 'sat': k == 3, 'blend': False, 'edge': False,
+                      'cat1': B if k % 2 == 0 else np.nan, 'cat2': V if k % 2 == 0 else np.nan, 'true': (B, V)})
+    stars[10]['cat1'] += 0.5                                           # a variable / wrong catalogue value
+    info = cc.calibrate(stars, 'B', 'V', mode='setup', coeffs=(T1, T2), log=lambda *a: None)
+    assert abs(info['Z1'] - Z1) < 1e-3 and abs(info['Z2'] - Z2) < 1e-3 and info['n'] == 29   # 30 with catalogue values - outlier
+    assert all(abs(s['X1'] - s['true'][0]) < 1e-3 and abs(s['X2'] - s['true'][1]) < 1e-3 for s in stars)
+    info = cc.calibrate(stars, 'B', 'V', mode='field', log=lambda *a: None)
+    assert info['mode'] == 'field' and abs(info['T1'] - T1) < 0.01 and abs(info['T2'] - T2) < 0.01
+    assert cc.setup_pair_coeffs({'Tv_vr': 0.03, 'Tvr': 1.25}, 'V', 'R')[1] == pytest.approx(0.03 - 1 + 0.8)
+    info = cc.calibrate(stars[:4], 'B', 'V', mode='setup', coeffs=(T1, T2), log=lambda *a: None)
+    assert info['mode'] == 'instrumental'
+    # member list (semicolon separated, sexagesimal not needed) -> marking -> cuts
+    p = tmp_path / 'm.csv'
+    p.write_text("# members\nCluster;RA_ICRS;DE_ICRS;proba\n" +
+                 "".join(f"NGC_1;{100 + k * 1e-3:.6f};20.0;{0.3 if k == 2 else 0.9}\n" for k in range(0, 20)) +
+                 "OTHER;100.0500;20.0;1.0\n")
+    mem = cc.read_member_file(str(p))
+    assert len(mem) == 21 and cc.cluster_names(mem)[0] == ('NGC_1', 20)
+    assert cc.mark_members(stars, mem, 'NGC 1') == 20
+    cc.calibrate(stars, 'B', 'V', mode='setup', coeffs=(T1, T2), log=lambda *a: None)
+    m = cc.select(stars, {'members_only': True, 'prob_min': 0.5, 'no_sat': True})
+    assert m.sum() == 18                                                # 20 - low probability - saturated
+    m = cc.select(stars, {'mag_max': 13.0, 'col_min': 0.5, 'r_max': 3.0})
+    assert all(stars[i]['X2'] <= 13 and stars[i]['C'] >= 0.5 and stars[i]['r'] <= 3 for i in np.where(m)[0])
+    out = tmp_path / 'cmd.csv'
+    cc.write_csv(str(out), stars, m, dict(info, band1='B', band2='V'))
+    rows = list(csv.DictReader(l for l in open(out) if not l.startswith('#')))
+    assert len(rows) == 60 and 'B-V' in rows[0] and sum(r['selected'] == '1' for r in rows) == m.sum()
+
+
+def test_cluster_cmd_main_sequence_fit(tmp_path):
+    """v5.11: a synthetic cluster on the built-in main sequence (E(B-V) = 0.45, (m-M)0 = 11.0) plus
+    evolved stars is fitted back; absolute magnitudes, spectral classes and the CSV."""
+    from python import cluster_cmd as cc
+    rng = np.random.default_rng(3)
+    seq = cc.read_sequence()
+    E, DM0 = 0.45, 11.0
+    stars = []
+    for k in range(80):
+        c0 = -0.2 + 1.1 * rng.random()
+        mv = float(np.interp(c0, seq['bv'], seq['mv']))
+        stars.append({'ra': 10 + k * 1e-3, 'dec': 5.0, 'r': 1.0, 'C': c0 + E + rng.normal(0, 0.01),
+                      'X2': mv + DM0 + 3.315 * E + rng.normal(0, 0.03), 'eX2': 0.02, 'eC': 0.02,
+                      'X1': np.nan, 'eX1': 0.02, 'member': True, 'prob': 1.0, 'plx': 1000 / 1584.9 - 0.017})
+    for k in range(6):                                                   # giants / evolved: far above
+        stars.append({'ra': 11 + k * 1e-3, 'dec': 5.0, 'r': 1.0, 'C': 1.6, 'X2': 12.0, 'eX2': 0.02, 'eC': 0.02,
+                      'X1': np.nan, 'eX1': 0.02, 'member': True, 'prob': 1.0, 'plx': np.nan})
+    mask = np.ones(len(stars), bool)
+    fit = cc.fit_main_sequence(stars, mask, 'B', 'V', 'V', nboot=30)
+    assert abs(fit['E_BV'] - E) < 0.03 and abs(fit['dm0'] - DM0) < 0.08
+    assert abs(fit['dist_pc'] / 1584.9 - 1) < 0.05 and abs(fit['dist_ly'] / fit['dist_pc'] - 3.26156) < 1e-6
+    assert fit['n_used'] >= 75 and not any(s['fit_used'] for s in stars[80:])
+    s0 = min(stars[:80], key=lambda s: abs(s['C'] - E))                 # dereddened colour ~0 -> A0V-ish
+    assert s0['spt'][0] in 'AB' and abs(s0['M_abs'] - np.interp(s0['C0'], seq['bv'], seq['mv'])) < 0.15
+    fixed = cc.fit_main_sequence(stars, mask, 'B', 'V', 'V', E_fixed=0.45, nboot=10)
+    assert fixed['E_fixed'] and abs(fixed['dm0'] - DM0) < 0.05
+    plx = cc.parallax_distance(stars, mask)
+    assert plx[2] == 80 and abs(plx[3] - 1584.9) < 1
+    txt = "\n".join(cc.fit_lines(fit, stars, mask, plx, 'Test'))
+    assert 'light years' in txt and 'Gaia check' in txt
+    p = tmp_path / 'fit.csv'
+    n = cc.write_fit_csv(str(p), stars, mask, fit, {'band1': 'B', 'band2': 'V', 'catalogue': 'x'}, 'Test')
+    rows = list(csv.DictReader(l for l in open(p) if not l.startswith('#')))
+    assert n == len(rows) == 86 and {'M_V', 'spectral_class', '(B-V)0', 'ra_hms', 'used_in_fit'} <= set(rows[0])
+    q = tmp_path / 'seq.csv'                                             # own sequence file
+    q.write_text("spt,bv,mv\nB5,-0.17,-1.2\nA0,0.0,1.1\nF0,0.30,2.6\nG0,0.59,4.4\n")
+    assert len(cc.read_sequence(str(q))['bv']) == 4
+
+
+def test_cluster_cmd_close_pairs_and_small_aperture(tmp_path):
+    """v5.12: close companions are detected (photutils >= 3.0 drops stars within 2.5 FWHM of a brighter
+    one by default) and flagged as close pairs; the small aperture with aperture correction gives the
+    same magnitudes as the normal aperture for isolated stars."""
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    from python import cluster_cmd as cc
+    rng = np.random.default_rng(5)
+    n = 260
+    yy, xx = np.mgrid[0:n, 0:n]
+    img = rng.normal(1000.0, 10.0, (n, n))
+    sig = 1.0                                                            # FWHM 2.35 px
+
+    def add(x, y, flux):
+        img[:] += flux / (2 * np.pi * sig ** 2) * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * sig ** 2))
+    iso = []
+    for gx in range(25, 240, 30):
+        for gy in range(25, 240, 30):
+            if (gx, gy) not in ((115, 115), (145, 145)):
+                f = 10 ** rng.uniform(3.7, 4.7)
+                add(gx + 0.3, gy + 0.2, f); iso.append((gx + 0.3, gy + 0.2))
+    add(115.0, 115.0, 40000); add(121.0, 115.0, 30000)                   # close pair, 6 px = 2.6 FWHM
+    add(145.0, 145.0, 40000); add(150.0, 145.0, 200)                     # faint (5.6 mag) neighbour: no close pair
+    w = WCS(naxis=2)
+    w.wcs.ctype = ['RA---TAN', 'DEC--TAN']; w.wcs.crval = [10.0, 20.0]; w.wcs.crpix = [n / 2, n / 2]
+    w.wcs.cdelt = [-1 / 3600, 1 / 3600]
+    h = w.to_header(); h['EXPTIME'] = 10.0; h['FILTER'] = 'V'
+    p = tmp_path / 'f.fits'
+    fits.PrimaryHDU(img.astype(np.float32), header=h).writeto(p)
+    ra0, dec0 = w.all_pix2world(n / 2, n / 2, 0)
+    big = cc.measure_frame(str(p), float(ra0), float(dec0), 3.0, detect_fwhm=3.5, fwhm_factor=2.5, gain=1.0,
+                           saturation=1e9, log=lambda *a: None)
+    small = cc.measure_frame(str(p), float(ra0), float(dec0), 3.0, detect_fwhm=3.5, fwhm_factor=2.5, gain=1.0,
+                             saturation=1e9, small_aperture=1.2, log=lambda *a: None)
+
+    def at(fr, x, y):
+        return min(fr['stars'], key=lambda s: np.hypot(s['x'] - 1 - x, s['y'] - 1 - y))
+    a, b = at(big, 115, 115), at(big, 121, 115)
+    assert np.hypot(a['x'] - b['x'], a['y'] - b['y']) > 5 and a['blend'] and b['blend']     # both found, flagged
+    assert not at(big, 145, 145)['blend']
+    assert sum(s['blend'] for s in big['stars']) == 2
+    assert small['n_apcorr'] >= 5 and small['apcorr'] < 0
+    d = [at(small, x, y)['m'] - at(big, x, y)['m'] for x, y in iso]
+    assert abs(np.median(d)) < 0.005 and np.std(d) < 0.02

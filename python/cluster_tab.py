@@ -1,0 +1,742 @@
+"""
+'Cluster CMD' tab (v5.10): colour-magnitude (Hertzsprung-Russell) diagrams of star clusters.
+The measurement and calibration live in cluster_cmd.py.
+
+build(parent, root, vars_dict, hooks) with hooks:
+  'loaded_files'() -> [paths]  - the FITS files loaded in the File Manager
+  'band_of'(filter) -> band    - U/B/V/R/I/L or None (Settings filter keywords)
+  'resolve'(name) -> SkyCoord  - star/cluster name -> position
+  'setup'() -> name            - active instrument setup (transformation coefficients)
+"""
+import os
+import threading
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+
+import numpy as np
+
+from python import cluster_cmd as cc
+
+BG = "white"
+HEAD = ("Segoe UI", 10, "bold")
+
+
+def build(parent, root, vars_dict, hooks):
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+
+    box = tk.Frame(parent, bg=BG)
+    box.pack(fill="both", expand=True, padx=20, pady=10)
+    tk.Label(box, text="Cluster CMD (Hertzsprung-Russell diagram)", font=("Segoe UI", 16, "bold"), fg="#1a3a5f",
+             bg=BG).pack(anchor="w")
+    tk.Label(box, bg=BG, fg="#444", font=("Segoe UI", 9), justify="left", wraplength=980,
+             text="Plate-solved frames of a star cluster in two bands (e.g. B and V): Calibra measures every star "
+                  "inside the chosen circle, calibrates the magnitudes with the reference catalogue stars of the "
+                  "field (zero points and colour coefficients) and plots the colour-magnitude diagram. Cuts and a "
+                  "member list (Gaia, from VizieR or a local file) separate the cluster from the field stars."
+             ).pack(anchor="w", pady=(0, 6))
+
+    def V(key, default, kind=str):
+        if key in vars_dict:
+            return vars_dict[key][0]
+        v = {bool: tk.BooleanVar, int: tk.IntVar, str: tk.StringVar}.get(kind, tk.DoubleVar)(value=default)
+        vars_dict[key] = (v, kind)
+        return v
+
+    def setting(key, default):
+        try:
+            return float(vars_dict[key][0].get())
+        except (KeyError, tk.TclError, ValueError):
+            return default
+
+    st = {'files': [], 'bands': {}, 'stars': [], 'info': None, 'members': [], 'mask': None, 'busy': False,
+          'meta': {}, 'fit_on': False, 'fit': None}
+    files_var = V("cmd_files", "")                     # ';'-separated, restored at the next start
+    name_var = V("cmd_cluster", "")
+    ra_var = V("cmd_ra", ""); dec_var = V("cmd_dec", "")
+    rad_var = V("cmd_radius", "8.0")
+    b1_var = V("cmd_band1", "B"); b2_var = V("cmd_band2", "V")
+    cat_var = V("cmd_catalog", "")
+    coef_var = V("cmd_coeff_mode", "setup")
+    sig_var = V("cmd_detect_sigma", "5.0")
+    calerr_var = V("cmd_cal_err", "0.05")
+    smallap_var = V("cmd_small_aperture", True, bool); smallfac_var = V("cmd_small_aperture_factor", "1.2")
+    magband_var = V("cmd_mag_band", "red")
+    mmin_var = V("cmd_mag_min", ""); mmax_var = V("cmd_mag_max", "")
+    cmin_var = V("cmd_col_min", ""); cmax_var = V("cmd_col_max", "")
+    emax_var = V("cmd_err_max", "0.10"); rmax_var = V("cmd_r_max", "")
+    nosat_var = V("cmd_no_sat", True, bool); noblend_var = V("cmd_no_blend", True, bool)
+    memonly_var = V("cmd_members_only", False, bool); pmin_var = V("cmd_prob_min", "0.5")
+    showrem_var = V("cmd_show_removed", True, bool); err_bars_var = V("cmd_error_bars", False, bool)
+    msrc_var = V("cmd_member_source", "HR23")
+    mcl_var = V("cmd_member_cluster", "")
+    efit_var = V("cmd_fit_reddening", True, bool); efix_var = V("cmd_ebv_fixed", "")
+    seqfile_var = V("cmd_sequence_file", "")
+    status_var = tk.StringVar(value="Add frames (two bands), set the area and press 'Measure and plot'.")
+
+    def log(msg):
+        print(msg)
+
+    def ui(fn, *a):
+        root.after(0, lambda: fn(*a))
+
+    # ------------------------------------------------------------------ 1. frames
+    f1 = tk.LabelFrame(box, text="1. Frames (plate-solved, two or more bands)", bg=BG, font=HEAD, fg="#1a3a5f")
+    f1.pack(fill="x", pady=4)
+    r1 = tk.Frame(f1, bg=BG); r1.pack(fill="x", padx=8, pady=4)
+    lb = tk.Listbox(f1, height=5, font=("Consolas", 9), activestyle="none", selectmode="extended")
+    lb.pack(fill="x", padx=8, pady=(0, 4))
+    bands_lbl = tk.StringVar(value="")
+    tk.Label(f1, textvariable=bands_lbl, bg=BG, fg="#1a3a5f", font=("Segoe UI", 9)).pack(anchor="w", padx=8)
+
+    def band_of_file(p):
+        try:
+            from astropy.io import fits
+            h = fits.getheader(p)
+            if h.get('NAXIS', 0) == 0:
+                h = fits.getheader(p, 1)
+            return cc.frame_band(h, hooks.get('band_of'))
+        except Exception:
+            return '?'
+
+    def refresh_files():
+        lb.delete(0, 'end')
+        st['bands'] = {}
+        for p in st['files']:
+            b = band_of_file(p)
+            st['bands'][p] = b
+            lb.insert('end', f"[{b:>2}]  {os.path.basename(p)}")
+        files_var.set(';'.join(st['files']))
+        have = sorted({b for b in st['bands'].values() if b != '?'}, key=cc.band_sort_key)
+        cnt = {b: sum(1 for v in st['bands'].values() if v == b) for b in have}
+        bands_lbl.set("Bands: " + (", ".join(f"{b} ({n})" for b, n in cnt.items()) or "-"))
+        b1_cb['values'] = have; b2_cb['values'] = have
+        if have and (b1_var.get() not in have or b2_var.get() not in have):
+            p = cc.default_pair(have)
+            if p:
+                b1_var.set(p[0]); b2_var.set(p[1])
+
+    def add_files(paths):
+        for p in paths:
+            if p and p not in st['files']:
+                st['files'].append(p)
+        refresh_files()
+
+    def browse():
+        ps = filedialog.askopenfilenames(parent=root, title="Plate-solved frames of the cluster",
+                                         filetypes=[("FITS", "*.fit *.fits *.fts *.FIT *.FITS *.FTS"), ("All", "*.*")])
+        add_files(list(ps))
+
+    def from_manager():
+        try:
+            ps = hooks['loaded_files']()
+        except Exception:
+            ps = []
+        if not ps:
+            messagebox.showinfo("Cluster CMD", "No files are loaded in the File Manager.")
+            return
+        add_files(ps)
+
+    def remove_sel():
+        for i in sorted(lb.curselection(), reverse=True):
+            del st['files'][i]
+        refresh_files()
+
+    def clear():
+        st['files'] = []
+        refresh_files()
+
+    for t, c in (("Add files...", browse), ("Add files loaded in File Manager", from_manager),
+                 ("Remove selected", remove_sel), ("Clear", clear)):
+        ttk.Button(r1, text=t, command=c).pack(side="left", padx=(0, 6))
+
+    # ------------------------------------------------------------------ 2. area and photometry
+    f2 = tk.LabelFrame(box, text="2. Area and photometry", bg=BG, font=HEAD, fg="#1a3a5f")
+    f2.pack(fill="x", pady=4)
+    g = tk.Frame(f2, bg=BG); g.pack(fill="x", padx=8, pady=4)
+
+    def lab(row, col, text):
+        tk.Label(g, text=text, bg=BG).grid(row=row, column=col, sticky="e", padx=(8, 2), pady=2)
+
+    lab(0, 0, "Cluster:")
+    ttk.Entry(g, textvariable=name_var, width=16).grid(row=0, column=1, sticky="w")
+    lab(0, 2, "RA:")
+    ttk.Entry(g, textvariable=ra_var, width=14).grid(row=0, column=3, sticky="w")
+    lab(0, 4, "Dec:")
+    ttk.Entry(g, textvariable=dec_var, width=14).grid(row=0, column=5, sticky="w")
+    lab(0, 6, "Radius (arcmin):")
+    ttk.Entry(g, textvariable=rad_var, width=7).grid(row=0, column=7, sticky="w")
+    bt = tk.Frame(g, bg=BG); bt.grid(row=1, column=1, columnspan=8, sticky="w", pady=(2, 4))
+    lab(2, 0, "Bands (colour):")
+    bb = tk.Frame(g, bg=BG); bb.grid(row=2, column=1, columnspan=3, sticky="w")
+    b1_cb = ttk.Combobox(bb, textvariable=b1_var, width=4, state="readonly"); b1_cb.pack(side="left")
+    tk.Label(bb, text=" - ", bg=BG).pack(side="left")
+    b2_cb = ttk.Combobox(bb, textvariable=b2_var, width=4, state="readonly"); b2_cb.pack(side="left")
+    tk.Label(bb, text="  magnitude axis:", bg=BG).pack(side="left")
+    ttk.Combobox(bb, textvariable=magband_var, values=["red", "blue"], width=6, state="readonly").pack(side="left")
+    lab(2, 4, "Catalogue:")
+    cats = ["(Settings)", "ATLAS refcat2", "APASS DR9", "Stetson Standard Fields", "GAIA_DR3",
+            "Landolt Standard Star Catalogue", "(none - instrumental)"]
+    if not cat_var.get():
+        cat_var.set(cats[0])
+    ttk.Combobox(g, textvariable=cat_var, values=cats, width=26, state="readonly").grid(row=2, column=5,
+                                                                                       columnspan=3, sticky="w")
+    lab(3, 0, "Colour coefficients:")
+    coef_cb = ttk.Combobox(g, width=34, state="readonly",
+                           values=["from the instrument setup", "fitted in this field", "none (zero points only)"])
+    coef_cb.grid(row=3, column=1, columnspan=3, sticky="w")
+    _cmodes = ['setup', 'field', 'none']
+    coef_cb.current(_cmodes.index(coef_var.get()) if coef_var.get() in _cmodes else 0)
+    coef_cb.bind("<<ComboboxSelected>>", lambda e: coef_var.set(_cmodes[coef_cb.current()]))
+    lab(3, 4, "Detection (sigma):")
+    ttk.Entry(g, textvariable=sig_var, width=6).grid(row=3, column=5, sticky="w")
+    lab(3, 6, "Calib. stars max error:")
+    ttk.Entry(g, textvariable=calerr_var, width=6).grid(row=3, column=7, sticky="w")
+    sa = tk.Frame(g, bg=BG); sa.grid(row=4, column=1, columnspan=7, sticky="w", pady=(2, 0))
+    ttk.Checkbutton(sa, text="small aperture (crowded fields):", variable=smallap_var).pack(side="left")
+    ttk.Entry(sa, textvariable=smallfac_var, width=5).pack(side="left", padx=2)
+    tk.Label(sa, text="x FWHM, with aperture correction from isolated stars of each frame", bg=BG).pack(side="left")
+    tk.Label(f2, bg=BG, fg="#666", font=("Segoe UI", 8), justify="left", wraplength=980,
+             text="Aperture = 'FWHM factor' x FWHM of each frame (Settings, Camera & Photometry), gain and "
+                  "saturation from Settings; the small aperture (1-1.5 FWHM) takes less light from neighbours and "
+                  "is better for faint stars. Stars are separated down to ~1.2 FWHM; a star with a neighbour whose "
+                  "light reaches the aperture (within aperture + 1.5 FWHM) and that is at most 2.5 mag fainter is a "
+                  "'close pair' (not used for the calibration). "
+                  "Several frames per band are combined (offset to the deepest frame, weighted mean). The circle "
+                  "should contain enough catalogue stars for the zero points.").pack(
+        anchor="w", padx=8)
+
+    def set_centre(ra, dec):
+        from astropy.coordinates import SkyCoord
+        import astropy.units as u
+        c = SkyCoord(ra * u.deg, dec * u.deg)
+        ra_var.set(c.ra.to_string(unit=u.hourangle, sep=':', precision=1, pad=True))
+        dec_var.set(c.dec.to_string(unit=u.deg, sep=':', precision=0, alwayssign=True, pad=True))
+
+    def centre():
+        """(ra, dec) in deg from the entries."""
+        from astropy.coordinates import SkyCoord
+        import astropy.units as u
+        a, d = ra_var.get().strip(), dec_var.get().strip()
+        try:
+            return float(a), float(d)
+        except ValueError:
+            c = SkyCoord(a, d, unit=(u.hourangle, u.deg))
+            return c.ra.deg, c.dec.deg
+
+    def find_cluster():
+        nm = name_var.get().strip()
+        if not nm:
+            messagebox.showinfo("Cluster CMD", "Enter a cluster name (e.g. NGC 7790, M 67, Berkeley 58).")
+            return
+        status_var.set(f"Looking up {nm}...")
+
+        def work():
+            msg = None
+            try:
+                info = cc.cluster_info(nm, log=log)
+            except Exception as e:
+                info, msg = None, str(e)
+            if info:
+                def done():
+                    set_centre(info['ra'], info['dec'])
+                    rad_var.set(f"{min(max(2 * info['r50'], 3.0), 30.0):.1f}")
+                    mcl_var.set(info['name'])
+                    status_var.set(f"{info['name']}: centre from Hunt & Reffert 2023, r50 = {info['r50']:.1f}', "
+                                   f"tidal radius {info['rt']:.1f}', distance {info.get('dist_pc', '?')} pc. "
+                                   f"Radius set to 2 x r50.")
+                ui(done)
+                return
+            try:
+                c = hooks['resolve'](nm)
+                ui(lambda: (set_centre(c.ra.deg, c.dec.deg),
+                            status_var.set(f"{nm}: position from the name resolver"
+                                           + (f" (Hunt & Reffert not reachable: {msg[:80]})" if msg else
+                                              " (not in Hunt & Reffert 2023)") + "; set the radius yourself.")))
+            except Exception as e:
+                ui(lambda: status_var.set(f"{nm} not found ({e}). Enter RA/Dec, or use the image centre."))
+        threading.Thread(target=work, daemon=True).start()
+
+    def image_centre():
+        if not st['files']:
+            messagebox.showinfo("Cluster CMD", "Add frames first.")
+            return
+        c = cc.image_centre(st['files'][0])
+        if c is None:
+            messagebox.showerror("Cluster CMD", "The first frame has no WCS (plate-solve it first).")
+            return
+        set_centre(*c)
+        status_var.set("Centre set to the centre of the first frame.")
+
+    ttk.Button(bt, text="Find cluster (centre, radius)", command=find_cluster).pack(side="left", padx=(0, 6))
+    ttk.Button(bt, text="Use image centre", command=image_centre).pack(side="left", padx=(0, 6))
+
+    # ------------------------------------------------------------------ run
+    rr = tk.Frame(box, bg=BG); rr.pack(fill="x", pady=4)
+    run_btn = ttk.Button(rr, text="Measure and plot")
+    run_btn.pack(side="left")
+    prog = ttk.Progressbar(rr, length=220, mode="determinate")
+    prog.pack(side="left", padx=8)
+    tk.Label(rr, textvariable=status_var, bg=BG, fg="#1a3a5f", font=("Segoe UI", 9), wraplength=700,
+             justify="left").pack(side="left", fill="x")
+
+    def catalogue_name():
+        c = cat_var.get()
+        if c.startswith("(none"):
+            return None
+        if c.startswith("(Settings"):
+            try:
+                return vars_dict["reference_catalog"][0].get()
+            except (KeyError, tk.TclError):
+                return "ATLAS"
+        return c
+
+    def run():
+        if st['busy']:
+            return
+        b1, b2 = b1_var.get().strip().upper(), b2_var.get().strip().upper()
+        if not b1 or not b2 or b1 == b2:
+            messagebox.showerror("Cluster CMD", "Choose two different bands.")
+            return
+        files = [p for p in st['files'] if st['bands'].get(p) in (b1, b2)]
+        if not any(st['bands'][p] == b1 for p in files) or not any(st['bands'][p] == b2 for p in files):
+            messagebox.showerror("Cluster CMD", f"Frames in both bands are needed ({b1} and {b2}).")
+            return
+        try:
+            if not ra_var.get().strip():
+                image_centre()
+            ra0, dec0 = centre()
+            R = float(rad_var.get())
+        except Exception as e:
+            messagebox.showerror("Cluster CMD", f"Centre/radius not valid: {e}")
+            return
+        try:
+            small = float(smallfac_var.get()) if smallap_var.get() else 0.0
+        except ValueError:
+            small = 0.0
+        prm = dict(detect_sigma=float(sig_var.get() or 5), detect_fwhm=setting('detect_fwhm', 3.5),
+                   small_aperture=small,
+                   fwhm_factor=setting('aperture_fwhm_factor', 2.5),
+                   annulus_gap=setting('annulus_inner_gap', 2.0), annulus_width=setting('annulus_width', 5.0),
+                   aperture_radius=setting('aperture_radius', 5.0), annulus_inner=setting('annulus_inner', 8.0),
+                   annulus_outer=setting('annulus_outer', 13.0), gain=setting('ccd_gain', 1.0),
+                   saturation=setting('saturation_limit', 60000.0), sky_noise_factor=setting('sky_noise_factor', 1.0))
+        try:
+            prm['stack_mode'] = vars_dict['stack_mode'][0].get()
+        except (KeyError, tk.TclError):
+            prm['stack_mode'] = 'average'
+        cat = catalogue_name()
+        mode = coef_var.get() if cat else 'instrumental'
+        try:
+            calerr = float(calerr_var.get())
+        except ValueError:
+            calerr = 0.05
+        setup = ''
+        try:
+            setup = hooks['setup']() or ''
+        except Exception:
+            pass
+        st['busy'] = True
+        run_btn.state(['disabled'])
+        prog['value'] = 0
+
+        def work():
+            try:
+                frames = {b1: [], b2: []}
+                for i, p in enumerate(files):
+                    ui(status_var.set, f"Measuring {os.path.basename(p)} ({i + 1}/{len(files)})...")
+                    m = cc.measure_frame(p, ra0, dec0, R, band_of=hooks.get('band_of'), log=log, **prm)
+                    ui(prog.configure, {'value': 80.0 * (i + 1) / len(files)})
+                    if m and m['band'] in frames:
+                        frames[m['band']].append(m)
+                if not frames[b1] or not frames[b2]:
+                    raise RuntimeError("no frame of one of the bands could be measured (WCS? circle on the image?)")
+                ui(status_var.set, "Combining frames and matching the bands...")
+                s1, s2 = cc.combine_band(frames[b1], log=log), cc.combine_band(frames[b2], log=log)
+                stars = cc.pair_bands(s1, s2)
+                if not stars:
+                    raise RuntimeError("no star was measured in both bands")
+                notes = []
+                coeffs = None
+                if cat:
+                    ui(status_var.set, f"Reference catalogue {cat}...")
+                    from python.calibration import fetch_online_catalog
+                    refs = fetch_online_catalog(ra0, dec0, radius_arcmin=R * 1.05, catalog_name=cat, verbose=False)
+                    ncat = cc.match_catalogue(stars, refs or [], b1, b2)
+                    log(f"Cluster CMD: {len(refs or [])} catalogue stars, {ncat} matched with {b1} and {b2}")
+                    if mode == 'setup':
+                        from python import two_band as tb
+                        t1, t2, note = cc.setup_pair_coeffs(tb.setup_coefficients(setup), b1, b2)
+                        coeffs = (t1, t2)
+                        if note:
+                            notes.append(note)
+                info = cc.calibrate(stars, b1, b2, mode=mode, coeffs=coeffs, err_max=calerr, log=log)
+                info['notes'] = notes + info['notes']
+                info.update(catalogue=cat or 'none', setup=setup if info['mode'] == 'setup' else '',
+                            ra0=ra0, dec0=dec0, radius=R, n_frames={b1: len(frames[b1]), b2: len(frames[b2])},
+                            n1=len(s1), n2=len(s2), n_paired=len(stars),
+                            fwhm={b: [round(f['fwhm'], 2) for f in frames[b] if f['fwhm']] for b in (b1, b2)},
+                            apcorr={b: [round(f['apcorr'], 3) for f in frames[b] if f.get('n_apcorr')]
+                                    for b in (b1, b2)},
+                            n_close=sum(1 for s_ in stars if s_['blend']),
+                            nn_px={b: round(float(np.median([f['nn_median_px'] for f in frames[b]])), 1)
+                                   for b in (b1, b2)})
+                if st['members']:
+                    cc.mark_members(stars, st['members'], mcl_var.get())
+
+                def done():
+                    st['stars'], st['info'] = stars, info
+                    prog['value'] = 100
+                    show_info()
+                    replot()
+                ui(done)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                ui(status_var.set, f"Failed: {e}")
+            finally:
+                def fin():
+                    st['busy'] = False
+                    run_btn.state(['!disabled'])
+                ui(fin)
+        threading.Thread(target=work, daemon=True).start()
+
+    run_btn.configure(command=run)
+
+    # ------------------------------------------------------------------ 3. cuts and members
+    f3 = tk.LabelFrame(box, text="3. Selection (cuts) and cluster members", bg=BG, font=HEAD, fg="#1a3a5f")
+    f3.pack(fill="x", pady=4)
+    c3 = tk.Frame(f3, bg=BG); c3.pack(fill="x", padx=8, pady=4)
+
+    def cl(row, col, text):
+        tk.Label(c3, text=text, bg=BG).grid(row=row, column=col, sticky="e", padx=(8, 2), pady=2)
+
+    cl(0, 0, "Magnitude from:"); ttk.Entry(c3, textvariable=mmin_var, width=7).grid(row=0, column=1, sticky="w")
+    cl(0, 2, "to:"); ttk.Entry(c3, textvariable=mmax_var, width=7).grid(row=0, column=3, sticky="w")
+    cl(0, 4, "Colour from:"); ttk.Entry(c3, textvariable=cmin_var, width=7).grid(row=0, column=5, sticky="w")
+    cl(0, 6, "to:"); ttk.Entry(c3, textvariable=cmax_var, width=7).grid(row=0, column=7, sticky="w")
+    cl(1, 0, "Max colour error:"); ttk.Entry(c3, textvariable=emax_var, width=7).grid(row=1, column=1, sticky="w")
+    cl(1, 2, "Max distance (arcmin):"); ttk.Entry(c3, textvariable=rmax_var, width=7).grid(row=1, column=3,
+                                                                                          sticky="w")
+    ttk.Checkbutton(c3, text="without saturated", variable=nosat_var).grid(row=1, column=4, columnspan=2, sticky="w",
+                                                                          padx=8)
+    ttk.Checkbutton(c3, text="without close pairs", variable=noblend_var).grid(row=1, column=6, columnspan=2, sticky="w")
+    cl(2, 0, "Member list:")
+    msrc_cb = ttk.Combobox(c3, width=34, state="readonly", values=[cc.MEMBER_SOURCES[k]['label']
+                                                                   for k in cc.MEMBER_SOURCES])
+    msrc_cb.grid(row=2, column=1, columnspan=4, sticky="w")
+    _mkeys = list(cc.MEMBER_SOURCES)
+    msrc_cb.current(_mkeys.index(msrc_var.get()) if msrc_var.get() in _mkeys else 0)
+    msrc_cb.bind("<<ComboboxSelected>>", lambda e: msrc_var.set(_mkeys[msrc_cb.current()]))
+    mb = tk.Frame(c3, bg=BG); mb.grid(row=2, column=5, columnspan=6, sticky="w")
+    cl(3, 0, "Cluster:")
+    mcl_cb = ttk.Combobox(c3, textvariable=mcl_var, width=22)
+    mcl_cb.grid(row=3, column=1, columnspan=3, sticky="w")
+    ttk.Checkbutton(c3, text="members only, probability >=", variable=memonly_var).grid(row=3, column=4,
+                                                                                         columnspan=3, sticky="e")
+    ttk.Entry(c3, textvariable=pmin_var, width=6).grid(row=3, column=7, sticky="w")
+    mem_lbl = tk.StringVar(value="No member list loaded.")
+    tk.Label(f3, textvariable=mem_lbl, bg=BG, fg="#666", font=("Segoe UI", 8), justify="left",
+             wraplength=980).pack(anchor="w", padx=8)
+    c4 = tk.Frame(f3, bg=BG); c4.pack(fill="x", padx=8, pady=(2, 6))
+    ttk.Checkbutton(c4, text="show removed stars (grey)", variable=showrem_var).pack(side="left")
+    ttk.Checkbutton(c4, text="error bars", variable=err_bars_var).pack(side="left", padx=10)
+    ttk.Button(c4, text="Reset cuts", command=lambda: reset_cuts()).pack(side="left", padx=10)
+
+    def members_loaded(members, origin):
+        st['members'] = members
+        names = cc.cluster_names(members)
+        mcl_cb['values'] = [n for n, _ in names]
+        want = cc.name_key(mcl_var.get() or name_var.get())
+        pick = next((n for n, _ in names if cc.name_key(n) == want), names[0][0] if names else '')
+        if names and (not mcl_var.get() or cc.name_key(mcl_var.get()) not in [cc.name_key(n) for n, _ in names]):
+            mcl_var.set(pick)
+        txt = ", ".join(f"{n} {k}" for n, k in names[:6]) + (" ..." if len(names) > 6 else "")
+        mem_lbl.set(f"{len(members)} members from {origin}: {txt}. Choose the cluster; stars within 2\" of a member "
+                    f"are marked red.")
+        remark()
+
+    def remark():
+        if st['stars']:
+            n = cc.mark_members(st['stars'], st['members'], mcl_var.get())
+            if st['members']:
+                status_var.set(f"{n} measured stars are members of {mcl_var.get() or 'the listed clusters'}.")
+            replot()
+
+    def fetch_members():
+        try:
+            ra0, dec0 = centre()
+            R = float(rad_var.get())
+        except Exception as e:
+            messagebox.showerror("Cluster CMD", f"Centre/radius not valid: {e}")
+            return
+        src = msrc_var.get()
+        status_var.set(f"Retrieving members ({cc.MEMBER_SOURCES[src]['label']})...")
+
+        def work():
+            try:
+                mem, fn = cc.fetch_members(ra0, dec0, R, src, log=log)
+                ui(members_loaded, mem, f"{cc.MEMBER_SOURCES[src]['label']} ({os.path.basename(fn)})")
+            except Exception as e:
+                ui(status_var.set, f"Member list not available: {e}. A local file (CSV with RA/Dec) can be loaded "
+                                   f"instead.")
+        threading.Thread(target=work, daemon=True).start()
+
+    def load_members():
+        p = filedialog.askopenfilename(parent=root, title="Member list (CSV/TSV with RA, Dec in degrees; "
+                                                          "optional probability and cluster name)",
+                                       filetypes=[("Tables", "*.csv *.tsv *.txt *.dat"), ("All", "*.*")])
+        if not p:
+            return
+        try:
+            members_loaded(cc.read_member_file(p), os.path.basename(p))
+        except Exception as e:
+            messagebox.showerror("Cluster CMD", str(e))
+
+    def clear_members():
+        st['members'] = []
+        mcl_cb['values'] = []
+        mem_lbl.set("No member list loaded.")
+        remark()
+
+    ttk.Button(mb, text="Retrieve (VizieR)", command=fetch_members).pack(side="left", padx=(8, 4))
+    ttk.Button(mb, text="Load file...", command=load_members).pack(side="left", padx=4)
+    ttk.Button(mb, text="Clear", command=clear_members).pack(side="left", padx=4)
+    mcl_cb.bind("<<ComboboxSelected>>", lambda e: remark())
+    mcl_cb.bind("<Return>", lambda e: remark())
+
+    # ------------------------------------------------------------------ 5. main-sequence fit (v5.11)
+    f5 = tk.LabelFrame(box, text="4. Main-sequence fit: reddening, distance, absolute magnitudes, spectral classes",
+                       bg=BG, font=HEAD, fg="#1a3a5f")
+    f5.pack(fill="x", pady=4)
+    g5 = tk.Frame(f5, bg=BG); g5.pack(fill="x", padx=8, pady=4)
+    tk.Label(g5, text="Reddening:", bg=BG).grid(row=0, column=0, sticky="e", padx=(0, 4))
+    ttk.Radiobutton(g5, text="fit E(B-V)", variable=efit_var, value=True).grid(row=0, column=1, sticky="w")
+    ttk.Radiobutton(g5, text="fixed E(B-V) =", variable=efit_var, value=False).grid(row=0, column=2, sticky="w",
+                                                                                   padx=(10, 2))
+    ttk.Entry(g5, textvariable=efix_var, width=7).grid(row=0, column=3, sticky="w")
+    tk.Label(g5, text="Main sequence (blank = built-in mean dwarfs):", bg=BG).grid(row=1, column=0, columnspan=3,
+                                                                                  sticky="e", pady=2)
+    ttk.Entry(g5, textvariable=seqfile_var, width=50).grid(row=1, column=3, columnspan=3, sticky="w")
+
+    def browse_seq():
+        p = filedialog.askopenfilename(parent=root, title="Main sequence table (CSV: spt, bv, mv[, vr, vi])",
+                                       filetypes=[("CSV", "*.csv *.txt"), ("All", "*.*")])
+        if p:
+            seqfile_var.set(p)
+    ttk.Button(g5, text="...", width=3, command=browse_seq).grid(row=1, column=6, sticky="w", padx=2)
+    b5 = tk.Frame(f5, bg=BG); b5.pack(fill="x", padx=8, pady=(0, 4))
+    fit_txt = tk.Text(f5, height=11, font=("Consolas", 9), wrap="word", bg="#f7f9fb", relief="flat")
+    tk.Label(f5, bg=BG, fg="#666", font=("Segoe UI", 8), justify="left", wraplength=980,
+             text="The fit uses the stars selected in 3 (best: members only, saturated stars removed): it shifts the "
+                  "main sequence along the reddening vector (R_V = 3.1) and in magnitude; stars far from it "
+                  "(evolved, binaries, non-members) are clipped. The diagram below gets a second panel with the "
+                  "fitted sequence, the absolute-magnitude scale (right) and the spectral classes (top); the fit "
+                  "follows changes of the cuts.").pack(anchor="w", padx=8)
+    fit_txt.pack(fill="x", padx=8, pady=(2, 8))
+
+    def do_fit(show_errors=True):
+        """Fit with the current selection -> st['fit'] (None on failure)."""
+        st['fit'] = None
+        if not st['stars'] or st['mask'] is None:
+            return None
+        i = st['info']
+        if i['mode'] == 'instrumental':
+            fit_txt.delete('1.0', 'end')
+            fit_txt.insert('end', "Not calibrated (instrumental magnitudes) - a main-sequence fit needs a catalogue.")
+            return None
+        try:
+            ef = None
+            if not efit_var.get():
+                ef = float(efix_var.get())
+            seq = cc.read_sequence(seqfile_var.get().strip() or None)
+            mb = i['band1'] if magband_var.get() == 'blue' else i['band2']
+            fit = cc.fit_main_sequence(st['stars'], st['mask'], i['band1'], i['band2'], mb, E_fixed=ef, seq=seq)
+        except Exception as e:
+            fit_txt.delete('1.0', 'end')
+            fit_txt.insert('end', f"Main-sequence fit not possible: {e}")
+            return None
+        st['fit'] = fit
+        st['plx'] = cc.parallax_distance(st['stars'], st['mask'])
+        fit_txt.delete('1.0', 'end')
+        fit_txt.insert('end', "\n".join(cc.fit_lines(fit, st['stars'], st['mask'], st['plx'], name_var.get().strip())))
+        return fit
+
+    def fit_button():
+        if not st['stars']:
+            messagebox.showinfo("Cluster CMD", "Measure the frames first.")
+            return
+        st['fit_on'] = True
+        replot()
+
+    def fit_off():
+        st['fit_on'] = False
+        st['fit'] = None
+        fit_txt.delete('1.0', 'end')
+        replot()
+
+    def save_fit_csv():
+        if not st.get('fit'):
+            messagebox.showinfo("Cluster CMD", "Fit the main sequence first.")
+            return
+        p = filedialog.asksaveasfilename(parent=root, initialfile=os.path.basename(out_base()) + "_msfit.csv",
+                                         initialdir=os.path.dirname(out_base()), defaultextension=".csv",
+                                         filetypes=[("CSV", "*.csv")])
+        if not p:
+            return
+        meta = dict(st['meta'], plx=st.get('plx'))
+        n = cc.write_fit_csv(p, st['stars'], st['mask'], st['fit'], meta, name_var.get().strip())
+        status_var.set(f"{n} stars saved: {p}")
+
+    ttk.Button(b5, text="Fit main sequence", command=fit_button).pack(side="left", padx=(0, 6))
+    ttk.Button(b5, text="Remove fit", command=fit_off).pack(side="left", padx=(0, 6))
+    ttk.Button(b5, text="Save included stars with absolute magnitudes (CSV)...", command=save_fit_csv).pack(
+        side="left", padx=(0, 6))
+
+    # ------------------------------------------------------------------ 4. result
+    f4 = tk.LabelFrame(box, text="5. Diagram", bg=BG, font=HEAD, fg="#1a3a5f")
+    f4.pack(fill="both", expand=True, pady=4)
+    info_txt = tk.Text(f4, height=7, font=("Consolas", 9), wrap="word", bg="#f7f9fb", relief="flat")
+    info_txt.pack(fill="x", padx=8, pady=4)
+    fig = Figure(figsize=(11, 6.2))
+    canvas = FigureCanvasTkAgg(fig, master=f4)
+    tb_frame = tk.Frame(f4, bg=BG); tb_frame.pack(fill="x", padx=8)
+    NavigationToolbar2Tk(canvas, tb_frame)
+    canvas.get_tk_widget().pack(fill="both", expand=True, padx=8, pady=4)
+    sv = tk.Frame(f4, bg=BG); sv.pack(fill="x", padx=8, pady=(0, 8))
+
+    def cuts():
+        r = rmax_var.get().strip()
+        return {'mag_min': mmin_var.get(), 'mag_max': mmax_var.get(), 'col_min': cmin_var.get(),
+                'col_max': cmax_var.get(), 'err_max': emax_var.get(), 'r_max': r,
+                'no_sat': nosat_var.get(), 'no_blend': noblend_var.get(),
+                'members_only': memonly_var.get(), 'prob_min': pmin_var.get(),
+                'mag_band': 1 if magband_var.get() == 'blue' else 2}
+
+    def show_info():
+        i = st['info']
+        if not i:
+            return
+        b1, b2 = i['band1'], i['band2']
+        L = [f"{i['n_paired']} stars measured in {b1} and {b2} ({i['n1']} in {b1}, {i['n2']} in {b2}; frames "
+             f"{i['n_frames'][b1]} + {i['n_frames'][b2]}; FWHM px {b1} {i['fwhm'][b1]}, {b2} {i['fwhm'][b2]})."]
+        ap = "; ".join(f"{b} {v}" for b, v in i.get('apcorr', {}).items() if v)
+        L.append(f"Crowding: median nearest-neighbour distance {i.get('nn_px')} px; {i.get('n_close', 0)} of "
+                 f"{i['n_paired']} stars in close pairs (not used for the calibration)."
+                 + (f" Small aperture, aperture corrections: {ap}." if ap else ""))
+        if i['mode'] == 'instrumental':
+            L.append("Not calibrated: instrumental magnitudes (per second) and colour.")
+        else:
+            mtxt = {'setup': f"coefficients of setup '{i.get('setup')}'", 'field': "coefficients fitted in the field",
+                    'none': "no colour coefficients"}[i['mode']]
+            L.append(f"Catalogue {i['catalogue']}: {i['n']} calibration stars (of {i['n_cand']}); {mtxt}: "
+                     f"T{b1.lower()} = {i['T1']:+.4f}, T{b2.lower()} = {i['T2']:+.4f}.")
+            L.append(f"Zero points: {b1} {i['Z1']:.3f} +- {i['eZ1']:.3f}, {b2} {i['Z2']:.3f} +- {i['eZ2']:.3f}. "
+                     f"Residuals (calibrated - catalogue), rms: {b1} {i['rms1']:.3f}, {b2} {i['rms2']:.3f}, "
+                     f"{b1}-{b2} {i['rmsC']:.3f} (median {i['offC']:+.3f}).")
+        for n in i.get('notes', []):
+            L.append("Note: " + n)
+        info_txt.delete('1.0', 'end')
+        info_txt.insert('end', "\n".join(L))
+
+    def replot(*_):
+        if not st['stars'] or not st['info']:
+            return
+        c = cuts()
+        mask = cc.select(st['stars'], c)
+        st['mask'] = mask
+        i = st['info']
+        try:
+            rmax = float(c['r_max']) if c['r_max'] else None
+        except ValueError:
+            rmax = None
+        meta = dict(i, mag_band=c['mag_band'], r_max=rmax)
+        st['meta'] = meta
+        fit = do_fit() if st['fit_on'] else None
+        h = 11.0 if fit else 6.2
+        if abs(fig.get_size_inches()[1] - h) > 0.1:
+            fig.set_size_inches(11, h)
+            canvas.get_tk_widget().configure(height=int(h * fig.dpi))
+        ttl = (name_var.get().strip() or "Cluster") + f": {int(mask.sum())} of {len(mask)} stars selected"
+        try:
+            cc.plot(fig, st['stars'], mask, meta, show_removed=showrem_var.get(), show_errors=err_bars_var.get(),
+                    title=ttl, fit=fit)
+            canvas.draw_idle()
+        except Exception as e:
+            status_var.set(f"Plot failed: {e}")
+        if not st['busy']:
+            nm = int(sum(1 for s, k in zip(st['stars'], mask) if k and s.get('member')))
+            status_var.set(f"{int(mask.sum())} of {len(mask)} stars selected" +
+                           (f", {nm} of them members" if st['members'] else "") + ".")
+
+    _pending = {'id': None}
+
+    def schedule(*_):
+        if _pending['id']:
+            try:
+                root.after_cancel(_pending['id'])
+            except Exception:
+                pass
+        _pending['id'] = root.after(400, replot)
+
+    for v in (mmin_var, mmax_var, cmin_var, cmax_var, emax_var, rmax_var, nosat_var, noblend_var, memonly_var,
+              pmin_var, showrem_var, err_bars_var, magband_var, efit_var, efix_var):
+        v.trace_add('write', schedule)
+
+    def reset_cuts():
+        for v in (mmin_var, mmax_var, cmin_var, cmax_var, rmax_var):
+            v.set("")
+        emax_var.set("0.10")
+        nosat_var.set(True); noblend_var.set(True); memonly_var.set(False)
+
+    def out_base():
+        from python import paths
+        d = paths.output('cluster_cmd')
+        os.makedirs(d, exist_ok=True)
+        nm = (name_var.get().strip() or "cluster").replace(' ', '_')
+        i = st['info']
+        return os.path.join(d, f"cmd_{nm}_{i['band1']}{i['band2']}")
+
+    def save_csv():
+        if not st['stars']:
+            return
+        p = filedialog.asksaveasfilename(parent=root, initialfile=os.path.basename(out_base()) + ".csv",
+                                         initialdir=os.path.dirname(out_base()), defaultextension=".csv",
+                                         filetypes=[("CSV", "*.csv")])
+        if not p:
+            return
+        meta = dict(st['meta'])
+        meta['cluster'] = name_var.get().strip()
+        meta['cuts'] = {k: v for k, v in cuts().items() if v not in ('', False, None)}
+        meta['member_list'] = mem_lbl.get() if st['members'] else 'none'
+        meta['frames'] = "; ".join(os.path.basename(p_) for p_ in st['files']
+                                   if st['bands'].get(p_) in (meta['band1'], meta['band2']))
+        cc.write_csv(p, st['stars'], st['mask'], meta)
+        status_var.set(f"Saved {p}")
+
+    def save_png():
+        if not st['stars']:
+            return
+        p = filedialog.asksaveasfilename(parent=root, initialfile=os.path.basename(out_base()) + ".png",
+                                         initialdir=os.path.dirname(out_base()), defaultextension=".png",
+                                         filetypes=[("PNG", "*.png"), ("PDF", "*.pdf"), ("SVG", "*.svg")])
+        if p:
+            fig.savefig(p, dpi=150)
+            status_var.set(f"Saved {p}")
+
+    ttk.Button(sv, text="Save table (CSV)...", command=save_csv).pack(side="left", padx=(0, 6))
+    ttk.Button(sv, text="Save diagram...", command=save_png).pack(side="left")
+
+    # restore the file list of the last session
+    saved = [p for p in files_var.get().split(';') if p and os.path.exists(p)]
+    if saved:
+        st['files'] = saved
+    refresh_files()
+
+    def files_changed(*_):          # session loaded after the tab was built
+        ps = [p for p in files_var.get().split(';') if p and os.path.exists(p)]
+        if ps != st['files']:
+            st['files'] = ps
+            refresh_files()
+    files_var.trace_add('write', files_changed)
+    vars_dict['cmd_refresh'] = refresh_files

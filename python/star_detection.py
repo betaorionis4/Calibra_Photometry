@@ -28,17 +28,12 @@ def detect_stars(image_data, header, detect_sigma,
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=AstropyWarning, message=".*sharplo.*")
         warnings.filterwarnings("ignore", category=AstropyWarning, message=".*roundlo.*")
-        try:
-            # v4.16: detection kernel FWHM is configurable (was fixed at 3.5 px)
-            daofind = DAOStarFinder(fwhm=fwhm, threshold=detect_sigma * std_bg,
-                                    sharpness_range=(sharplo, sharphi), 
-                                    roundness_range=(roundlo, roundhi))
-        except TypeError:
-            daofind = DAOStarFinder(fwhm=fwhm, threshold=detect_sigma * std_bg,
-                                    sharplo=sharplo, sharphi=sharphi, 
-                                    roundlo=roundlo, roundhi=roundhi)
-    
-    sources = daofind(image_data - median_bg)
+        # v5.12: minimum separation ~1.2 FWHM - photutils >= 3.0 otherwise drops every star within
+        # 2.5 FWHM of a brighter one (close companions silently missing, their light in the aperture)
+        from python.cluster_cmd import find_stars
+    sources = find_stars(image_data - median_bg, fwhm, detect_sigma * std_bg,
+                         sharp=(sharplo, sharphi), round_=(roundlo, roundhi))
+
 
     if sources is None:
         print("No targets found above the threshold!")

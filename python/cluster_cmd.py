@@ -1,0 +1,1230 @@
+"""
+Colour-magnitude (Hertzsprung-Russell) diagrams of star clusters (v5.10).
+
+Workflow (see cluster_tab.py for the GUI):
+  1. measure_frame   - all stars inside a circle (centre, radius in arcmin) of one plate-solved
+                       frame: detection (DAOStarFinder), aperture = factor x FWHM, local sky.
+  2. combine_band    - several frames of one band -> one instrumental magnitude per star
+                       (offsets to the deepest frame, weighted mean).
+  3. pair_bands      - stars measured in both bands (position match).
+  4. calibrate       - standard magnitudes and colour from the reference catalogue stars in the
+                       field: X1 = b1 + Z1 + T1*C, X2 = b2 + Z2 + T2*C, C = X1 - X2
+                       (T1, T2 from the instrument setup, fitted in the field, or 0).
+  5. members         - cluster members from Hunt & Reffert 2023 (Gaia DR3) or Cantat-Gaudin
+                       2020 (Gaia DR2) via VizieR (main server or mirrors), cached on disk;
+                       or a local member list (CSV).
+  6. selection       - cuts (magnitude, colour, error, radius, membership, flags).
+"""
+import csv
+import os
+import warnings
+
+import numpy as np
+
+BAND_ORDER = ['U', 'B', 'V', 'R', 'I']
+# blue band, red band -> (T blue, T red, colour coefficient) names in instrument setups
+PAIR_COEFFS = {('B', 'V'): ('Tb_bv', 'Tv_bv', 'Tbv'),
+               ('V', 'R'): ('Tv_vr', 'Tr_vr', 'Tvr'),
+               ('V', 'I'): ('Tv_vi', 'Ti_vi', 'Tvi'),
+               ('U', 'B'): ('Tu_ub', 'Tb_ub', 'Tub'),
+               ('R', 'I'): ('Tr_ri', 'Ti_ri', 'Tri')}
+
+MEMBER_SOURCES = {
+    'HR23': {'label': 'Hunt & Reffert 2023 (Gaia DR3)', 'table': 'J/A+A/673/A114/members',
+             'cols': ['Name', 'GaiaDR3', 'Prob', 'RA_ICRS', 'DE_ICRS', 'Gmag', 'BP-RP', 'Plx', 'pmRA', 'pmDE'],
+             'name': 'Name', 'prob': 'Prob'},
+    'CG20': {'label': 'Cantat-Gaudin et al. 2020 (Gaia DR2)', 'table': 'J/A+A/640/A1/nodup',
+             'cols': ['Cluster', 'GaiaDR2', 'proba', 'RA_ICRS', 'DE_ICRS', 'Gmag', 'BP-RP', 'Plx', 'pmRA*', 'pmDE'],
+             'name': 'Cluster', 'prob': 'proba'},
+}
+CLUSTER_TABLE = 'J/A+A/673/A114/clusters'           # Hunt & Reffert 2023: centre, r50, rt
+VIZIER_SERVERS = [None, 'vizier.cfa.harvard.edu', 'vizier.iucaa.in', 'vizier.nao.ac.jp']   # None = astroquery default
+
+
+# ---------------------------------------------------------------------------------------- helpers
+def band_sort_key(b):
+    b = str(b).upper()
+    return BAND_ORDER.index(b) if b in BAND_ORDER else 99
+
+
+def default_pair(bands):
+    """(blue, red) for the bands available: B-V first, then V-R, V-I, U-B, R-I, else the two
+    bands in wavelength order."""
+    have = {str(b).upper() for b in bands}
+    for p in (('B', 'V'), ('V', 'R'), ('V', 'I'), ('U', 'B'), ('R', 'I')):
+        if set(p) <= have:
+            return p
+    s = sorted(have, key=band_sort_key)
+    return (s[0], s[1]) if len(s) >= 2 else None
+
+
+def name_key(name):
+    return ''.join(ch for ch in str(name).lower() if ch.isalnum())
+
+
+def ang_sep_arcmin(ra1, dec1, ra2, dec2):
+    """Angular separation (arcmin), arrays allowed (haversine)."""
+    r1, d1, r2, d2 = (np.radians(np.asarray(x, dtype=float)) for x in (ra1, dec1, ra2, dec2))
+    s = np.sin((d2 - d1) / 2) ** 2 + np.cos(d1) * np.cos(d2) * np.sin((r2 - r1) / 2) ** 2
+    return np.degrees(2 * np.arcsin(np.sqrt(np.clip(s, 0, 1)))) * 60.0
+
+
+def match_xy(ra1, dec1, ra2, dec2, tol_arcsec):
+    """For every position 1 the index of the nearest position 2 within tol (else -1)."""
+    ra1, dec1, ra2, dec2 = (np.asarray(x, dtype=float) for x in (ra1, dec1, ra2, dec2))
+    out = np.full(len(ra1), -1, dtype=int)
+    if not len(ra1) or not len(ra2):
+        return out
+    from scipy.spatial import cKDTree
+    dec0 = np.radians(np.nanmedian(dec1))
+    p1 = np.column_stack((ra1 * np.cos(dec0), dec1)) * 3600.0
+    p2 = np.column_stack((ra2 * np.cos(dec0), dec2)) * 3600.0
+    # RA wrap at 0/360 deg: shift both to the side of the first position set
+    if np.nanmax(ra1) - np.nanmin(ra1) > 180 or np.nanmax(ra2) - np.nanmin(ra2) > 180:
+        ra1w = np.where(ra1 > 180, ra1 - 360, ra1); ra2w = np.where(ra2 > 180, ra2 - 360, ra2)
+        p1[:, 0] = ra1w * np.cos(dec0) * 3600.0; p2[:, 0] = ra2w * np.cos(dec0) * 3600.0
+    d, i = cKDTree(p2).query(p1, distance_upper_bound=tol_arcsec)
+    ok = np.isfinite(d)
+    out[ok] = i[ok]
+    return out
+
+
+def _hdr_float(h, keys, default=None):
+    for k in keys:
+        try:
+            v = h.get(k)
+            if v is not None and str(v).strip() != '':
+                return float(v)
+        except (TypeError, ValueError):
+            pass
+    return default
+
+
+def frame_band(header, band_of=None):
+    filt = str(header.get('FILTER', '') or '')
+    if band_of:
+        try:
+            b = band_of(filt)
+            if b:
+                return str(b).upper()
+        except Exception:
+            pass
+    f = filt.strip().upper()
+    for b in BAND_ORDER:
+        if f in (b, b + 'MAG', 'JOHNSON ' + b, b + 'C'):
+            return b
+    return f or '?'
+
+
+def image_centre(path):
+    """(ra, dec) in deg of the image centre (None if no WCS)."""
+    from python.faint_target import _read_frame
+    data, hdr, wcs = _read_frame(path)
+    if data is None or not wcs.has_celestial:
+        return None
+    ny, nx = data.shape
+    ra, dec = wcs.all_pix2world((nx + 1) / 2.0, (ny + 1) / 2.0, 1)
+    return float(ra), float(dec)
+
+
+# ---------------------------------------------------------------------------------- 1. one frame
+def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0, detect_fwhm=3.5,
+                  fwhm_factor=2.5, annulus_gap=2.0, annulus_width=5.0,
+                  aperture_radius=5.0, annulus_inner=8.0, annulus_outer=13.0,
+                  gain=1.0, saturation=60000.0, stack_mode='average', sky_noise_factor=1.0,
+                  small_aperture=0.0, close_factor=1.5, close_dmag=2.5, log=print):
+    """All stars inside the circle (ra0, dec0, radius) of one frame.
+    Returns dict with file, band, exptime, airmass, fwhm, r_ap and 'stars' (list of dicts:
+    ra, dec, x, y, r (arcmin from centre), flux, flux_err, snr, m (instr. mag per second), e,
+    sat, near_sat, blend (= close pair: neighbour within aperture radius + close_factor x FWHM, i.e.
+    its light reaches the aperture, and at most close_dmag fainter), edge). small_aperture > 0: aperture small_aperture x FWHM with an aperture correction
+    to the normal aperture from isolated bright stars. None if the frame has no WCS or no part of
+    the circle on it."""
+    from python.faint_target import _read_frame, frame_fwhm
+    from python.aperture_phot import perform_aperture_photometry
+    from astropy.stats import sigma_clipped_stats
+    import io
+    import contextlib
+
+    data, hdr, wcs = _read_frame(path)
+    name = os.path.basename(path)
+    if data is None:
+        log(f"  - {name}: no image data - skipped")
+        return None
+    if not wcs.has_celestial:
+        log(f"  - {name}: no WCS (plate-solve first) - skipped")
+        return None
+    band = frame_band(hdr, band_of)
+    exptime = _hdr_float(hdr, ['EXPTIME', 'EXPOSURE'], 1.0) or 1.0
+    hsat = _hdr_float(hdr, ['SATURATE', 'DATAMAX', 'SATLEVEL'])
+    if hsat and hsat > 0:
+        saturation = min(saturation, hsat)          # level written by the calibration software
+    ny, nx = data.shape
+
+    # cut-out containing the circle (+ annulus margin)
+    x0, y0 = wcs.all_world2pix(ra0, dec0, 0)
+    try:
+        from astropy.wcs.utils import proj_plane_pixel_scales
+        scale = float(np.mean(proj_plane_pixel_scales(wcs.celestial))) * 3600.0     # arcsec/px
+    except Exception:
+        scale = 1.0
+    rpx = radius_arcmin * 60.0 / scale
+    marg = 30
+    xa, xb = int(max(0, np.floor(x0 - rpx - marg))), int(min(nx, np.ceil(x0 + rpx + marg)))
+    ya, yb = int(max(0, np.floor(y0 - rpx - marg))), int(min(ny, np.ceil(y0 + rpx + marg)))
+    if xb - xa < 20 or yb - ya < 20:
+        log(f"  - {name}: the circle is not on this image - skipped")
+        return None
+    sub = data[ya:yb, xa:xb]
+    _, med, std = sigma_clipped_stats(sub, sigma=3.0, maxiters=5)
+
+    def detect(kernel):
+        """DAOStarFinder in the cut-out; v5.12: minimum separation ~1.2 x kernel FWHM (photutils >= 3.0
+        suppresses stars within 2.5 FWHM of a brighter one by default)."""
+        src = find_stars(sub - med, kernel, detect_sigma * std)
+        if src is None or len(src) == 0:
+            return None
+        xc = 'x_centroid' if 'x_centroid' in src.colnames else 'xcentroid'
+        yc = 'y_centroid' if 'y_centroid' in src.colnames else 'ycentroid'
+        xs_ = np.asarray(src[xc], dtype=float) + xa          # 0-based full-frame pixels
+        ys_ = np.asarray(src[yc], dtype=float) + ya
+        pk_ = np.asarray(src['peak'], dtype=float) + med
+        ra_, dec_ = wcs.all_pix2world(xs_, ys_, 0)
+        r_ = ang_sep_arcmin(ra0, dec0, ra_, dec_)
+        k = r_ <= radius_arcmin
+        return xs_[k], ys_[k], np.asarray(ra_)[k], np.asarray(dec_)[k], r_[k], pk_[k]
+
+    det = detect(detect_fwhm)
+    if det is None or not len(det[0]):
+        log(f"  - {name}: no stars detected in the circle")
+        return None
+    xs, ys, ra, dec, r, peaks = det
+
+    # FWHM from bright, unsaturated stars -> detection kernel (second pass) and aperture
+    fw = None
+    order = np.argsort(-peaks)
+    good = [k for k in order if peaks[k] < 0.7 * saturation][:40]
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            fw = frame_fwhm(data, wcs, [{'ra': ra[k], 'dec': dec[k]} for k in good])
+    except Exception:
+        fw = None
+    if fw is None:
+        fw = _hdr_float(hdr, ['FWHM'])
+    if fw and abs(fw - detect_fwhm) > 0.3:
+        det2 = detect(float(np.clip(fw, 1.5, 10.0)))
+        if det2 is not None and len(det2[0]):
+            xs, ys, ra, dec, r, peaks = det2
+    if fw and fwhm_factor and fwhm_factor > 0:
+        r_ap = fwhm_factor * fw
+        r_in, r_out = r_ap + annulus_gap, r_ap + annulus_gap + annulus_width
+    else:
+        r_ap, r_in, r_out = aperture_radius, annulus_inner, annulus_outer
+
+    # close pairs: a neighbour whose light reaches the aperture (within aperture radius + close_factor x
+    # FWHM) and that is at most close_dmag fainter (peak)
+    from scipy.spatial import cKDTree
+    tree = cKDTree(np.column_stack((xs, ys)))
+    r_meas = small_aperture * fw if (small_aperture and small_aperture > 0 and fw) else r_ap
+    rc = min(r_meas, r_ap) + close_factor * (fw or detect_fwhm)
+    close = np.zeros(len(xs), bool)
+    for a, b in tree.query_pairs(rc):
+        if peaks[b] - med >= (peaks[a] - med) * 10 ** (-0.4 * close_dmag):
+            close[a] = True
+        if peaks[a] - med >= (peaks[b] - med) * 10 ** (-0.4 * close_dmag):
+            close[b] = True
+
+    def phot(rad):
+        res_ = [{'id': f"S{k}", 'x': xs[k] + 1.0, 'y': ys[k] + 1.0} for k in range(len(xs))]
+        with contextlib.redirect_stdout(io.StringIO()):
+            perform_aperture_photometry(data, res_, rad, r_in, r_out, print_table=False, gain=gain,
+                                        exptime=exptime, header=hdr, stack_mode=stack_mode,
+                                        sky_noise_factor=sky_noise_factor)
+        return res_
+
+    res = phot(r_ap)
+    apc, eapc, napc, r_used = 0.0, 0.0, 0, r_ap
+    if small_aperture and small_aperture > 0 and fw:
+        r_small = small_aperture * fw
+        if r_small < r_ap - 0.2:
+            big = res
+            res = phot(r_small)
+            # aperture correction from isolated, bright, unsaturated stars (nothing within the annulus)
+            # isolated: no close pair and no neighbour within the annulus with >= 10 % of the peak
+            iso = np.array([not close[k] and all(j == k or peaks[j] - med < 0.1 * (peaks[k] - med)
+                                                 for j in tree.query_ball_point((xs[k], ys[k]), r_out))
+                            for k in range(len(xs))])
+            d = []
+            for k, (sb, ss) in enumerate(zip(big, res)):
+                fb, fs = sb.get('net_flux', np.nan), ss.get('net_flux', np.nan)
+                if (iso[k] and np.isfinite(fb) and np.isfinite(fs) and fb > 0 and fs > 0
+                        and sb.get('snr', 0) > 30 and peaks[k] < 0.8 * saturation):
+                    d.append(-2.5 * np.log10(fb / fs))
+            if len(d) >= 5:
+                d = np.array(d)
+                apc = float(np.median(d))
+                eapc = float(1.2533 * np.std(d) / np.sqrt(len(d)))
+                napc, r_used = len(d), r_small
+            else:
+                res = big
+                log(f"  - {name}: fewer than 5 isolated bright stars for the aperture correction - "
+                    f"normal aperture used")
+    stars = []
+    for k, s in enumerate(res):
+        f, fe = s.get('net_flux', np.nan), s.get('flux_err', np.nan)
+        ok = np.isfinite(f) and f > 0 and np.isfinite(fe) and fe > 0
+        pk = s.get('peak_raw', peaks[k])
+        stars.append({'ra': float(ra[k]), 'dec': float(dec[k]), 'x': float(xs[k] + 1), 'y': float(ys[k] + 1),
+                      'r': float(r[k]), 'flux': float(f) if np.isfinite(f) else np.nan,
+                      'flux_err': float(fe) if np.isfinite(fe) else np.nan,
+                      'snr': float(f / fe) if ok else 0.0,
+                      'm': float(-2.5 * np.log10(f / exptime) + apc) if ok else np.nan,
+                      'e': float(1.0857 * fe / f) if ok else np.nan,
+                      'sat': bool(np.isfinite(pk) and pk >= saturation),
+                      'near_sat': bool(np.isfinite(pk) and pk >= 0.8 * saturation),
+                      'peak': float(pk) if np.isfinite(pk) else np.nan,
+                      'blend': bool(close[k]), 'edge': bool(s.get('edge', False))})
+    n_ok = sum(1 for s in stars if np.isfinite(s['m']))
+    nn = tree.query(np.column_stack((xs, ys)), k=2)[0][:, 1] if len(xs) > 1 else np.array([np.inf])
+    aptxt = (f"aperture {r_used:.1f} px ({small_aperture:g} FWHM) + aperture correction {apc:+.3f} +- {eapc:.3f} "
+             f"({napc} isolated stars, to {r_ap:.1f} px)" if napc else
+             f"aperture {r_ap:.1f} px" + (f" ({fwhm_factor:g} x FWHM {fw:.2f} px)" if fw else " (Settings)"))
+    log(f"  - {name} [{band}, {exptime:g} s]: {len(stars)} stars in the circle, {n_ok} measured; {aptxt}; "
+        f"{int(close.sum())} in close pairs (< {rc:.1f} px), nearest-neighbour median {np.median(nn):.1f} px; "
+        f"{sum(s['sat'] for s in stars)} saturated")
+    return {'file': path, 'band': band, 'exptime': exptime, 'airmass': _hdr_float(hdr, ['AIRMASS']),
+            'fwhm': fw, 'r_ap': r_used, 'apcorr': apc, 'e_apcorr': eapc, 'n_apcorr': napc, 'scale': scale,
+            'n_close': int(close.sum()), 'nn_median_px': float(np.median(nn)), 'stars': stars}
+
+
+def find_stars(img, fwhm, threshold, min_sep_factor=1.2, sharp=(0.2, 1.0), round_=(-1.0, 1.0)):
+    """DAOStarFinder with a minimum separation of max(min_sep_factor x fwhm, 2.5 px).
+    v5.12: photutils 3.0 changed the default min_separation from 0 to 2.5 x fwhm, which silently
+    dropped every star within ~9 px of a brighter one. Works with older photutils too."""
+    from photutils.detection import DAOStarFinder
+    ms = max(min_sep_factor * fwhm, 2.5)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        for kw in ({'sharpness_range': sharp, 'roundness_range': round_, 'min_separation': ms},
+                   {'sharplo': sharp[0], 'sharphi': sharp[1], 'roundlo': round_[0], 'roundhi': round_[1],
+                    'min_separation': ms},
+                   {'sharplo': sharp[0], 'sharphi': sharp[1], 'roundlo': round_[0], 'roundhi': round_[1]},
+                   {}):
+            try:
+                finder = DAOStarFinder(fwhm=fwhm, threshold=threshold, **kw)
+                break
+            except TypeError:
+                continue
+        return finder(img)
+
+
+# ------------------------------------------------------------------------- 2. frames of one band
+def combine_band(frames, tol_arcsec=2.0, log=print):
+    """One instrumental magnitude (per second) per star from a series of frames of one band,
+    also with different exposure times (larger dynamic range).
+
+    * Star list = union of all frames: the frame with the most measured stars comes first, stars
+      found only in other frames (e.g. bright stars that are saturated - or not detected - in the
+      long exposures) are added.
+    * Every frame is shifted to the reference system by the median magnitude difference of good
+      common stars (S/N > 30, not blended, peak below 80 % of the saturation level in both).
+    * Saturated measurements are never used. Measurements with a peak above 80 % of the saturation
+      level (start of non-linearity) are used only if a star has no other measurement.
+      A star saturated in every frame gets no magnitude ('sat' = True) and is left out.
+    * Weighted mean; error = max(formal, scatter / sqrt(n))."""
+    frames = [f for f in frames if f and f['stars']]
+    if not frames:
+        return []
+    frames = sorted(frames, key=lambda f: -sum(np.isfinite(s['m']) for s in f['stars']))
+    master = []          # {'ra','dec','r','x','y','mref','vals':[(m,e,near)],'nsat','nseen','blend','edge'}
+
+    def usable(s):
+        return np.isfinite(s['m']) and np.isfinite(s['e']) and s['e'] > 0 and not s['sat']
+
+    for k, f in enumerate(frames):
+        st = f['stars']
+        name = os.path.basename(f['file'])
+        if master:
+            idx = match_xy([s['ra'] for s in st], [s['dec'] for s in st], [m['ra'] for m in master],
+                           [m['dec'] for m in master], tol_arcsec)
+            d = np.array([master[j]['mref'] - s['m'] for s, j in zip(st, idx)
+                          if j >= 0 and usable(s) and s['snr'] > 30 and not s['blend'] and not s.get('near_sat')
+                          and not master[j]['blend'] and np.isfinite(master[j]['mref'])
+                          and not master[j]['ref_near']])
+            if len(d) < 3:
+                log(f"  - {name}: fewer than 3 common good stars - not combined")
+                continue
+            off = float(np.median(d))
+            log(f"  - {name} ({f['exptime']:g} s): offset {off:+.3f} mag to the reference frame "
+                f"({len(d)} stars, scatter {1.4826 * np.median(np.abs(d - off)):.3f})")
+        else:
+            idx = np.full(len(st), -1)
+            off = 0.0
+        n_new = 0
+        for s, j in zip(st, idx):
+            if j < 0:
+                master.append({'ra': s['ra'], 'dec': s['dec'], 'r': s['r'], 'x': s['x'], 'y': s['y'],
+                               'mref': np.nan, 'ref_near': False, 'vals': [], 'nsat': 0, 'nseen': 0,
+                               'blend': s['blend'], 'edge': s['edge']})
+                j = len(master) - 1
+                n_new += k > 0
+            m = master[j]
+            m['nseen'] += 1
+            if s['sat']:
+                m['nsat'] += 1
+            elif usable(s):
+                m['vals'].append((s['m'] + off, s['e'], bool(s.get('near_sat'))))
+                if not np.isfinite(m['mref']) or (m['ref_near'] and not s.get('near_sat')):
+                    m['mref'], m['ref_near'] = s['m'] + off, bool(s.get('near_sat'))
+            if not s['edge']:
+                m['edge'] = False
+        if k > 0 and n_new:
+            log(f"    {n_new} stars added that were not measured in the frames before")
+    out = []
+    n_allsat = n_partsat = 0
+    for m in master:
+        v = [x for x in m['vals'] if not x[2]] or m['vals']      # near-saturated only as a last resort
+        if v:
+            mm = np.array([a for a, _, _ in v]); e = np.array([b for _, b, _ in v])
+            w = 1.0 / e ** 2
+            mean = float(np.sum(w * mm) / np.sum(w))
+            err = float(1.0 / np.sqrt(np.sum(w)))
+            if len(v) > 2:
+                err = max(err, float(np.std(mm, ddof=1) / np.sqrt(len(v))))
+            n_partsat += m['nsat'] > 0
+        else:
+            mean, err = np.nan, np.nan
+            n_allsat += m['nsat'] > 0
+        out.append({'ra': m['ra'], 'dec': m['dec'], 'r': m['r'], 'x': m['x'], 'y': m['y'], 'm': mean, 'e': err,
+                    'n': len(v), 'n_sat': m['nsat'], 'sat': bool(m['nsat'] and not v),
+                    'near_sat': bool(v and all(x[2] for x in v)),
+                    'blend': bool(m['blend']), 'edge': bool(m['edge']),
+                    'snr': (1.0857 / err) if err and np.isfinite(err) else 0.0})
+    if n_allsat or n_partsat:
+        log(f"  saturation: {n_partsat} stars measured only in the frames where they are not saturated; "
+            f"{n_allsat} saturated in every frame - left out")
+    return out
+
+
+# ----------------------------------------------------------------------------- 3. pair the bands
+def pair_bands(b1, b2, tol_arcsec=2.0):
+    """Stars measured in both bands (b1 = blue, b2 = red); position = mean."""
+    idx = match_xy([s['ra'] for s in b2], [s['dec'] for s in b2], [s['ra'] for s in b1], [s['dec'] for s in b1],
+                   tol_arcsec)
+    out = []
+    for j, i in enumerate(idx):
+        if i < 0:
+            continue
+        s1, s2 = b1[i], b2[j]
+        if not (np.isfinite(s1['m']) and np.isfinite(s2['m'])):
+            continue
+        out.append({'ra': (s1['ra'] + s2['ra']) / 2, 'dec': (s1['dec'] + s2['dec']) / 2, 'r': s2['r'],
+                    'x': s2['x'], 'y': s2['y'],
+                    'b1': s1['m'], 'e1': s1['e'], 'b2': s2['m'], 'e2': s2['e'],
+                    'n1': s1['n'], 'n2': s2['n'],
+                    # only near-saturated measurements left (peak > 80 % of the saturation level)
+                    'sat': bool(s1['sat'] or s2['sat'] or s1.get('near_sat') or s2.get('near_sat')),
+                    'n_sat': s1.get('n_sat', 0) + s2.get('n_sat', 0),
+                    'blend': s1['blend'] or s2['blend'], 'edge': s1['edge'] or s2['edge']})
+    return out
+
+
+# ----------------------------------------------------------------------------------- 4. calibrate
+def _clip_mean(y, e, nsig=3.0, iters=5):
+    """Weighted mean with iterative sigma clipping; returns (mean, err, rms, mask)."""
+    y, e = np.asarray(y, float), np.asarray(e, float)
+    m = np.isfinite(y) & np.isfinite(e)
+    mean = np.nan
+    for _ in range(iters):
+        if m.sum() < 2:
+            break
+        w = 1.0 / (e[m] ** 2 + 0.01 ** 2)
+        mean = float(np.sum(w * y[m]) / np.sum(w))
+        rms = 1.4826 * np.median(np.abs(y[m] - mean))
+        new = m & (np.abs(y - mean) <= max(nsig * rms, 0.02))
+        if new.sum() == m.sum():
+            break
+        m = new
+    if m.sum() == 0:
+        return np.nan, np.nan, np.nan, m
+    w = 1.0 / (e[m] ** 2 + 0.01 ** 2)
+    mean = float(np.sum(w * y[m]) / np.sum(w))
+    rms = float(np.std(y[m], ddof=1)) if m.sum() > 1 else np.nan
+    err = rms / np.sqrt(m.sum()) if m.sum() > 1 else float(e[m][0])
+    return mean, float(err), rms, m
+
+
+def _clip_line(x, y, e, nsig=3.0, iters=5):
+    """Weighted straight line y = a + b x with sigma clipping; (a, b, eb, rms, mask)."""
+    x, y, e = (np.asarray(v, float) for v in (x, y, e))
+    m = np.isfinite(x) & np.isfinite(y) & np.isfinite(e)
+    a = b = eb = rms = np.nan
+    for _ in range(iters + 1):
+        if m.sum() < 5:
+            return np.nan, np.nan, np.nan, np.nan, m
+        w = 1.0 / (e[m] ** 2 + 0.01 ** 2)
+        A = np.vstack([np.ones(m.sum()), x[m]]).T
+        cov = np.linalg.inv(A.T @ (A * w[:, None]))
+        a, b = cov @ (A.T @ (w * y[m]))
+        res = y - (a + b * x)
+        rms = 1.4826 * np.median(np.abs(res[m]))
+        eb = float(np.sqrt(cov[1, 1]) * max(1.0, np.sqrt(np.sum(w * res[m] ** 2) / max(m.sum() - 2, 1))))
+        new = m & (np.abs(res) <= max(nsig * rms, 0.02))
+        if new.sum() == m.sum():
+            break
+        m = new
+    return float(a), float(b), eb, float(rms), m
+
+
+def match_catalogue(stars, ref_stars, band1, band2, tol_arcsec=2.0):
+    """Catalogue magnitudes (cat1, cat2) of the paired stars (nan if no match / no value)."""
+    from python.calibration import band_mag
+    for s in stars:
+        s['cat1'] = s['cat2'] = np.nan
+        s['cat_id'] = ''
+    if not ref_stars or not stars:
+        return 0
+    idx = match_xy([s['ra'] for s in stars], [s['dec'] for s in stars],
+                   [c['ra_deg'] for c in ref_stars], [c['dec_deg'] for c in ref_stars], tol_arcsec)
+    n = 0
+    for s, j in zip(stars, idx):
+        if j < 0:
+            continue
+        c = ref_stars[j]
+        s['cat1'], s['cat2'] = band_mag(c, band1), band_mag(c, band2)
+        s['cat_id'] = c.get('cat_id', '')
+        n += np.isfinite(s['cat1']) and np.isfinite(s['cat2'])
+    return int(n)
+
+
+def calibrate(stars, band1, band2, mode='setup', coeffs=None, err_max=0.05, log=print):
+    """Standard magnitudes X1, X2 and colour C = X1 - X2 of all paired stars.
+
+    mode 'setup': T1, T2 = coeffs (from the instrument setup); 'field': T1, T2 fitted from the
+    catalogue stars of this field (needs a colour range); 'none': T1 = T2 = 0 (zero points only);
+    'instrumental': no catalogue - X = instrumental magnitude per second.
+    Calibration stars: catalogue match, not saturated/blended/edge, errors <= err_max.
+    Returns a summary dict (Z1, Z2, T1, T2, errors, n, rms, mode used, notes)."""
+    p = (band1, band2)
+    info = {'band1': band1, 'band2': band2, 'mode': mode, 'notes': []}
+    cal = [s for s in stars if np.isfinite(s.get('cat1', np.nan)) and np.isfinite(s.get('cat2', np.nan))
+           and not s['sat'] and not s['blend'] and not s['edge'] and s['e1'] <= err_max and s['e2'] <= err_max]
+    for s in stars:
+        s['cal'] = False
+    if mode != 'instrumental' and len(cal) < 3:
+        info['notes'].append(f"only {len(cal)} catalogue stars usable - instrumental magnitudes shown")
+        mode = 'instrumental'
+    if mode == 'instrumental':
+        for s in stars:
+            s['X1'], s['X2'] = s['b1'], s['b2']
+            s['C'] = s['b1'] - s['b2']
+            s['eX1'], s['eX2'] = s['e1'], s['e2']
+            s['eC'] = float(np.hypot(s['e1'], s['e2']))
+        info.update(mode='instrumental', T1=0.0, T2=0.0, Z1=0.0, Z2=0.0, eZ1=0.0, eZ2=0.0, n=0, rms1=np.nan,
+                    rms2=np.nan)
+        return info
+    b1 = np.array([s['b1'] for s in cal]); b2 = np.array([s['b2'] for s in cal])
+    e1 = np.array([s['e1'] for s in cal]); e2 = np.array([s['e2'] for s in cal])
+    X1 = np.array([s['cat1'] for s in cal]); X2 = np.array([s['cat2'] for s in cal])
+    Ccat = X1 - X2
+    T1 = T2 = 0.0
+    if mode == 'setup':
+        T1, T2 = coeffs if coeffs else (None, None)
+        if T1 is None or T2 is None:
+            info['notes'].append(f"setup has no {band1}/{band2} coefficients - fitted in the field instead")
+            mode = 'field'
+    if mode == 'field':
+        a1, t1, et1, _, m1 = _clip_line(Ccat, X1 - b1, e1)
+        a2, t2, et2, _, m2 = _clip_line(Ccat, X2 - b2, e2)
+        crange = np.nanpercentile(Ccat, 95) - np.nanpercentile(Ccat, 5) if len(Ccat) > 5 else 0.0
+        if not (np.isfinite(t1) and np.isfinite(t2)) or crange < 0.3:
+            info['notes'].append(f"colour range of the catalogue stars too small ({crange:.2f}) or too few stars"
+                                 " - coefficients set to 0")
+            T1 = T2 = 0.0
+            mode = 'none'
+        else:
+            T1, T2 = t1, t2
+            info['eT1'], info['eT2'] = et1, et2
+            info['notes'].append(f"fitted: T{band1.lower()} = {t1:+.3f} +- {et1:.3f}, "
+                                 f"T{band2.lower()} = {t2:+.3f} +- {et2:.3f} (colour range {crange:.2f})")
+    T1, T2 = float(T1), float(T2)
+    Z1, eZ1, rms1, k1 = _clip_mean(X1 - b1 - T1 * Ccat, e1)
+    Z2, eZ2, rms2, k2 = _clip_mean(X2 - b2 - T2 * Ccat, e2)
+    keep = k1 & k2
+    if keep.sum() >= 2:             # final zero points from the stars that pass both clips
+        def wm(y, e):
+            w = 1.0 / (e[keep] ** 2 + 0.01 ** 2)
+            return float(np.sum(w * y[keep]) / np.sum(w)), float(np.std(y[keep], ddof=1) / np.sqrt(keep.sum()))
+        Z1, eZ1 = wm(X1 - b1 - T1 * Ccat, e1)
+        Z2, eZ2 = wm(X2 - b2 - T2 * Ccat, e2)
+    for s, k in zip(cal, keep):
+        s['cal'] = bool(k)
+    den = 1.0 - T1 + T2
+    for s in stars:
+        C = (s['b1'] - s['b2'] + Z1 - Z2) / den
+        s['C'] = C
+        s['X1'] = s['b1'] + Z1 + T1 * C
+        s['X2'] = s['b2'] + Z2 + T2 * C
+        s['eC'] = float(np.hypot(s['e1'], s['e2']) / abs(den))
+        s['eX1'] = float(np.sqrt(s['e1'] ** 2 + (T1 * s['eC']) ** 2 + eZ1 ** 2))
+        s['eX2'] = float(np.sqrt(s['e2'] ** 2 + (T2 * s['eC']) ** 2 + eZ2 ** 2))
+    res1 = [s['X1'] - s['cat1'] for s in cal if s['cal']]
+    res2 = [s['X2'] - s['cat2'] for s in cal if s['cal']]
+    resc = [s['C'] - (s['cat1'] - s['cat2']) for s in cal if s['cal']]
+    info.update(mode=mode, T1=T1, T2=T2, Z1=Z1, Z2=Z2, eZ1=eZ1, eZ2=eZ2, n=int(keep.sum()), n_cand=len(cal),
+                rms1=float(np.std(res1)) if len(res1) > 1 else np.nan,
+                rms2=float(np.std(res2)) if len(res2) > 1 else np.nan,
+                rmsC=float(np.std(resc)) if len(resc) > 1 else np.nan,
+                offC=float(np.median(resc)) if resc else np.nan)
+    return info
+
+
+def setup_pair_coeffs(stored, band1, band2):
+    """(T1, T2, note) for a band pair from an instrument setup's coefficients {name: value};
+    a missing band coefficient is derived from the colour coefficient Tc = 1/(1 - T1 + T2)."""
+    names = PAIR_COEFFS.get((band1, band2))
+    if not names:
+        return None, None, f"no coefficient names for {band1}-{band2}"
+    n1, n2, nc = names
+    t1, t2, tc = stored.get(n1), stored.get(n2), stored.get(nc)
+    note = []
+    if t1 is None and t2 is not None and tc:
+        t1 = 1.0 + t2 - 1.0 / tc
+        note.append(f"{n1} derived from {nc}")
+    if t2 is None and t1 is not None and tc:
+        t2 = t1 - 1.0 + 1.0 / tc
+        note.append(f"{n2} derived from {nc}")
+    if t1 is None and t2 is None and tc:
+        t1, t2 = 0.0, 1.0 / tc - 1.0          # colour fully transformed, red band as measured
+        note.append(f"only {nc} known: {n1} = 0, {n2} = 1/{nc} - 1")
+    return t1, t2, "; ".join(note)
+
+
+# ------------------------------------------------------------------------------------ 5. members
+def _vizier_query(fn, log=print):
+    """Run fn(Vizier class kwargs) on the default server and the mirrors until one answers."""
+    from python import online
+    last = None
+    for srv in VIZIER_SERVERS:
+        key = 'vizier' if srv is None else f"vizier:{srv}"
+        if not online.available(key):
+            continue
+        try:
+            r = fn({} if srv is None else {'vizier_server': srv})
+            online.ok(key)
+            if srv:
+                log(f"VizieR mirror {srv} used.")
+            return r
+        except Exception as e:
+            last = e
+            online.failed(key, e)
+    raise RuntimeError(f"no VizieR server answered ({last})")
+
+
+def _cache_dir():
+    from python import paths
+    d = paths.output('cluster_members')
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def cluster_info(name, log=print):
+    """Centre (deg) and radii (arcmin) of a cluster from Hunt & Reffert 2023 (cached per name).
+    Returns dict name, ra, dec, r50, rt or None."""
+    key = name_key(name)
+    if not key:
+        return None
+    cache = os.path.join(_cache_dir(), 'clusters_HR23.csv')
+    rows = []
+    if os.path.exists(cache):
+        with open(cache, newline='', encoding='utf-8') as f:
+            rows = list(csv.DictReader(f))
+        for r in rows:
+            if name_key(r['name']) == key or key in [name_key(a) for a in r.get('all_names', '').split(';')]:
+                return {k: (float(v) if k in ('ra', 'dec', 'r50', 'rt') else v) for k, v in r.items()}
+
+    def q(kw):
+        from astroquery.vizier import Vizier
+        v = Vizier(columns=['Name', 'AllNames', 'RA_ICRS', 'DE_ICRS', 'r50', 'rt', 'N', 'Plx', 'dist50'],
+                   row_limit=-1, **kw)
+        v.TIMEOUT = 30
+        cand = {str(name).strip(), str(name).strip().replace(' ', '_')}
+        for c in cand:
+            t = v.query_constraints(catalog=CLUSTER_TABLE, Name=f"={c}")
+            if t and len(t[0]):
+                return t[0]
+        return None
+    t = _vizier_query(q, log)
+    if t is None or not len(t):
+        return None
+    r = t[0]
+    rec = {'name': str(r['Name']), 'all_names': str(r['AllNames']).replace(',', ';'),
+           'ra': float(r['RA_ICRS']), 'dec': float(r['DE_ICRS']),
+           'r50': float(r['r50']) * 60.0, 'rt': float(r['rt']) * 60.0,
+           'n': str(r['N']), 'plx': str(r['Plx']), 'dist_pc': str(r['dist50'])}
+    rows.append(rec)
+    with open(cache, 'w', newline='', encoding='utf-8') as f:
+        w = csv.DictWriter(f, fieldnames=list(rec.keys()))
+        w.writeheader()
+        for x in rows:
+            w.writerow({k: x.get(k, '') for k in rec.keys()})
+    return rec
+
+
+def fetch_members(ra, dec, radius_arcmin, source='HR23', refresh=False, log=print):
+    """Members of all clusters within the radius from VizieR (cached as CSV).
+    Returns (members, path): members = list of {'cluster','ra','dec','prob','gmag','bp_rp','plx','id'}."""
+    src = MEMBER_SOURCES[source]
+    fn = os.path.join(_cache_dir(), f"members_{source}_{ra:.3f}_{dec:+.3f}_{radius_arcmin:.1f}.csv")
+    if os.path.exists(fn) and not refresh:
+        log(f"Members from the cache: {os.path.basename(fn)}")
+        return read_member_file(fn), fn
+
+    def q(kw):
+        from astroquery.vizier import Vizier
+        from astropy.coordinates import SkyCoord
+        import astropy.units as u
+        v = Vizier(columns=src['cols'], row_limit=-1, **kw)
+        v.TIMEOUT = 40
+        r = v.query_region(SkyCoord(ra * u.deg, dec * u.deg), radius=radius_arcmin * u.arcmin,
+                           catalog=src['table'])
+        return r[0] if r else []
+    t = _vizier_query(q, log)
+    out = []
+    for row in t:
+        def g(c):
+            try:
+                v = row[c]
+                return float(v) if v is not np.ma.masked else np.nan
+            except (KeyError, TypeError, ValueError):
+                return np.nan
+        out.append({'cluster': str(row[src['name']]).strip(), 'ra': g('RA_ICRS'), 'dec': g('DE_ICRS'),
+                    'prob': g(src['prob']), 'gmag': g('Gmag'), 'bp_rp': g('BP-RP'), 'plx': g('Plx'),
+                    'id': str(row[src['cols'][1]]) if src['cols'][1] in t.colnames else ''})
+    with open(fn, 'w', newline='', encoding='utf-8') as f:
+        w = csv.writer(f)
+        w.writerow(['# ' + src['label'] + ' (VizieR ' + src['table'] + ')'])
+        w.writerow(['cluster', 'ra', 'dec', 'prob', 'gmag', 'bp_rp', 'plx', 'id'])
+        for m in out:
+            w.writerow([m['cluster'], f"{m['ra']:.7f}", f"{m['dec']:.7f}", m['prob'], m['gmag'], m['bp_rp'],
+                        m['plx'], m['id']])
+    log(f"{len(out)} members of {len({m['cluster'] for m in out})} cluster(s) retrieved; saved as {fn}")
+    return out, fn
+
+
+_ALIASES = {'ra': ['ra', 'ra_icrs', 'raj2000', 'ra_deg', '_raj2000', 'radeg'],
+            'dec': ['dec', 'de', 'de_icrs', 'dej2000', 'dec_deg', '_dej2000', 'dedeg'],
+            'prob': ['prob', 'proba', 'probability', 'pmemb', 'p'],
+            'cluster': ['cluster', 'name', 'cl', 'clustername'],
+            'plx': ['plx', 'parallax', 'pi']}
+
+
+def read_member_file(path):
+    """Member list from a CSV/TSV/semicolon file with RA/Dec in degrees (or sexagesimal) and
+    optional probability and cluster-name columns. Lines starting with '#' are skipped."""
+    with open(path, encoding='utf-8-sig', errors='replace') as f:
+        lines = [l for l in f if l.strip() and not l.lstrip().startswith('#')]
+    if not lines:
+        return []
+    head = lines[0]
+    delim = max([',', ';', '\t', '|'], key=head.count)
+    if head.count(delim) == 0:
+        delim = None
+    rows = list(csv.reader(lines, delimiter=delim)) if delim else [l.split() for l in lines]
+    cols = [c.strip().lower().lstrip('_') for c in rows[0]]
+    idx = {}
+    for k, al in _ALIASES.items():
+        for a in al:
+            if a.lstrip('_') in cols:
+                idx[k] = cols.index(a.lstrip('_'))
+                break
+    if 'ra' not in idx or 'dec' not in idx:
+        raise ValueError(f"no RA/Dec columns found in {os.path.basename(path)} (columns: {', '.join(rows[0])})")
+    out = []
+    for r in rows[1:]:
+        try:
+            ra_t, de_t = r[idx['ra']].strip(), r[idx['dec']].strip()
+            try:
+                ra_, de_ = float(ra_t), float(de_t)
+            except ValueError:
+                from astropy.coordinates import SkyCoord
+                import astropy.units as u
+                c = SkyCoord(ra_t, de_t, unit=(u.hourangle, u.deg))
+                ra_, de_ = c.ra.deg, c.dec.deg
+        except (IndexError, ValueError):
+            continue
+        prob = np.nan
+        if 'prob' in idx:
+            try:
+                prob = float(r[idx['prob']])
+            except (IndexError, ValueError):
+                pass
+        plx = np.nan
+        if 'plx' in idx:
+            try:
+                plx = float(r[idx['plx']])
+            except (IndexError, ValueError):
+                pass
+        out.append({'cluster': r[idx['cluster']].strip() if 'cluster' in idx and idx['cluster'] < len(r) else '',
+                    'ra': ra_, 'dec': de_, 'prob': prob, 'plx': plx})
+    return out
+
+
+def cluster_names(members):
+    """[(name, count)] most numerous first."""
+    from collections import Counter
+    return Counter(m['cluster'] for m in members).most_common()
+
+
+def mark_members(stars, members, cluster=None, tol_arcsec=2.0):
+    """s['member'] (bool) and s['prob'] for the stars; only members of `cluster` (all if None/'')."""
+    key = name_key(cluster) if cluster else ''
+    mm = [m for m in members if not key or name_key(m['cluster']) == key]
+    for s in stars:
+        s['member'], s['prob'], s['plx'] = False, np.nan, np.nan
+    if not mm or not stars:
+        return 0
+    idx = match_xy([s['ra'] for s in stars], [s['dec'] for s in stars], [m['ra'] for m in mm],
+                   [m['dec'] for m in mm], tol_arcsec)
+    n = 0
+    for s, j in zip(stars, idx):
+        if j >= 0:
+            s['member'], s['prob'] = True, mm[j]['prob']
+            s['plx'] = mm[j].get('plx', np.nan)
+            n += 1
+    return n
+
+
+# ---------------------------------------------------------------------------------- 6. selection
+def select(stars, cuts):
+    """Boolean mask of the stars passing the cuts. cuts keys (all optional):
+    mag_min, mag_max (on the red-band magnitude X2, or X1 with 'mag_band'=1), col_min, col_max,
+    err_max (colour error), r_max (arcmin), no_sat, no_blend, members_only, prob_min."""
+    def val(k):
+        v = cuts.get(k)
+        try:
+            return float(v) if v not in (None, '') else None
+        except (TypeError, ValueError):
+            return None
+    mk = 'X1' if cuts.get('mag_band') == 1 else 'X2'
+    out = []
+    for s in stars:
+        m, c = s.get(mk, np.nan), s.get('C', np.nan)
+        ok = np.isfinite(m) and np.isfinite(c) and not s.get('edge')
+        for k, test in (('mag_min', lambda v: m >= v), ('mag_max', lambda v: m <= v),
+                        ('col_min', lambda v: c >= v), ('col_max', lambda v: c <= v),
+                        ('err_max', lambda v: s.get('eC', np.inf) <= v), ('r_max', lambda v: s['r'] <= v)):
+            v = val(k)
+            if ok and v is not None:
+                ok = test(v)
+        if ok and cuts.get('no_sat') and s.get('sat'):
+            ok = False
+        if ok and cuts.get('no_blend') and s.get('blend'):
+            ok = False
+        if ok and cuts.get('members_only'):
+            pm = val('prob_min')
+            ok = bool(s.get('member')) and (pm is None or not np.isfinite(s.get('prob', np.nan))
+                                             or s['prob'] >= pm)
+        out.append(bool(ok))
+    return np.array(out, dtype=bool)
+
+
+# ------------------------------------------------------------------------------------- output
+def write_csv(path, stars, mask, meta):
+    """All paired stars with calibration, flags and the selection."""
+    b1, b2 = meta['band1'], meta['band2']
+    with open(path, 'w', newline='', encoding='utf-8') as f:
+        for k, v in meta.items():
+            if k not in ('notes',):
+                f.write(f"# {k}: {v}\n")
+        for n in meta.get('notes', []):
+            f.write(f"# note: {n}\n")
+        w = csv.writer(f)
+        w.writerow(['ra_deg', 'dec_deg', 'r_arcmin', 'x', 'y', b2, f"e_{b2}", b1, f"e_{b1}", f"{b1}-{b2}",
+                    f"e_{b1}-{b2}", f"inst_{b1}", f"inst_{b2}", f"n_{b1}", f"n_{b2}", 'saturated', 'close_pair',
+                    f"cat_{b1}", f"cat_{b2}", 'cat_id', 'calibration_star', 'member', 'member_prob', 'selected'])
+        for s, sel in zip(stars, mask):
+            def F(v, nd=4):
+                return f"{v:.{nd}f}" if v is not None and np.isfinite(v) else ''
+            w.writerow([f"{s['ra']:.6f}", f"{s['dec']:.6f}", F(s['r'], 3), F(s['x'], 1), F(s['y'], 1),
+                        F(s.get('X2')), F(s.get('eX2')), F(s.get('X1')), F(s.get('eX1')), F(s.get('C')),
+                        F(s.get('eC')), F(s['b1']), F(s['b2']), s['n1'], s['n2'], int(s['sat']), int(s['blend']),
+                        F(s.get('cat1', np.nan), 3), F(s.get('cat2', np.nan), 3), s.get('cat_id', ''),
+                        int(bool(s.get('cal'))), int(bool(s.get('member'))), F(s.get('prob', np.nan), 3),
+                        int(bool(sel))])
+
+
+def plot(fig, stars, mask, meta, show_removed=True, show_errors=False, title='', fit=None):
+    """Colour-magnitude diagram (left) and sky map (right); with a main-sequence fit a second
+    row with the fitted diagram (absolute-magnitude scale, spectral classes)."""
+    fig.clear()
+    gs = fig.add_gridspec(2 if fit else 1, 2, width_ratios=[1.6, 1.0], height_ratios=[1, 1.15] if fit else [1])
+    ax = fig.add_subplot(gs[0, 0])
+    ax2 = fig.add_subplot(gs[0, 1])
+    b1, b2 = meta.get('band1', 'B'), meta.get('band2', 'V')
+    mk = 'X1' if meta.get('mag_band') == 1 else 'X2'
+    mb = b1 if mk == 'X1' else b2
+    inst = meta.get('mode') == 'instrumental'
+    C = np.array([s.get('C', np.nan) for s in stars]); M = np.array([s.get(mk, np.nan) for s in stars])
+    eC = np.array([s.get('eC', np.nan) for s in stars]); eM = np.array([s.get('e' + mk, np.nan) for s in stars])
+    mem = np.array([bool(s.get('member')) for s in stars])
+    mask = np.asarray(mask, dtype=bool)
+    have_mem = mem.any()
+    if show_removed and (~mask).any():
+        ax.scatter(C[~mask], M[~mask], s=6, c='#c8c8c8', lw=0, label=f"removed ({int((~mask).sum())})", zorder=1)
+    sel_nm = mask & ~mem
+    sel_m = mask & mem
+    if show_errors:
+        ax.errorbar(C[mask], M[mask], xerr=eC[mask], yerr=eM[mask], fmt='none', ecolor='#9aa7b5', lw=0.6,
+                    zorder=2)
+    if sel_nm.any():
+        ax.scatter(C[sel_nm], M[sel_nm], s=11, c='#1f3b63', lw=0,
+                   label=("non-members" if have_mem else "selected") + f" ({int(sel_nm.sum())})", zorder=3)
+    if sel_m.any():
+        ax.scatter(C[sel_m], M[sel_m], s=16, c='#d1495b', lw=0, label=f"members ({int(sel_m.sum())})", zorder=4)
+    ax.invert_yaxis()
+    ax.set_xlabel(f"{b1} - {b2}" + (" (instrumental)" if inst else ""))
+    ax.set_ylabel(mb + (" (instrumental, per second)" if inst else ""))
+    ax.grid(alpha=0.25)
+    ax.legend(loc='upper right', fontsize=8, framealpha=0.9)
+    ax.set_title(title or "Colour-magnitude diagram", fontsize=10)
+
+    # sky map (arcmin offsets from the centre, east to the left)
+    ra0, dec0 = meta.get('ra0'), meta.get('dec0')
+    if ra0 is not None:
+        ra = np.array([s['ra'] for s in stars]); de = np.array([s['dec'] for s in stars])
+        dx = ((ra - ra0 + 180) % 360 - 180) * np.cos(np.radians(dec0)) * 60.0
+        dy = (de - dec0) * 60.0
+        size = np.clip(3 + 2.2 * (np.nanmax(M[np.isfinite(M)]) - M if np.isfinite(M).any() else 0), 2, 40)
+        size = np.where(np.isfinite(size), size, 2)
+        ax2.scatter(dx[~mask], dy[~mask], s=size[~mask] * 0.6, c='#c8c8c8', lw=0)
+        ax2.scatter(dx[sel_nm], dy[sel_nm], s=size[sel_nm], c='#1f3b63', lw=0)
+        ax2.scatter(dx[sel_m], dy[sel_m], s=size[sel_m], c='#d1495b', lw=0)
+        R = meta.get('radius', None)
+        if R:
+            t = np.linspace(0, 2 * np.pi, 200)
+            ax2.plot(R * np.cos(t), R * np.sin(t), color='#888', lw=0.8)
+            rmax = meta.get('r_max')
+            if rmax and rmax < R:
+                ax2.plot(rmax * np.cos(t), rmax * np.sin(t), color='#d1495b', lw=0.8, ls='--')
+            ax2.set_xlim(R * 1.05, -R * 1.05)
+            ax2.set_ylim(-R * 1.05, R * 1.05)
+        ax2.set_aspect('equal')
+        ax2.set_xlabel("RA offset (arcmin, E left)")
+        ax2.set_ylabel("Dec offset (arcmin)")
+        ax2.set_title("Field (symbol size ~ brightness)", fontsize=10)
+        ax2.grid(alpha=0.25)
+    if fit:
+        plot_fit(fig.add_subplot(gs[1, :]), stars, mask, fit, meta)
+    fig.tight_layout()
+
+
+# ------------------------------------------------------------------- 7. main-sequence fit (v5.11)
+# Mean dwarf (luminosity class V) sequence: SpT, (B-V)0, M_V, (V-Rc)0, (V-Ic)0 - rounded values after
+# Pecaut & Mamajek (2013, ApJS 208, 9; updated online table "A Modern Mean Dwarf Stellar Color and
+# Effective Temperature Sequence", E. Mamajek). Accuracy about +-0.1-0.2 mag in M_V. Replace with your
+# own table via read_sequence() (CSV with columns spt, bv, mv, vr, vi).
+MAIN_SEQUENCE = [
+    ('B0', -0.30, -3.7, -0.13, -0.30), ('B1', -0.27, -3.2, -0.12, -0.27), ('B2', -0.24, -2.6, -0.10, -0.23),
+    ('B3', -0.20, -1.9, -0.09, -0.20), ('B5', -0.17, -1.2, -0.07, -0.16), ('B7', -0.13, -0.6, -0.05, -0.12),
+    ('B8', -0.11, -0.2, -0.04, -0.10), ('B9', -0.07, 0.4, -0.02, -0.05), ('A0', 0.00, 1.1, 0.00, 0.00),
+    ('A2', 0.06, 1.4, 0.04, 0.08), ('A5', 0.15, 1.9, 0.09, 0.18), ('A7', 0.21, 2.2, 0.12, 0.24),
+    ('F0', 0.30, 2.6, 0.17, 0.37), ('F2', 0.37, 3.0, 0.21, 0.43), ('F5', 0.44, 3.4, 0.25, 0.50),
+    ('F8', 0.53, 4.0, 0.30, 0.59), ('G0', 0.59, 4.4, 0.33, 0.66), ('G2', 0.65, 4.8, 0.36, 0.70),
+    ('G5', 0.68, 5.1, 0.38, 0.74), ('G8', 0.74, 5.4, 0.41, 0.80), ('K0', 0.82, 5.9, 0.45, 0.87),
+    ('K2', 0.91, 6.2, 0.50, 0.99), ('K3', 0.99, 6.6, 0.55, 1.08), ('K5', 1.15, 7.3, 0.65, 1.26),
+    ('K7', 1.33, 8.1, 0.78, 1.58), ('M0', 1.43, 8.9, 0.88, 1.84), ('M1', 1.47, 9.4, 0.93, 1.97),
+    ('M2', 1.49, 10.1, 0.99, 2.15), ('M3', 1.53, 11.2, 1.11, 2.47), ('M4', 1.63, 12.5, 1.27, 2.81)]
+# Extinction A_X / E(B-V) for R_V = 3.1 (Landolt/Johnson-Cousins; Schlegel et al. 1998, table 6)
+EXTINCTION = {'U': 5.434, 'B': 4.315, 'V': 3.315, 'R': 2.673, 'I': 1.940}
+SPT_MAIN = ['O5', 'B0', 'A0', 'F0', 'G0', 'K0', 'M0']
+LY_PER_PC = 3.26156
+
+
+def _spt_num(spt):
+    return 'OBAFGKM'.index(spt[0]) * 10 + float(spt[1:] or 0)
+
+
+def _spt_name(num):
+    k = int(np.clip(np.floor(num / 10 + 1e-9), 0, 6))
+    sub = int(round(num - 10 * k))
+    if sub >= 10:
+        k, sub = min(k + 1, 6), 0
+    return f"{'OBAFGKM'[k]}{sub}V"
+
+
+def read_sequence(path=None):
+    """The main sequence as dict of arrays (spt, num, bv, mv, vr, vi), sorted by B-V.
+    path: optional CSV with columns spt, bv, mv[, vr, vi] (other names: b-v, m_v, v-r, v-i)."""
+    rows = MAIN_SEQUENCE
+    src = 'Pecaut & Mamajek 2013 (rounded, built in)'
+    if path:
+        with open(path, encoding='utf-8-sig') as f:
+            lines = [l for l in f if l.strip() and not l.lstrip().startswith('#')]
+        delim = max([',', ';', '\t'], key=lines[0].count)
+        rd = csv.DictReader(lines, delimiter=delim)
+        al = {'spt': ['spt', 'sp', 'type'], 'bv': ['bv', 'b-v', 'bmv'], 'mv': ['mv', 'm_v', 'absv'],
+              'vr': ['vr', 'v-r', 'v-rc', 'vmr'], 'vi': ['vi', 'v-i', 'v-ic', 'vmi']}
+        rows = []
+        for r in rd:
+            low = {k.strip().lower(): v for k, v in r.items() if k}
+            g = {}
+            for k, names in al.items():
+                g[k] = next((low[n] for n in names if n in low and str(low[n]).strip() != ''), None)
+            try:
+                rows.append((g['spt'].strip().rstrip('V').strip(), float(g['bv']), float(g['mv']),
+                             float(g['vr']) if g['vr'] else np.nan, float(g['vi']) if g['vi'] else np.nan))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        if len(rows) < 3:
+            raise ValueError(f"{os.path.basename(path)}: fewer than 3 rows with spt, bv, mv")
+        src = os.path.basename(path)
+    rows = sorted(rows, key=lambda r: r[1])
+    seq = {k: np.array([r[i] for r in rows], dtype=float if i else object)
+           for i, k in enumerate(('spt', 'bv', 'mv', 'vr', 'vi'))}
+    seq['num'] = np.array([_spt_num(s) for s in seq['spt']], dtype=float)
+    seq['source'] = src
+    return seq
+
+
+def sequence_for(seq, band1, band2, mag_band):
+    """(colour0, M_band, num) of the sequence for the pair and magnitude band (None if not possible)."""
+    col = {('B', 'V'): seq['bv'], ('V', 'R'): seq['vr'], ('V', 'I'): seq['vi'],
+           ('R', 'I'): seq['vi'] - seq['vr']}.get((band1, band2))
+    absm = {'V': seq['mv'], 'B': seq['mv'] + seq['bv'], 'R': seq['mv'] - seq['vr'],
+            'I': seq['mv'] - seq['vi']}.get(mag_band)
+    if col is None or absm is None:
+        return None
+    ok = np.isfinite(col) & np.isfinite(absm)
+    c, m, n = col[ok], absm[ok], seq['num'][ok]
+    o = np.argsort(c)
+    return c[o], m[o], n[o]
+
+
+def _fit_once(C, M, c0s, ms, kc, km, Egrid, clip=2.5):
+    """Best E on the grid: true distance modulus = median of M - km E - Mseq(C - kc E);
+    score = mean absolute residual of the stars inside the sequence's colour range (clipped)."""
+    best = None
+    lo, hi = c0s[0], c0s[-1]
+    for E in Egrid:
+        C0 = C - kc * E
+        ok = (C0 >= lo) & (C0 <= hi)
+        if ok.sum() < max(5, 0.6 * len(C)):
+            continue
+        r = M[ok] - km * E - np.interp(C0[ok], c0s, ms)
+        dm = np.median(r)
+        keep = np.ones(len(r), bool)
+        for _ in range(3):
+            s = max(1.4826 * np.median(np.abs(r[keep] - dm)), 0.05)
+            keep = np.abs(r - dm) <= clip * s
+            dm = np.median(r[keep])
+        score = np.mean(np.abs(r[keep] - dm)) * (1 + 2.0 * (1 - keep.sum() / len(C)))
+        if best is None or score < best[0]:
+            best = (score, E, dm)
+    return best
+
+
+def fit_main_sequence(stars, mask, band1, band2, mag_band, E_fixed=None, seq=None, clip=2.5, nboot=100,
+                      seed=1):
+    """Fit the main sequence to the selected stars: reddening E(B-V) (or fixed) and the true
+    distance modulus (m-M)0. Returns a result dict or raises ValueError."""
+    seq = seq or read_sequence()
+    sq = sequence_for(seq, band1, band2, mag_band)
+    if sq is None:
+        raise ValueError(f"the main sequence has no {band1}-{band2} colour (B-V, V-R, V-I and R-I are supported)")
+    c0s, ms, nums = sq
+    mk = 'X1' if mag_band == band1 else 'X2'
+    kc = EXTINCTION[band1] - EXTINCTION[band2]
+    km = EXTINCTION[mag_band]
+    idx = np.array([i for i, (s, k) in enumerate(zip(stars, mask)) if k and np.isfinite(s.get('C', np.nan))
+                    and np.isfinite(s.get(mk, np.nan))])
+    if len(idx) < 8:
+        raise ValueError(f"only {len(idx)} selected stars - at least 8 are needed for the fit")
+    C = np.array([stars[i]['C'] for i in idx]); M = np.array([stars[i][mk] for i in idx])
+    Egrid = np.array([E_fixed]) if E_fixed is not None else np.arange(0.0, 3.0001, 0.005)
+    best = _fit_once(C, M, c0s, ms, kc, km, Egrid, clip)
+    if best is None:
+        raise ValueError("no reddening gives enough stars inside the colour range of the main sequence")
+    _, E, dm0 = best
+    # bootstrap
+    rng = np.random.default_rng(seed)
+    bE, bD = [], []
+    for _ in range(nboot):
+        j = rng.integers(0, len(C), len(C))
+        g = Egrid if E_fixed is not None else np.arange(max(0.0, E - 0.4), E + 0.4001, 0.01)
+        b = _fit_once(C[j], M[j], c0s, ms, kc, km, g, clip)
+        if b:
+            bE.append(b[1]); bD.append(b[2])
+    eE = float(np.std(bE)) if E_fixed is None and len(bE) > 5 else 0.0
+    eD = float(np.std(bD)) if len(bD) > 5 else np.nan
+    # final residuals, used stars
+    C0 = C - kc * E
+    inr = (C0 >= c0s[0]) & (C0 <= c0s[-1])
+    r = M - km * E - np.interp(C0, c0s, ms) - dm0
+    s = max(1.4826 * np.median(np.abs(r[inr])), 0.05)
+    used = inr & (np.abs(r) <= clip * s)
+    for s_ in stars:
+        for k in ('C0', 'M_abs', 'eM_abs', 'spt', 'ms_res'):
+            s_.pop(k, None)
+        s_['fit_used'] = False
+    eMk = 'e' + mk
+    for i, st in enumerate(stars):
+        c0 = st.get('C', np.nan) - kc * E
+        st['C0'] = c0
+        st['M_abs'] = st.get(mk, np.nan) - dm0 - km * E
+        st['eM_abs'] = float(np.sqrt(st.get(eMk, 0) ** 2 + (eD if np.isfinite(eD) else 0) ** 2 + (km * eE) ** 2))
+        if np.isfinite(c0) and c0s[0] - 0.05 <= c0 <= c0s[-1] + 0.05:
+            st['spt'] = _spt_name(float(np.interp(c0, c0s, nums)))
+            st['ms_res'] = st['M_abs'] - float(np.interp(c0, c0s, ms))
+        else:
+            st['spt'] = ''
+            st['ms_res'] = np.nan
+    for i, u in zip(idx, used):
+        stars[i]['fit_used'] = bool(u)
+    dist = 10 ** (dm0 / 5 + 1)
+    dd = [10 ** (d / 5 + 1) for d in bD]
+    edist = float(np.std(dd)) if len(dd) > 5 else np.nan
+    notes = []
+    if E_fixed is None and (E <= 0.0 or E >= 2.99):
+        notes.append("reddening at the edge of the search range - fit E(B-V) by hand")
+    if E_fixed is None and eE > 0.08:
+        notes.append(f"reddening poorly constrained (+-{eE:.2f}): the colour range of the stars is too small or "
+                     f"the sequence is contaminated - set E(B-V) to a literature value")
+    return {'E_BV': float(E), 'eE_BV': eE, 'E_fixed': E_fixed is not None, 'E_colour': float(kc * E),
+            'colour': f"{band1}-{band2}", 'mag_band': mag_band, 'A_band': float(km * E), 'A_V': float(3.315 * E),
+            'dm0': float(dm0), 'edm0': eD, 'dm_app': float(dm0 + km * E), 'dist_pc': float(dist),
+            'edist_pc': edist, 'dist_ly': float(dist * LY_PER_PC),
+            'edist_ly': edist * LY_PER_PC if np.isfinite(edist) else np.nan,
+            'n_sel': int(len(idx)), 'n_used': int(used.sum()), 'n_out_range': int((~inr).sum()),
+            'rms': float(np.std(r[used])) if used.sum() > 1 else np.nan, 'kc': kc, 'km': km,
+            'seq_c0': c0s, 'seq_m': ms, 'seq_num': nums, 'seq_source': seq['source'], 'notes': notes}
+
+
+def parallax_distance(stars, mask, plx_zero=-0.017):
+    """Median Gaia parallax (mas) of the selected members (Lindegren 2021 zero point corrected)
+    -> (plx, error, n, distance pc) or None."""
+    p = np.array([s.get('plx', np.nan) for s, k in zip(stars, mask) if k and s.get('member')], float)
+    p = p[np.isfinite(p)]
+    if len(p) < 3:
+        return None
+    pc = np.median(p) - plx_zero
+    e = 1.2533 * np.std(p) / np.sqrt(len(p))
+    return float(pc), float(e), int(len(p)), float(1000.0 / pc) if pc > 0 else np.nan
+
+
+def fit_lines(fit, stars, mask, plx=None, cluster=''):
+    """Text summary of the fit."""
+    b = fit['mag_band']
+    L = [f"Main-sequence fit{(' - ' + cluster) if cluster else ''}: {fit['n_used']} of {fit['n_sel']} selected "
+         f"stars used ({fit['n_out_range']} outside the colour range of the sequence, others clipped as "
+         f"evolved/binary/non-members); rms about the sequence {fit['rms']:.3f} mag.",
+         f"Reddening E(B-V) = {fit['E_BV']:.3f}" + (" (fixed)" if fit['E_fixed'] else f" +- {fit['eE_BV']:.3f}")
+         + ("" if fit['colour'] == 'B-V' else f",  E({fit['colour']}) = {fit['E_colour']:.3f}")
+         + f",  extinction A_V = {fit['A_V']:.2f}" + ("" if b == 'V' else f", A_{b} = {fit['A_band']:.2f}")
+         + " mag (R_V = 3.1)",
+         f"Distance modulus: apparent (m-M)_{b} = {fit['dm_app']:.2f}, true (m-M)0 = {fit['dm0']:.2f} "
+         f"+- {fit['edm0']:.2f}",
+         f"DISTANCE = {fit['dist_pc']:,.0f} +- {fit['edist_pc']:,.0f} pc  =  {fit['dist_ly']:,.0f} +- "
+         f"{fit['edist_ly']:,.0f} light years  (statistical error, bootstrap)"]
+    sel = [s for s, k in zip(stars, mask) if k and s.get('fit_used')]
+    if sel:
+        br = min(sel, key=lambda s: s['M_abs'])
+        L.append(f"Brightest main-sequence star used: M_{b} = {br['M_abs']:.2f}, ~{br['spt']} "
+                 f"(turn-off region; bluer/brighter members are evolved or blue stragglers)")
+        L.append(f"Absolute magnitudes of the selected stars: M_{b} {min(s['M_abs'] for s in sel):.1f} ... "
+                 f"{max(s['M_abs'] for s in sel):.1f}")
+    if plx:
+        L.append(f"Gaia check: median parallax of {plx[2]} selected members {plx[0]:.3f} +- {plx[1]:.3f} mas "
+                 f"(zero point +0.017 mas added) -> {plx[3]:,.0f} pc = {plx[3] * LY_PER_PC:,.0f} ly; "
+                 f"photometric/Gaia = {fit['dist_pc'] / plx[3]:.2f}")
+    L.append(f"Systematics: main sequence {fit['seq_source']} (+-0.1-0.2 mag), reddening law R_V = 3.1; "
+             "unresolved binaries and evolved stars make a sequence brighter -> distance too short if not clipped. "
+             "The mean dwarf sequence lies ~0.2-0.4 mag above the ZAMS for B/A stars, so for very young clusters "
+             "the distance may come out too short.")
+    for n in fit['notes']:
+        L.append("Note: " + n)
+    return L
+
+
+def write_fit_csv(path, stars, mask, fit, meta, cluster=''):
+    """The included (selected) stars with measured and derived quantities."""
+    from astropy.coordinates import SkyCoord
+    import astropy.units as u
+    b1, b2, mb = meta['band1'], meta['band2'], fit['mag_band']
+    sel = [s for s, k in zip(stars, mask) if k]
+    with open(path, 'w', newline='', encoding='utf-8') as f:
+        f.write(f"# Calibra cluster CMD - main-sequence fit{(' - ' + cluster) if cluster else ''}\n")
+        for l in fit_lines(fit, stars, mask, meta.get('plx'), cluster):
+            f.write("# " + l.replace('\n', ' ') + "\n")
+        f.write(f"# catalogue: {meta.get('catalogue')}, zero points {b1} {meta.get('Z1', np.nan):.3f} "
+                f"{b2} {meta.get('Z2', np.nan):.3f}, T{b1.lower()} {meta.get('T1', 0):+.4f} "
+                f"T{b2.lower()} {meta.get('T2', 0):+.4f}\n")
+        f.write(f"# M_abs = {mb} - (m-M)0 - A_{mb}; colour0 = ({b1}-{b2}) - E({b1}-{b2}); spectral class from "
+                f"colour0 assuming luminosity class V; ms_residual = M_abs - M(main sequence at colour0) "
+                f"(negative = brighter: evolved, binary or non-member)\n")
+        w = csv.writer(f)
+        w.writerow(['ra_deg', 'dec_deg', 'ra_hms', 'dec_dms', 'r_arcmin', b1, f"e_{b1}", b2, f"e_{b2}",
+                    f"{b1}-{b2}", f"e_{b1}-{b2}", f"({b1}-{b2})0", f"M_{mb}", f"e_M_{mb}", 'spectral_class',
+                    'ms_residual', 'used_in_fit', 'member', 'member_prob', 'gaia_plx_mas', 'saturated', 'close_pair'])
+        if not sel:
+            return 0
+        cs = SkyCoord([s['ra'] for s in sel] * u.deg, [s['dec'] for s in sel] * u.deg)
+        for s, c in zip(sel, cs):
+            def F(v, nd=3):
+                return f"{v:.{nd}f}" if v is not None and np.isfinite(v) else ''
+            w.writerow([f"{s['ra']:.6f}", f"{s['dec']:.6f}",
+                        c.ra.to_string(unit=u.hourangle, sep=':', precision=2, pad=True),
+                        c.dec.to_string(unit=u.deg, sep=':', precision=1, alwayssign=True, pad=True),
+                        F(s['r']), F(s.get('X1')), F(s.get('eX1')), F(s.get('X2')), F(s.get('eX2')), F(s.get('C')),
+                        F(s.get('eC')), F(s.get('C0')), F(s.get('M_abs')), F(s.get('eM_abs')), s.get('spt', ''),
+                        F(s.get('ms_res')), int(bool(s.get('fit_used'))), int(bool(s.get('member'))),
+                        F(s.get('prob', np.nan), 3), F(s.get('plx', np.nan), 4), int(bool(s.get('sat'))),
+                        int(bool(s.get('blend')))])
+    return len(sel)
+
+
+def plot_fit(ax, stars, mask, fit, meta):
+    """Lower panel: CMD with the fitted main sequence (dashed), absolute-magnitude scale (right) and
+    spectral classes (top)."""
+    b1, b2 = meta['band1'], meta['band2']
+    mb = fit['mag_band']
+    mk = 'X1' if mb == b1 else 'X2'
+    mask = np.asarray(mask, bool)
+    C = np.array([s.get('C', np.nan) for s in stars]); M = np.array([s.get(mk, np.nan) for s in stars])
+    used = np.array([bool(s.get('fit_used')) for s in stars]) & mask
+    other = mask & ~used
+    ax.scatter(C[other], M[other], s=12, facecolors='none', edgecolors='#8a96a3', lw=0.7,
+               label=f"selected, not used ({int(other.sum())})", zorder=2)
+    ax.scatter(C[used], M[used], s=13, c='#d1495b', lw=0, label=f"used in the fit ({int(used.sum())})", zorder=3)
+    cs = np.linspace(fit['seq_c0'][0], fit['seq_c0'][-1], 300)
+    mline = np.interp(cs, fit['seq_c0'], fit['seq_m'])
+    ax.plot(cs + fit['E_colour'], mline + fit['dm_app'], ls='--', color='#1f3b63', lw=1.4,
+            label=f"main sequence: E(B-V) {fit['E_BV']:.2f}, (m-M)0 {fit['dm0']:.2f}", zorder=4)
+    ax.invert_yaxis()
+    sel_ok = mask & np.isfinite(C) & np.isfinite(M)
+    if sel_ok.any():
+        x0, x1 = np.nanmin(C[sel_ok]), np.nanmax(C[sel_ok])
+        y0, y1 = np.nanmin(M[sel_ok]), np.nanmax(M[sel_ok])
+        ax.set_xlim(x0 - 0.15, x1 + 0.15)
+        ax.set_ylim(y1 + 0.4, y0 - 0.6)
+    ax.set_xlabel(f"{b1} - {b2}")
+    ax.set_ylabel(mb)
+    ax.grid(alpha=0.25)
+    ax.legend(loc='lower left', fontsize=8, framealpha=0.9)
+    dm = fit['dm_app']
+    sy = ax.secondary_yaxis('right', functions=(lambda m: m - dm, lambda a: a + dm))
+    sy.set_ylabel(f"M_{mb} (absolute, corrected for A_{mb} = {fit['A_band']:.2f})")
+    pos, lab = [], []
+    lo, hi = ax.get_xlim()
+    for spt in SPT_MAIN:
+        n = _spt_num(spt)
+        if fit['seq_num'][0] <= n <= fit['seq_num'][-1]:
+            c = float(np.interp(n, fit['seq_num'], fit['seq_c0'])) + fit['E_colour']
+            if lo <= c <= hi:
+                pos.append(c); lab.append(spt)
+    sx = ax.secondary_xaxis('top')
+    sx.set_xticks(pos)
+    sx.set_xticklabels(lab)
+    sx.set_xlabel("spectral class (main sequence, dereddened colour)", fontsize=9)
+    ax.set_title(f"Main-sequence fit: distance {fit['dist_ly']:,.0f} +- {fit['edist_ly']:,.0f} ly "
+                 f"({fit['dist_pc']:,.0f} pc)", fontsize=10, pad=28)

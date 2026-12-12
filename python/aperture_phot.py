@@ -48,14 +48,27 @@ def perform_aperture_photometry(image_data, results, aperture_radius, annulus_in
 
     pos = np.array(positions, dtype=float)
 
-    # Neighbour (blend) flag: any other detection inside the outer annulus radius
+    # Neighbour (blend) flag. v5.12: with detection flux (dao_flux) a neighbour counts if it lies
+    # within the inner annulus radius and is at most 5 mag fainter (its light reaches the aperture), or
+    # inside the annulus and brighter than the star (fainter stars in the annulus are removed by the
+    # sigma clipping - tested on NGC 7790: no bias for neighbours at 8-12 px).
+    # Without fluxes: any other detection inside the outer annulus radius (as before).
     try:
         from scipy.spatial import cKDTree
         tree = cKDTree(pos)
         pairs = tree.query_pairs(r=annulus_outer)
         blended = np.zeros(len(pos), dtype=bool)
+        fl = np.array([float(rs.get('dao_flux', np.nan) or np.nan) for rs in valid])
+        use_flux = np.isfinite(fl).all() and (fl > 0).all()
         for a, b in pairs:
-            blended[a] = blended[b] = True
+            if not use_flux:
+                blended[a] = blended[b] = True
+                continue
+            d = float(np.hypot(*(pos[a] - pos[b])))
+            for i, j in ((a, b), (b, a)):
+                ratio = fl[j] / fl[i]
+                if (d <= annulus_inner and ratio >= 0.01) or ratio >= 1.0:
+                    blended[i] = True
     except Exception:
         blended = np.zeros(len(pos), dtype=bool)
 

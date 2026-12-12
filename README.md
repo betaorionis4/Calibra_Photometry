@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.9.3 — 2026-12-06  
+**Version:** 5.12 — 2026-12-12  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,18 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.12 (2026-12-12)
+
+- Crowded fields: close companions are detected again (photutils 3.0 silently dropped every star within 2.5 FWHM of a brighter one - about 20 % of the stars in NGC 7790); the *blended* flag counts only neighbours that matter. Cluster CMD: close-pair flag and a small aperture with aperture correction (default), which halves the residuals against Stetson in NGC 7790.
+
+## What's new in v5.11 (2026-12-12)
+
+- Cluster CMD: **main-sequence fit** - reddening E(B-V) (fitted or fixed) and distance (pc and light years, bootstrap errors, Gaia parallax check of the members); second diagram with the dashed main sequence, absolute-magnitude scale and spectral classes; CSV of the included stars with absolute magnitude and suggested spectral class.
+
+## What's new in v5.10 (2026-12-12)
+
+- New tab **Cluster CMD**: colour-magnitude (Hertzsprung-Russell) diagrams of star clusters. Frames in two bands (also series with different exposure times) -> all stars in a circle measured, calibrated with the catalogue stars of the field (zero points + colour coefficients of the setup or fitted), cuts (magnitude, colour, error, radius, saturated/blended) and cluster members from Hunt & Reffert 2023 or Cantat-Gaudin 2020 (VizieR with mirrors, cached) or a local file. Saturated measurements are dropped per frame, so short exposures supply the bright stars. Table (CSV) and diagram can be saved.
 
 ## What's new in v5.9.3 (2026-12-06)
 

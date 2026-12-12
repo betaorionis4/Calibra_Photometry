@@ -4,6 +4,63 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.12] — 2026-12-12 — Crowded fields: close companions, blend flag, small aperture
+
+Changed files: `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/star_detection.py`, `python/data_mining.py`, `python/aperture_phot.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Fixed
+- photutils 3.0 changed the default `min_separation` of DAOStarFinder from 0 to 2.5 x fwhm (8.75 px with the 3.5 px kernel): every star within ~9 px of a brighter one was silently not detected, its light went into the neighbour's aperture or annulus. New `cluster_cmd.find_stars` (min separation max(1.2 x fwhm, 2.5 px), works with older photutils) used by `star_detection.detect_stars` (pipeline), `data_mining` and the Cluster CMD. NGC 7790 V 60 s: 6,264 instead of 5,165 stars.
+
+### Changed
+- `aperture_phot` blend flag: with detection fluxes, a neighbour counts if it lies within the inner annulus radius and is at most 5 mag fainter, or in the annulus and brighter than the star (before: any detection within the outer radius). Otherwise the extra detections would have flagged 52 % of the stars. NGC 7790 V: zero point unchanged (23.758), rms unchanged; the newly flagged standards were 0.044 mag too bright; standards used 31 instead of 40 (V), 8 instead of 12 (B).
+- Cluster CMD: second detection pass with the measured FWHM; close-pair flag (neighbour within aperture + 1.5 FWHM, at most 2.5 mag fainter) replaces the annulus 'blended' flag - excluded from calibration, cut 'without close pairs' (default on); CSV column `close_pair`.
+
+### Added
+- Cluster CMD: small aperture (default on, 1.2 x FWHM) with an aperture correction per frame from isolated bright stars (no close pair, no neighbour in the annulus with >= 10 % of the peak, S/N > 30; fewer than 5 -> normal aperture). Info text: median nearest-neighbour distance, close pairs, aperture corrections.
+
+### Checked
+- Crowding test NGC 7790 V 60 s (m(2.5 FWHM) - m(1 FWHM) vs nearest neighbour): < 5 px -0.35 mag, 5-8 px -0.009 (tail -0.10), >= 8 px 0; sky annulus unbiased. Stetson standards are isolated (none with a neighbour < 10 px) and cannot test crowding.
+- NGC 7790 B+V 30+60 s, members, close pairs removed: small aperture V/B-V residuals 0.014/0.020 (normal 0.016/0.024, 5.11 0.018/0.024); MS rms 0.38 (normal 0.48); distance with E(B-V) 0.52: 3,092 pc = 0.95 x Gaia (normal 2,947; 5.11 2,901).
+- `test_cluster_cmd_close_pairs_and_small_aperture` (synthetic image: pair 6 px apart found and flagged, faint neighbour not, aperture correction reproduces the normal aperture within 0.005); GUI run OK; 97 tests pass.
+
+---
+
+## [5.11] — 2026-12-12 — Cluster CMD: main-sequence fit, distance, absolute magnitudes, spectral classes
+
+Changed files: `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- `fit_main_sequence`: built-in mean dwarf sequence (Pecaut & Mamajek 2013, rounded; SpT, (B-V)0, M_V, (V-Rc)0, (V-Ic)0) or own CSV (`read_sequence`); shifted along the reddening vector (A_X/E(B-V) = SFD98 Landolt values, R_V = 3.1) and in magnitude; grid in E(B-V) 0-3 (or fixed), true distance modulus = clipped median, score = clipped mean absolute deviation (penalised for clipped stars); 2.5 sigma clipping; bootstrap errors of E, (m-M)0 and distance. Colours B-V, V-R, V-I, R-I.
+- Per star: dereddened colour, absolute magnitude + error, suggested spectral class (luminosity class V), residual from the sequence, used flag.
+- `parallax_distance`: median Gaia parallax of the selected members (+0.017 mas zero point) - members now keep the parallax of the member list.
+- `fit_lines`: results text (E(B-V), A_V, distance moduli, distance in pc and light years, stars used, rms, turn-off star, Gaia check, systematics, warning when E is poorly constrained).
+- `write_fit_csv`: included stars with coordinates (deg + sexagesimal), measured and derived quantities.
+- Plot: second row with the selected stars, dashed fitted sequence, absolute-magnitude axis (right) and spectral classes B0/A0/F0/G0/K0 (top). Tab: section "4. Main-sequence fit" (fit/fixed reddening, sequence file, fit, remove, save CSV, results window); the fit follows the cuts.
+
+### Checked
+- NGC 7790 members (8', B+V 30+60 s): E(B-V) 0.525 +- 0.12 (literature 0.52-0.53), (m-M)0 12.32 +- 0.29, 2,915 +- 364 pc = 9,509 ly; Gaia members 3,256 pc (ratio 0.90 - mean dwarf sequence above the ZAMS for B stars). E fixed 0.52: 2,901 +- 102 pc. Field stars within 3' without membership: ratio 0.76 (contamination).
+- GUI run (4.6' circle from *Find cluster*): fit text, CSV (50 members with M_V and spectral class), fixed reddening after the change.
+- `test_cluster_cmd_main_sequence_fit` (synthetic cluster E 0.45, (m-M)0 11.0 recovered; evolved stars clipped; CSV; own sequence file); 96 tests pass.
+
+---
+
+## [5.10] — 2026-12-12 — Cluster CMD: colour-magnitude diagrams of star clusters
+
+Changed files: `python/cluster_cmd.py` (new), `python/cluster_tab.py` (new), `gui.py` (tab, sidebar button, build call), `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- Tab *Cluster CMD* (Section 7b3 of the manual): frames in two bands -> all stars in a circle (centre + radius; *Find cluster* from Hunt & Reffert 2023, name resolver or image centre) measured (DAOStarFinder, aperture = FWHM factor x FWHM per frame, local sky, noise model of `aperture_phot`), calibrated with the reference-catalogue stars of the field: X = b + Z + T C, C = (b1 - b2 + Z1 - Z2)/(1 - T1 + T2); T from the instrument setup (missing band coefficient derived from the colour coefficient; pairs B-V, V-R, V-I, U-B, R-I), fitted in the field (colour range >= 0.3) or none; instrumental if no catalogue. Zero points sigma-clipped; final zero points from the stars that pass both bands' clips.
+- Frame series per band, also with different exposure times: union of the stars of all frames, offsets to the frame with the most stars from good common stars (S/N > 30, not blended, peak < 80 % of saturation), weighted mean. Saturated measurements are never used (a star saturated in the long frames keeps its short-exposure value; saturated in all frames -> left out, counted in the log); peak > 80 % of saturation used only as last resort and flagged. Saturation level = Settings limit, or `SATURATE`/`DATAMAX` from the header if lower.
+- Cluster members: Hunt & Reffert 2023 (J/A+A/673/A114) or Cantat-Gaudin et al. 2020 (J/A+A/640/A1) via VizieR - main server, then the mirrors CfA, IUCAA, NAO (main CDS server answered 404 on 2026-12-12, CfA worked) - cached as CSV in `output/cluster_members`; or a local member file (CSV/TSV/semicolon, RA/Dec in deg or sexagesimal, optional probability and cluster name). Clusters in the area listed (most numerous first), members within 2" marked.
+- Cuts (live): magnitude, colour, colour error, distance from the centre, saturated, blended, members only with minimum probability. CMD + field map; CSV with all stars, flags and the selection; diagram as PNG/PDF/SVG.
+
+### Checked
+- NGC 7790 (27 Nov, B+V 30 s + 60 s, 8', Stetson, setup MWT SAAF): 730 stars in both bands, 30 calibration stars, residuals V 0.018 / B-V 0.024 rms; 85 of 141 HR23 members measured; members' main sequence at B-V ~ 0.5, Cepheids CF Cas, CEa/CEb Cas at V 10-11. V-R from the same field: residuals V 0.018, R 0.031, V-R 0.028 (Tv_vr derived from Tvr).
+- Scripted GUI run with the real main loop (13 frames 10/30/60 s B, V, R): file list restored from the session, *Find cluster*, measure, members, cuts, CSV and diagram saved, switch to V-R.
+- `test_cluster_cmd_combine_saturation_and_exposures`, `test_cluster_cmd_calibration_members_and_cuts`; 95 tests pass.
+
+---
+
 ## [5.9.3] — 2026-12-06 — Fix: comma in the notes of AAVSO submission files
 
 Changed files: `python/time_series.py`, `python/two_band.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
