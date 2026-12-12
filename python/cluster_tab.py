@@ -61,6 +61,7 @@ def build(parent, root, vars_dict, hooks):
     sig_var = V("cmd_detect_sigma", "5.0")
     calerr_var = V("cmd_cal_err", "0.05")
     smallap_var = V("cmd_small_aperture", True, bool); smallfac_var = V("cmd_small_aperture_factor", "1.2")
+    method_var = V("cmd_phot_method", "aperture")
     magband_var = V("cmd_mag_band", "red")
     mmin_var = V("cmd_mag_min", ""); mmax_var = V("cmd_mag_max", "")
     cmin_var = V("cmd_col_min", ""); cmax_var = V("cmd_col_max", "")
@@ -72,6 +73,8 @@ def build(parent, root, vars_dict, hooks):
     mcl_var = V("cmd_member_cluster", "")
     efit_var = V("cmd_fit_reddening", True, bool); efix_var = V("cmd_ebv_fixed", "")
     seqfile_var = V("cmd_sequence_file", "")
+    robust_var = V("cmd_fit_robust", True, bool)
+    sptlo_var = V("cmd_fit_spt_from", ""); spthi_var = V("cmd_fit_spt_to", "")
     status_var = tk.StringVar(value="Add frames (two bands), set the area and press 'Measure and plot'.")
 
     def log(msg):
@@ -192,12 +195,19 @@ def build(parent, root, vars_dict, hooks):
     ttk.Entry(g, textvariable=sig_var, width=6).grid(row=3, column=5, sticky="w")
     lab(3, 6, "Calib. stars max error:")
     ttk.Entry(g, textvariable=calerr_var, width=6).grid(row=3, column=7, sticky="w")
+    lab(4, 0, "Photometry:")
     sa = tk.Frame(g, bg=BG); sa.grid(row=4, column=1, columnspan=7, sticky="w", pady=(2, 0))
+    ttk.Radiobutton(sa, text="aperture", value="aperture", variable=method_var).pack(side="left")
+    ttk.Radiobutton(sa, text="PSF (globular clusters, dense cores)", value="psf",
+                    variable=method_var).pack(side="left", padx=(6, 14))
     ttk.Checkbutton(sa, text="small aperture (crowded fields):", variable=smallap_var).pack(side="left")
     ttk.Entry(sa, textvariable=smallfac_var, width=5).pack(side="left", padx=2)
     tk.Label(sa, text="x FWHM, with aperture correction from isolated stars of each frame", bg=BG).pack(side="left")
     tk.Label(f2, bg=BG, fg="#666", font=("Segoe UI", 8), justify="left", wraplength=980,
-             text="Aperture = 'FWHM factor' x FWHM of each frame (Settings, Camera & Photometry), gain and "
+             text="PSF: an empirical PSF from isolated stars of each frame is fitted to every star with all "
+                  "neighbours subtracted, on a smooth background map (for globular clusters and dense cores; "
+                  "slower, needs >= 5 isolated bright stars per frame, falls back to the aperture otherwise). "
+                  "Aperture = 'FWHM factor' x FWHM of each frame (Settings, Camera & Photometry), gain and "
                   "saturation from Settings; the small aperture (1-1.5 FWHM) takes less light from neighbours and "
                   "is better for faint stars. Stars are separated down to ~1.2 FWHM; a star with a neighbour whose "
                   "light reaches the aperture (within aperture + 1.5 FWHM) and that is at most 2.5 mag fainter is a "
@@ -315,7 +325,7 @@ def build(parent, root, vars_dict, hooks):
         except ValueError:
             small = 0.0
         prm = dict(detect_sigma=float(sig_var.get() or 5), detect_fwhm=setting('detect_fwhm', 3.5),
-                   small_aperture=small,
+                   small_aperture=small, method=method_var.get() or 'aperture',
                    fwhm_factor=setting('aperture_fwhm_factor', 2.5),
                    annulus_gap=setting('annulus_inner_gap', 2.0), annulus_width=setting('annulus_width', 5.0),
                    aperture_radius=setting('aperture_radius', 5.0), annulus_inner=setting('annulus_inner', 8.0),
@@ -379,6 +389,7 @@ def build(parent, root, vars_dict, hooks):
                             apcorr={b: [round(f['apcorr'], 3) for f in frames[b] if f.get('n_apcorr')]
                                     for b in (b1, b2)},
                             n_close=sum(1 for s_ in stars if s_['blend']),
+                            n_psf=sum(1 for b in (b1, b2) for f in frames[b] if f.get('method') == 'psf'),
                             nn_px={b: round(float(np.median([f['nn_median_px'] for f in frames[b]])), 1)
                                    for b in (b1, b2)})
                 if st['members']:
@@ -525,12 +536,25 @@ def build(parent, root, vars_dict, hooks):
         if p:
             seqfile_var.set(p)
     ttk.Button(g5, text="...", width=3, command=browse_seq).grid(row=1, column=6, sticky="w", padx=2)
+    tk.Label(g5, text="Fit:", bg=BG).grid(row=2, column=0, sticky="e", padx=(0, 4))
+    ttk.Checkbutton(g5, text="robust (peak of the distribution - many field stars)", variable=robust_var).grid(
+        row=2, column=1, columnspan=3, sticky="w")
+    sr = tk.Frame(g5, bg=BG); sr.grid(row=2, column=4, columnspan=3, sticky="w", padx=(10, 0))
+    tk.Label(sr, text="only spectral types", bg=BG).pack(side="left")
+    ttk.Entry(sr, textvariable=sptlo_var, width=5).pack(side="left", padx=2)
+    tk.Label(sr, text="to", bg=BG).pack(side="left")
+    ttk.Entry(sr, textvariable=spthi_var, width=5).pack(side="left", padx=2)
+    tk.Label(sr, text="(e.g. A0 to F9; blank = all)", bg=BG, fg="#666").pack(side="left")
     b5 = tk.Frame(f5, bg=BG); b5.pack(fill="x", padx=8, pady=(0, 4))
     fit_txt = tk.Text(f5, height=11, font=("Consolas", 9), wrap="word", bg="#f7f9fb", relief="flat")
     tk.Label(f5, bg=BG, fg="#666", font=("Segoe UI", 8), justify="left", wraplength=980,
              text="The fit uses the stars selected in 3 (best: members only, saturated stars removed): it shifts the "
                   "main sequence along the reddening vector (R_V = 3.1) and in magnitude; stars far from it "
-                  "(evolved, binaries, non-members) are clipped. The diagram below gets a second panel with the "
+                  "(evolved, binaries, non-members) are clipped. 'Robust' takes the reddening and distance at which "
+                  "most stars line up on the sequence (peak) instead of the median - field stars, which lie mostly "
+                  "below the sequence, and binaries above it no longer pull it. A spectral-type range (e.g. A0-F9) "
+                  "fits only that part; it pins the distance well with a fixed E(B-V), but alone it hardly "
+                  "constrains the reddening (the A-F sequence runs nearly parallel to the reddening vector). The diagram below gets a second panel with the "
                   "fitted sequence, the absolute-magnitude scale (right) and the spectral classes (top); the fit "
                   "follows changes of the cuts.").pack(anchor="w", padx=8)
     fit_txt.pack(fill="x", padx=8, pady=(2, 8))
@@ -551,7 +575,10 @@ def build(parent, root, vars_dict, hooks):
                 ef = float(efix_var.get())
             seq = cc.read_sequence(seqfile_var.get().strip() or None)
             mb = i['band1'] if magband_var.get() == 'blue' else i['band2']
-            fit = cc.fit_main_sequence(st['stars'], st['mask'], i['band1'], i['band2'], mb, E_fixed=ef, seq=seq)
+            rng = (sptlo_var.get().strip(), spthi_var.get().strip())
+            fit = cc.fit_main_sequence(st['stars'], st['mask'], i['band1'], i['band2'], mb, E_fixed=ef, seq=seq,
+                                       estimator='mode' if robust_var.get() else 'median',
+                                       spt_range=rng if any(rng) else None)
         except Exception as e:
             fit_txt.delete('1.0', 'end')
             fit_txt.insert('end', f"Main-sequence fit not possible: {e}")
@@ -623,7 +650,8 @@ def build(parent, root, vars_dict, hooks):
         ap = "; ".join(f"{b} {v}" for b, v in i.get('apcorr', {}).items() if v)
         L.append(f"Crowding: median nearest-neighbour distance {i.get('nn_px')} px; {i.get('n_close', 0)} of "
                  f"{i['n_paired']} stars in close pairs (not used for the calibration)."
-                 + (f" Small aperture, aperture corrections: {ap}." if ap else ""))
+                 + (f" PSF photometry in {i['n_psf']} of {sum(i['n_frames'].values())} frames." if i.get('n_psf') else "")
+                 + (f" {'PSF' if i.get('n_psf') else 'Small aperture'}, aperture corrections: {ap}." if ap else ""))
         if i['mode'] == 'instrumental':
             L.append("Not calibrated: instrumental magnitudes (per second) and colour.")
         else:
@@ -680,7 +708,8 @@ def build(parent, root, vars_dict, hooks):
         _pending['id'] = root.after(400, replot)
 
     for v in (mmin_var, mmax_var, cmin_var, cmax_var, emax_var, rmax_var, nosat_var, noblend_var, memonly_var,
-              pmin_var, showrem_var, err_bars_var, magband_var, efit_var, efix_var):
+              pmin_var, showrem_var, err_bars_var, magband_var, efit_var, efix_var, robust_var, sptlo_var,
+              spthi_var):
         v.trace_add('write', schedule)
 
     def reset_cuts():
@@ -711,7 +740,7 @@ def build(parent, root, vars_dict, hooks):
         meta['member_list'] = mem_lbl.get() if st['members'] else 'none'
         meta['frames'] = "; ".join(os.path.basename(p_) for p_ in st['files']
                                    if st['bands'].get(p_) in (meta['band1'], meta['band2']))
-        cc.write_csv(p, st['stars'], st['mask'], meta)
+        cc.write_csv(p, st['stars'], st['mask'], meta, fit=st.get('fit') if st.get('fit_on') else None)
         status_var.set(f"Saved {p}")
 
     def save_png():

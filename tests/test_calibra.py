@@ -2441,3 +2441,106 @@ def test_cluster_cmd_close_pairs_and_small_aperture(tmp_path):
     assert small['n_apcorr'] >= 5 and small['apcorr'] < 0
     d = [at(small, x, y)['m'] - at(big, x, y)['m'] for x, y in iso]
     assert abs(np.median(d)) < 0.005 and np.std(d) < 0.02
+
+
+def test_cluster_cmd_psf_photometry(tmp_path):
+    """v5.13: PSF photometry (method='psf') - isolated stars agree with the true fluxes, a close pair
+    (1.3 FWHM) is measured correctly where the aperture is far off, a star hidden next to a brighter one
+    is found in the residual image, and a crowded clump does not make it slow."""
+    import time
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    from python import cluster_cmd as cc
+    rng = np.random.default_rng(7)
+    n = 300
+    yy, xx = np.mgrid[0:n, 0:n]
+    img = np.full((n, n), 1000.0)
+    sig = 1.0                                                            # FWHM 2.35 px
+    truth = []
+
+    def add(x, y, flux):
+        img[:] += flux / (2 * np.pi * sig ** 2) * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * sig ** 2))
+        truth.append((x, y, flux))
+    iso = []
+    for gx in range(25, 290, 30):
+        for gy in range(25, 290, 30):
+            if 100 < gx < 200 and 100 < gy < 200:
+                continue
+            add(gx + rng.uniform(-.5, .5), gy + rng.uniform(-.5, .5), 10 ** rng.uniform(3.8, 4.8)); iso.append(len(truth) - 1)
+    add(130.0, 130.0, 40000); add(133.0, 130.3, 20000)                   # close pair, 3 px = 1.3 FWHM
+    add(170.0, 130.0, 40000); add(172.0, 131.5, 4000)                    # hidden: 2.5 px, 2.5 mag fainter
+    for _ in range(60):                                                   # clump
+        add(150 + rng.normal(0, 8), 175 + rng.normal(0, 8), 10 ** rng.uniform(3.0, 4.3))
+    img = rng.poisson(img).astype(float)
+    w = WCS(naxis=2)
+    w.wcs.ctype = ['RA---TAN', 'DEC--TAN']; w.wcs.crval = [10.0, 20.0]; w.wcs.crpix = [n / 2, n / 2]
+    w.wcs.cdelt = [-1 / 3600, 1 / 3600]
+    h = w.to_header(); h['EXPTIME'] = 10.0; h['FILTER'] = 'V'
+    p = tmp_path / 'f.fits'
+    fits.PrimaryHDU(img.astype(np.float32), header=h).writeto(p)
+    ra0, dec0 = w.all_pix2world(n / 2, n / 2, 0)
+    kw = dict(detect_fwhm=3.5, fwhm_factor=2.5, gain=1.0, saturation=1e9, log=lambda *a: None)
+    ap = cc.measure_frame(str(p), float(ra0), float(dec0), 3.0, **kw)
+    t0 = time.time()
+    ps = cc.measure_frame(str(p), float(ra0), float(dec0), 3.0, method='psf', **kw)
+    assert time.time() - t0 < 60
+    assert ps['method'] == 'psf' and ps['n_apcorr'] >= 5
+
+    def at(fr, k):
+        x, y, _ = truth[k]
+        s = min(fr['stars'], key=lambda s: np.hypot(s['x'] - 1 - x, s['y'] - 1 - y))
+        return s if np.hypot(s['x'] - 1 - x, s['y'] - 1 - y) < 1.0 else None
+
+    def mtrue(k):
+        return -2.5 * np.log10(truth[k][2] / 10.0)
+    d = [at(ps, k)['m'] - mtrue(k) for k in iso]
+    assert abs(np.median(d)) < 0.01 and np.std(d) < 0.02
+    kp = [i for i, t in enumerate(truth) if t[:2] in ((130.0, 130.0), (133.0, 130.3))]
+    for k in kp:
+        assert abs(at(ps, k)['m'] - mtrue(k)) < 0.05
+    assert max(abs(at(ap, k)['m'] - mtrue(k)) for k in kp if at(ap, k)) > 0.15
+    kh = [i for i, t in enumerate(truth) if t[:2] == (172.0, 131.5)][0]
+    s = at(ps, kh)
+    assert s is not None and abs(s['m'] - mtrue(kh)) < 0.15
+
+
+def test_cluster_cmd_robust_fit_field_stars_and_csv(tmp_path):
+    """v5.13: a nearby cluster (E(B-V) = 0.04, (m-M)0 = 5.65) in a large field: many background stars
+    below the sequence pull the clipped median (distance too long); the robust fit (peak of the
+    distribution) recovers the distance and E; a spectral-type range works with a fixed E; the main CSV
+    carries the spectral classes."""
+    from python import cluster_cmd as cc
+    rng = np.random.default_rng(11)
+    seq = cc.read_sequence()
+    E, DM0 = 0.04, 5.65
+    stars = []
+
+    def add(c, v, member):
+        stars.append({'ra': 56 + len(stars) * 1e-4, 'dec': 24.0, 'r': 1.0, 'x': 1.0, 'y': 1.0, 'C': c, 'X2': v,
+                      'X1': v + c, 'eX1': 0.02, 'eX2': 0.02, 'eC': 0.02, 'b1': -5.0, 'b2': -5.0, 'n1': 1, 'n2': 1,
+                      'sat': False, 'blend': False, 'member': member, 'prob': 1.0 if member else np.nan})
+    for _ in range(90):
+        c0 = -0.15 + 1.3 * rng.random()
+        add(c0 + E + rng.normal(0, 0.015), float(np.interp(c0, seq['bv'], seq['mv'])) + DM0 + 3.315 * E
+            + rng.normal(0, 0.05), True)
+    for _ in range(250):                                                  # field: 1.5 - 4 mag below
+        c0 = 0.3 + 0.9 * rng.random()
+        add(c0 + 0.1 * rng.random(), float(np.interp(c0, seq['bv'], seq['mv'])) + DM0 + 1.5 + 2.5 * rng.random(),
+            False)
+    mask = np.ones(len(stars), bool)
+    med = cc.fit_main_sequence(stars, mask, 'B', 'V', 'V', E_fixed=E, nboot=10)
+    rob = cc.fit_main_sequence(stars, mask, 'B', 'V', 'V', estimator='mode', nboot=20)
+    assert med['dm0'] - DM0 > 0.5                                         # median pulled down by the field
+    assert abs(rob['dm0'] - DM0) < 0.15 and abs(rob['E_BV'] - E) < 0.06
+    af = cc.fit_main_sequence(stars, mask, 'B', 'V', 'V', E_fixed=E, estimator='mode', spt_range=('A0', 'F9'),
+                              nboot=10)
+    assert abs(af['dm0'] - DM0) < 0.15 and af['spt_range'][0].startswith('A') and af['spt_range'][1][0] in 'FG'
+    assert 'spectral types A' in "\n".join(cc.fit_lines(af, stars, mask))
+    assert cc.spt_number('A0') == 20 and cc.spt_number('g2.5') == 42.5 and cc.spt_number('x') is None
+    p = tmp_path / 'cmd.csv'
+    cc.write_csv(str(p), stars, mask, {'band1': 'B', 'band2': 'V'}, fit=rob)
+    rows = list(csv.DictReader(l for l in open(p) if not l.startswith('#')))
+    assert {'spectral_class', 'M_V', '(B-V)0', 'used_in_fit'} <= set(rows[0])
+    assert sum(1 for r in rows[:90] if r['spectral_class']) >= 80
+    cc.write_csv(str(p), stars, mask, {'band1': 'B', 'band2': 'V'})         # without a fit: no such columns
+    assert 'spectral_class' not in open(p).read()

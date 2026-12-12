@@ -132,14 +132,17 @@ def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0
                   fwhm_factor=2.5, annulus_gap=2.0, annulus_width=5.0,
                   aperture_radius=5.0, annulus_inner=8.0, annulus_outer=13.0,
                   gain=1.0, saturation=60000.0, stack_mode='average', sky_noise_factor=1.0,
-                  small_aperture=0.0, close_factor=1.5, close_dmag=2.5, log=print):
+                  small_aperture=0.0, close_factor=1.5, close_dmag=2.5, method='aperture', log=print):
     """All stars inside the circle (ra0, dec0, radius) of one frame.
     Returns dict with file, band, exptime, airmass, fwhm, r_ap and 'stars' (list of dicts:
     ra, dec, x, y, r (arcmin from centre), flux, flux_err, snr, m (instr. mag per second), e,
     sat, near_sat, blend (= close pair: neighbour within aperture radius + close_factor x FWHM, i.e.
     its light reaches the aperture, and at most close_dmag fainter), edge). small_aperture > 0: aperture small_aperture x FWHM with an aperture correction
     to the normal aperture from isolated bright stars. None if the frame has no WCS or no part of
-    the circle on it."""
+    the circle on it.
+    method='psf' (v5.13, crowded fields / globular clusters): PSF photometry (python.psf_phot) with a
+    background map and an empirical PSF; stars found in the residual image are added; aperture
+    correction PSF -> normal aperture from isolated bright stars; close pair = neighbour within 1 FWHM."""
     from python.faint_target import _read_frame, frame_fwhm
     from python.aperture_phot import perform_aperture_photometry
     from astropy.stats import sigma_clipped_stats
@@ -227,12 +230,16 @@ def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0
     tree = cKDTree(np.column_stack((xs, ys)))
     r_meas = small_aperture * fw if (small_aperture and small_aperture > 0 and fw) else r_ap
     rc = min(r_meas, r_ap) + close_factor * (fw or detect_fwhm)
-    close = np.zeros(len(xs), bool)
-    for a, b in tree.query_pairs(rc):
-        if peaks[b] - med >= (peaks[a] - med) * 10 ** (-0.4 * close_dmag):
-            close[a] = True
-        if peaks[a] - med >= (peaks[b] - med) * 10 ** (-0.4 * close_dmag):
-            close[b] = True
+
+    def close_pairs(tree_, pk_, rad):
+        cl = np.zeros(len(pk_), bool)
+        for a, b in tree_.query_pairs(rad):
+            if pk_[b] - med >= (pk_[a] - med) * 10 ** (-0.4 * close_dmag):
+                cl[a] = True
+            if pk_[a] - med >= (pk_[b] - med) * 10 ** (-0.4 * close_dmag):
+                cl[b] = True
+        return cl
+    close = close_pairs(tree, peaks, rc)
 
     def phot(rad):
         res_ = [{'id': f"S{k}", 'x': xs[k] + 1.0, 'y': ys[k] + 1.0} for k in range(len(xs))]
@@ -243,6 +250,16 @@ def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0
         return res_
 
     res = phot(r_ap)
+    if method == 'psf' and fw:
+        out = _measure_psf(data, sub, xa, ya, xs, ys, ra, dec, r, peaks, res, close, tree, close_pairs, fw,
+                           r_ap, r_out, med, gain, saturation, detect_sigma, exptime, wcs, ra0, dec0,
+                           radius_arcmin, name, log, phot_factor=small_aperture if small_aperture > 0 else 1.2)
+        if out is not None:
+            out.update({'file': path, 'band': band, 'exptime': exptime, 'airmass': _hdr_float(hdr, ['AIRMASS']),
+                        'fwhm': fw, 'scale': scale})
+            log(f"  - {name} [{band}, {exptime:g} s]: {out.pop('_txt')}")
+            return out
+        log(f"  - {name}: PSF photometry not possible - aperture photometry used")
     apc, eapc, napc, r_used = 0.0, 0.0, 0, r_ap
     if small_aperture and small_aperture > 0 and fw:
         r_small = small_aperture * fw
@@ -283,7 +300,7 @@ def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0
                       'sat': bool(np.isfinite(pk) and pk >= saturation),
                       'near_sat': bool(np.isfinite(pk) and pk >= 0.8 * saturation),
                       'peak': float(pk) if np.isfinite(pk) else np.nan,
-                      'blend': bool(close[k]), 'edge': bool(s.get('edge', False))})
+                      'blend': bool(close[k]), 'edge': bool(s.get('edge', False)), 'qfit': np.nan})
     n_ok = sum(1 for s in stars if np.isfinite(s['m']))
     nn = tree.query(np.column_stack((xs, ys)), k=2)[0][:, 1] if len(xs) > 1 else np.array([np.inf])
     aptxt = (f"aperture {r_used:.1f} px ({small_aperture:g} FWHM) + aperture correction {apc:+.3f} +- {eapc:.3f} "
@@ -295,6 +312,97 @@ def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0
     return {'file': path, 'band': band, 'exptime': exptime, 'airmass': _hdr_float(hdr, ['AIRMASS']),
             'fwhm': fw, 'r_ap': r_used, 'apcorr': apc, 'e_apcorr': eapc, 'n_apcorr': napc, 'scale': scale,
             'n_close': int(close.sum()), 'nn_median_px': float(np.median(nn)), 'stars': stars}
+
+
+def _measure_psf(data, sub, xa, ya, xs, ys, ra, dec, r, peaks, res_ap, close_ap, tree, close_pairs, fw,
+                 r_ap, r_out, med, gain, saturation, detect_sigma, exptime, wcs, ra0, dec0, radius_arcmin,
+                 name, log, phot_factor=1.2):
+    """PSF branch of measure_frame (v5.13). Returns the frame dict (without file/band/...) or None.
+    Flux = aperture of phot_factor x FWHM on the image with all other stars subtracted (fitted PSF models),
+    aperture correction to the normal aperture from isolated bright stars. Crowded stars (subtracted
+    neighbour light > 10 % in that aperture) and stars without it (edge, saturated pixel) get the PSF-fit
+    flux, scaled to the same system."""
+    from python import psf_phot
+    try:
+        p = psf_phot.psf_photometry(sub, xs - xa, ys - ya, peaks, fw, gain=gain, saturation=saturation,
+                                    detect_sigma=detect_sigma, iterate=True, phot_radius=phot_factor * fw, log=log)
+    except Exception as exc:                                    # e.g. too few isolated stars for the PSF
+        log(f"  - {name}: PSF: {exc}")
+        return None
+    n0 = len(xs)
+    X, Y = p['x'] + xa, p['y'] + ya
+    # new stars from the residual image: sky position, circle, peak
+    if len(X) > n0:
+        nra, ndec = wcs.all_pix2world(X[n0:], Y[n0:], 0)
+        nr = ang_sep_arcmin(ra0, dec0, nra, ndec)
+        ny_, nx_ = data.shape
+        npk = data[np.clip(np.round(Y[n0:]).astype(int), 0, ny_ - 1), np.clip(np.round(X[n0:]).astype(int), 0, nx_ - 1)]
+        ra = np.concatenate((ra, nra)); dec = np.concatenate((dec, ndec)); r = np.concatenate((r, nr))
+        peaks = np.concatenate((peaks, npk))
+    # refitted positions of the detected stars -> sky positions
+    ra_f, dec_f = wcs.all_pix2world(X, Y, 0)
+    keep = (r <= radius_arcmin)
+    FA, EA = p['flux_ap'], p['flux_ap_err']
+    okA = np.isfinite(FA) & (FA > 0) & np.isfinite(EA) & (EA > 0)
+    okF = np.isfinite(p['flux']) & (p['flux'] > 0)
+    both = okA & okF
+    scale_fa = float(np.median(FA[both] / p['flux'][both])) if both.sum() >= 5 else np.nan
+    # crowded stars (neighbour light in the small aperture > 10 % of their own): PSF-fit flux, which is
+    # better there (tested on the core of M 3); others: aperture on the neighbour-subtracted image, which is
+    # more robust against small PSF errors (undersampled frames, PSF varying over the field)
+    crowded = ~(p['contam'] <= 0.10)
+    useA = okA & ~crowded
+    F = np.where(useA, FA, p['flux'] * scale_fa if np.isfinite(scale_fa) else np.nan)
+    E = np.where(useA, EA, p['flux_err'] * scale_fa if np.isfinite(scale_fa) else np.nan)
+    # aperture correction PSF -> normal aperture from isolated, bright, unsaturated stars
+    iso = np.array([not close_ap[k] and all(j == k or peaks[j] - med < 0.1 * (peaks[k] - med)
+                                            for j in tree.query_ball_point((xs[k], ys[k]), r_out))
+                    for k in range(n0)])
+    d = []
+    for k in range(n0):
+        fb = res_ap[k].get('net_flux', np.nan)
+        if (iso[k] and np.isfinite(fb) and fb > 0 and np.isfinite(F[k]) and F[k] > 0
+                and res_ap[k].get('snr', 0) > 30 and peaks[k] < 0.8 * saturation and not p['sat_pix'][k]):
+            d.append(-2.5 * np.log10(fb / F[k]))
+    apc = eapc = 0.0
+    if len(d) >= 5:
+        d = np.array(d)
+        apc = float(np.median(d))
+        eapc = float(1.2533 * np.std(d) / np.sqrt(len(d)))
+    else:
+        log(f"  - {name}: fewer than 5 isolated bright stars for the PSF aperture correction - none applied")
+    from scipy.spatial import cKDTree
+    tree2 = cKDTree(np.column_stack((X, Y)))
+    close = close_pairs(tree2, peaks, 1.0 * fw)          # PSF fitting separates pairs >~ 1 FWHM
+    ny_, nx_ = data.shape
+    m_edge = 1.5 * fw
+    stars = []
+    for k in np.where(keep)[0]:
+        f, fe = F[k], E[k]
+        ok = np.isfinite(f) and f > 0 and np.isfinite(fe) and fe > 0
+        pk = peaks[k]
+        stars.append({'ra': float(ra_f[k]), 'dec': float(dec_f[k]), 'x': float(X[k] + 1), 'y': float(Y[k] + 1),
+                      'r': float(r[k]), 'flux': float(f) if np.isfinite(f) else np.nan,
+                      'flux_err': float(fe) if np.isfinite(fe) else np.nan,
+                      'snr': float(f / fe) if ok else 0.0,
+                      'm': float(-2.5 * np.log10(f / exptime) + apc) if ok else np.nan,
+                      'e': float(1.0857 * fe / f) if ok else np.nan,
+                      'sat': bool((np.isfinite(pk) and pk >= saturation) or p['sat_pix'][k]),
+                      'near_sat': bool(np.isfinite(pk) and pk >= 0.8 * saturation),
+                      'peak': float(pk) if np.isfinite(pk) else np.nan,
+                      'blend': bool(close[k]),
+                      'edge': bool(not (m_edge <= X[k] < nx_ - m_edge and m_edge <= Y[k] < ny_ - m_edge)),
+                      'qfit': float(p['qfit'][k]) if np.isfinite(p['qfit'][k]) else np.nan})
+    n_ok = sum(1 for s in stars if np.isfinite(s['m']))
+    nn = tree2.query(np.column_stack((X[keep], Y[keep])), k=2)[0][:, 1] if keep.sum() > 1 else np.array([np.inf])
+    info = p['info']
+    txt = (f"PSF photometry (neighbours subtracted, aperture {phot_factor:g} FWHM): {len(stars)} stars in the circle ({int(keep[n0:].sum())} found in the residual image), "
+           f"{n_ok} measured ({int((~useA & okF)[keep].sum())} crowded: PSF-fit flux); PSF from {info['n_psf_stars']} stars (FWHM {fw:.2f} px, fit box "
+           f"{info['fit_box']} px); aperture correction {apc:+.3f} +- {eapc:.3f} ({len(d)} stars, to {r_ap:.1f} px); "
+           f"{int(close[keep].sum())} pairs closer than 1 FWHM; nearest-neighbour median {np.median(nn):.1f} px; "
+           f"{sum(s['sat'] for s in stars)} saturated; {info['time_s']:.0f} s")
+    return {'r_ap': r_ap, 'apcorr': apc, 'e_apcorr': eapc, 'n_apcorr': len(d) if apc else 0, 'n_close': int(close[keep].sum()),
+            'nn_median_px': float(np.median(nn)), 'method': 'psf', 'stars': stars, '_txt': txt}
 
 
 def find_stars(img, fwhm, threshold, min_sep_factor=1.2, sharp=(0.2, 1.0), round_=(-1.0, 1.0)):
@@ -830,8 +938,10 @@ def select(stars, cuts):
 
 
 # ------------------------------------------------------------------------------------- output
-def write_csv(path, stars, mask, meta):
-    """All paired stars with calibration, flags and the selection."""
+def write_csv(path, stars, mask, meta, fit=None):
+    """All paired stars with calibration, flags and the selection; with a main-sequence fit (v5.13) also
+    the dereddened colour, absolute magnitude, spectral class (from the dereddened colour, luminosity
+    class V assumed), residual from the sequence and whether the star was used in the fit."""
     b1, b2 = meta['band1'], meta['band2']
     with open(path, 'w', newline='', encoding='utf-8') as f:
         for k, v in meta.items():
@@ -839,19 +949,32 @@ def write_csv(path, stars, mask, meta):
                 f.write(f"# {k}: {v}\n")
         for n in meta.get('notes', []):
             f.write(f"# note: {n}\n")
+        mb = fit['mag_band'] if fit else None
+        if fit:
+            f.write(f"# main-sequence fit: E(B-V) {fit['E_BV']:.3f}, (m-M)0 {fit['dm0']:.2f}, distance "
+                    f"{fit['dist_pc']:.0f} pc; spectral class from ({b1}-{b2})0 assuming luminosity class V "
+                    f"(evolved stars: the class of a dwarf of that colour); ms_residual = M_abs - M(sequence), "
+                    f"negative = brighter\n")
         w = csv.writer(f)
-        w.writerow(['ra_deg', 'dec_deg', 'r_arcmin', 'x', 'y', b2, f"e_{b2}", b1, f"e_{b1}", f"{b1}-{b2}",
-                    f"e_{b1}-{b2}", f"inst_{b1}", f"inst_{b2}", f"n_{b1}", f"n_{b2}", 'saturated', 'close_pair',
-                    f"cat_{b1}", f"cat_{b2}", 'cat_id', 'calibration_star', 'member', 'member_prob', 'selected'])
+        head = ['ra_deg', 'dec_deg', 'r_arcmin', 'x', 'y', b2, f"e_{b2}", b1, f"e_{b1}", f"{b1}-{b2}",
+                f"e_{b1}-{b2}", f"inst_{b1}", f"inst_{b2}", f"n_{b1}", f"n_{b2}", 'saturated', 'close_pair',
+                f"cat_{b1}", f"cat_{b2}", 'cat_id', 'calibration_star', 'member', 'member_prob', 'selected']
+        if fit:
+            head += [f"({b1}-{b2})0", f"M_{mb}", f"e_M_{mb}", 'spectral_class', 'ms_residual', 'used_in_fit']
+        w.writerow(head)
         for s, sel in zip(stars, mask):
             def F(v, nd=4):
                 return f"{v:.{nd}f}" if v is not None and np.isfinite(v) else ''
-            w.writerow([f"{s['ra']:.6f}", f"{s['dec']:.6f}", F(s['r'], 3), F(s['x'], 1), F(s['y'], 1),
-                        F(s.get('X2')), F(s.get('eX2')), F(s.get('X1')), F(s.get('eX1')), F(s.get('C')),
-                        F(s.get('eC')), F(s['b1']), F(s['b2']), s['n1'], s['n2'], int(s['sat']), int(s['blend']),
-                        F(s.get('cat1', np.nan), 3), F(s.get('cat2', np.nan), 3), s.get('cat_id', ''),
-                        int(bool(s.get('cal'))), int(bool(s.get('member'))), F(s.get('prob', np.nan), 3),
-                        int(bool(sel))])
+            row = [f"{s['ra']:.6f}", f"{s['dec']:.6f}", F(s['r'], 3), F(s['x'], 1), F(s['y'], 1),
+                   F(s.get('X2')), F(s.get('eX2')), F(s.get('X1')), F(s.get('eX1')), F(s.get('C')),
+                   F(s.get('eC')), F(s['b1']), F(s['b2']), s['n1'], s['n2'], int(s['sat']), int(s['blend']),
+                   F(s.get('cat1', np.nan), 3), F(s.get('cat2', np.nan), 3), s.get('cat_id', ''),
+                   int(bool(s.get('cal'))), int(bool(s.get('member'))), F(s.get('prob', np.nan), 3),
+                   int(bool(sel))]
+            if fit:
+                row += [F(s.get('C0'), 3), F(s.get('M_abs'), 3), F(s.get('eM_abs'), 3), s.get('spt', ''),
+                        F(s.get('ms_res'), 3), int(bool(s.get('fit_used')))]
+            w.writerow(row)
 
 
 def plot(fig, stars, mask, meta, show_removed=True, show_errors=False, title='', fit=None):
@@ -1001,39 +1124,99 @@ def sequence_for(seq, band1, band2, mag_band):
     return c[o], m[o], n[o]
 
 
-def _fit_once(C, M, c0s, ms, kc, km, Egrid, clip=2.5):
-    """Best E on the grid: true distance modulus = median of M - km E - Mseq(C - kc E);
-    score = mean absolute residual of the stars inside the sequence's colour range (clipped)."""
+def spt_number(spt):
+    """'A0' -> 20, 'F5' -> 35, 'G2.5V' -> 42.5 (O=0, B=10, A=20, F=30, G=40, K=50, M=60); None if not valid."""
+    import re
+    m = re.match(r'\s*([OBAFGKMobafgkm])\s*(\d+(?:\.\d+)?)?', str(spt or ''))
+    if not m:
+        return None
+    return 10.0 * 'OBAFGKM'.index(m.group(1).upper()) + float(m.group(2) or 0)
+
+
+def _location(r, clip, estimator):
+    """Location of the sequence in the residuals r and the stars kept (clip x robust sigma).
+    'median': clipped median of all. 'mode' (v5.13): peak of the smoothed residual distribution, then
+    the median in a window symmetric about it - robust against one-sided contamination (field stars
+    below the sequence, binaries above it)."""
+    if estimator == 'mode' and len(r) >= 8:
+        h = 0.12                                                   # smoothing (mag)
+        lo_, hi_ = np.percentile(r, 1) - 3 * h, np.percentile(r, 99) + 3 * h
+        g = np.arange(lo_, hi_ + 0.01, 0.01)
+        if len(g) > 4000:                                          # absurd spread: fall back
+            return _location(r, clip, 'median')
+        dens = np.exp(-0.5 * ((g[:, None] - r[None, :]) / h) ** 2).sum(axis=1)
+        dm = g[np.argmax(dens)]
+        _location.peak = float(dens.max())                         # stars on the sequence (for the E search)
+        core = np.abs(r - dm) <= 0.5
+        s = max(1.4826 * np.median(np.abs(r[core] - dm)), 0.05) if core.sum() >= 3 else 0.1
+        for _ in range(3):
+            keep = np.abs(r - dm) <= clip * s
+            if keep.sum() < 3:
+                break
+            dm = float(np.median(r[keep]))
+            s = max(1.4826 * np.median(np.abs(r[keep] - dm)), 0.05)
+        keep = np.abs(r - dm) <= clip * s
+        return dm, keep
+    dm = np.median(r)
+    keep = np.ones(len(r), bool)
+    for _ in range(3):
+        s = max(1.4826 * np.median(np.abs(r[keep] - dm)), 0.05)
+        keep = np.abs(r - dm) <= clip * s
+        dm = np.median(r[keep])
+    return dm, keep
+
+
+def _fit_once(C, M, c0s, ms, kc, km, Egrid, clip=2.5, crange=None, estimator='median'):
+    """Best E on the grid: true distance modulus = location of M - km E - Mseq(C - kc E) (see _location);
+    score = mean absolute residual of the kept stars inside the colour range (sequence range, or crange =
+    intrinsic-colour interval of the chosen spectral types), penalised for stars lost."""
     best = None
     lo, hi = c0s[0], c0s[-1]
-    for E in Egrid:
+    if crange is not None:
+        lo, hi = max(lo, crange[0]), min(hi, crange[1])
+    nin = [int(((C - kc * E >= lo) & (C - kc * E <= hi)).sum()) for E in Egrid]
+    nref = len(C) if crange is None else max(max(nin), 1)
+    for E, n_in in zip(Egrid, nin):
+        if n_in < max(5, 0.6 * nref):
+            continue
         C0 = C - kc * E
         ok = (C0 >= lo) & (C0 <= hi)
-        if ok.sum() < max(5, 0.6 * len(C)):
-            continue
         r = M[ok] - km * E - np.interp(C0[ok], c0s, ms)
-        dm = np.median(r)
-        keep = np.ones(len(r), bool)
-        for _ in range(3):
-            s = max(1.4826 * np.median(np.abs(r[keep] - dm)), 0.05)
-            keep = np.abs(r - dm) <= clip * s
-            dm = np.median(r[keep])
-        score = np.mean(np.abs(r[keep] - dm)) * (1 + 2.0 * (1 - keep.sum() / len(C)))
+        _location.peak = None
+        dm, keep = _location(r, clip, estimator)
+        if estimator == 'mode' and _location.peak is not None:
+            score = -_location.peak        # most stars lined up on the shifted sequence (field stars spread out)
+        else:
+            score = np.mean(np.abs(r[keep] - dm)) * (1 + 2.0 * (1 - keep.sum() / nref))
         if best is None or score < best[0]:
             best = (score, E, dm)
     return best
 
 
 def fit_main_sequence(stars, mask, band1, band2, mag_band, E_fixed=None, seq=None, clip=2.5, nboot=100,
-                      seed=1):
+                      seed=1, spt_range=None, estimator='median'):
     """Fit the main sequence to the selected stars: reddening E(B-V) (or fixed) and the true
-    distance modulus (m-M)0. Returns a result dict or raises ValueError."""
+    distance modulus (m-M)0. Returns a result dict or raises ValueError.
+    v5.13: spt_range=('A0', 'F9') fits only stars whose dereddened colour belongs to these spectral types
+    (e.g. the well-defined upper sequence of a nearby cluster in a field full of background stars);
+    estimator='mode' takes the peak of the residual distribution instead of the clipped median."""
     seq = seq or read_sequence()
     sq = sequence_for(seq, band1, band2, mag_band)
     if sq is None:
         raise ValueError(f"the main sequence has no {band1}-{band2} colour (B-V, V-R, V-I and R-I are supported)")
     c0s, ms, nums = sq
     mk = 'X1' if mag_band == band1 else 'X2'
+    crange = None
+    if spt_range and any(spt_range):
+        a = spt_number(spt_range[0]) if spt_range[0] else float(nums[0])
+        b = spt_number(spt_range[1]) if spt_range[1] else float(nums[-1])
+        if a is None or b is None:
+            raise ValueError(f"spectral type range {spt_range[0]} - {spt_range[1]} not understood (e.g. A0 - F9)")
+        a, b = sorted((a, b))
+        b = b + 0.999 if spt_range[1] and float(b).is_integer() and b % 10 == 9 else b
+        if a > nums[-1] or b < nums[0]:
+            raise ValueError("the spectral type range lies outside the main-sequence table")
+        crange = (float(np.interp(a, nums, c0s)), float(np.interp(b, nums, c0s)))
     kc = EXTINCTION[band1] - EXTINCTION[band2]
     km = EXTINCTION[mag_band]
     idx = np.array([i for i, (s, k) in enumerate(zip(stars, mask)) if k and np.isfinite(s.get('C', np.nan))
@@ -1042,9 +1225,10 @@ def fit_main_sequence(stars, mask, band1, band2, mag_band, E_fixed=None, seq=Non
         raise ValueError(f"only {len(idx)} selected stars - at least 8 are needed for the fit")
     C = np.array([stars[i]['C'] for i in idx]); M = np.array([stars[i][mk] for i in idx])
     Egrid = np.array([E_fixed]) if E_fixed is not None else np.arange(0.0, 3.0001, 0.005)
-    best = _fit_once(C, M, c0s, ms, kc, km, Egrid, clip)
+    best = _fit_once(C, M, c0s, ms, kc, km, Egrid, clip, crange, estimator)
     if best is None:
-        raise ValueError("no reddening gives enough stars inside the colour range of the main sequence")
+        raise ValueError("no reddening gives enough stars inside the colour range of the main sequence"
+                         + (" / of the chosen spectral types" if crange else ""))
     _, E, dm0 = best
     # bootstrap
     rng = np.random.default_rng(seed)
@@ -1052,17 +1236,22 @@ def fit_main_sequence(stars, mask, band1, band2, mag_band, E_fixed=None, seq=Non
     for _ in range(nboot):
         j = rng.integers(0, len(C), len(C))
         g = Egrid if E_fixed is not None else np.arange(max(0.0, E - 0.4), E + 0.4001, 0.01)
-        b = _fit_once(C[j], M[j], c0s, ms, kc, km, g, clip)
+        b = _fit_once(C[j], M[j], c0s, ms, kc, km, g, clip, crange, estimator)
         if b:
             bE.append(b[1]); bD.append(b[2])
     eE = float(np.std(bE)) if E_fixed is None and len(bE) > 5 else 0.0
     eD = float(np.std(bD)) if len(bD) > 5 else np.nan
     # final residuals, used stars
     C0 = C - kc * E
-    inr = (C0 >= c0s[0]) & (C0 <= c0s[-1])
+    lo, hi = (c0s[0], c0s[-1]) if crange is None else (max(c0s[0], crange[0]), min(c0s[-1], crange[1]))
+    inr = (C0 >= lo) & (C0 <= hi)
     r = M - km * E - np.interp(C0, c0s, ms) - dm0
-    s = max(1.4826 * np.median(np.abs(r[inr])), 0.05)
-    used = inr & (np.abs(r) <= clip * s)
+    if estimator == 'mode':
+        _, kk = _location(r[inr], clip, 'mode')
+        used = np.zeros(len(r), bool); used[np.where(inr)[0][kk]] = True
+    else:
+        s = max(1.4826 * np.median(np.abs(r[inr])), 0.05)
+        used = inr & (np.abs(r) <= clip * s)
     for s_ in stars:
         for k in ('C0', 'M_abs', 'eM_abs', 'spt', 'ms_res'):
             s_.pop(k, None)
@@ -1097,7 +1286,9 @@ def fit_main_sequence(stars, mask, band1, band2, mag_band, E_fixed=None, seq=Non
             'edist_ly': edist * LY_PER_PC if np.isfinite(edist) else np.nan,
             'n_sel': int(len(idx)), 'n_used': int(used.sum()), 'n_out_range': int((~inr).sum()),
             'rms': float(np.std(r[used])) if used.sum() > 1 else np.nan, 'kc': kc, 'km': km,
-            'seq_c0': c0s, 'seq_m': ms, 'seq_num': nums, 'seq_source': seq['source'], 'notes': notes}
+            'seq_c0': c0s, 'seq_m': ms, 'seq_num': nums, 'seq_source': seq['source'], 'notes': notes,
+            'spt_range': (_spt_name(np.interp(crange[0], c0s, nums)), _spt_name(np.interp(crange[1], c0s, nums)))
+            if crange else None, 'crange': crange, 'estimator': estimator}
 
 
 def parallax_distance(stars, mask, plx_zero=-0.017):
@@ -1115,9 +1306,13 @@ def parallax_distance(stars, mask, plx_zero=-0.017):
 def fit_lines(fit, stars, mask, plx=None, cluster=''):
     """Text summary of the fit."""
     b = fit['mag_band']
+    rng_ = fit.get('spt_range')
     L = [f"Main-sequence fit{(' - ' + cluster) if cluster else ''}: {fit['n_used']} of {fit['n_sel']} selected "
-         f"stars used ({fit['n_out_range']} outside the colour range of the sequence, others clipped as "
-         f"evolved/binary/non-members); rms about the sequence {fit['rms']:.3f} mag.",
+         f"stars used ({fit['n_out_range']} outside the colour range "
+         + (f"of spectral types {rng_[0]}-{rng_[1]}" if rng_ else "of the sequence")
+         + f", others clipped as evolved/binary/non-members); rms about the sequence {fit['rms']:.3f} mag; "
+         + ("location = peak of the residual distribution (robust against field stars below the sequence)."
+            if fit.get('estimator') == 'mode' else "location = clipped median."),
          f"Reddening E(B-V) = {fit['E_BV']:.3f}" + (" (fixed)" if fit['E_fixed'] else f" +- {fit['eE_BV']:.3f}")
          + ("" if fit['colour'] == 'B-V' else f",  E({fit['colour']}) = {fit['E_colour']:.3f}")
          + f",  extinction A_V = {fit['A_V']:.2f}" + ("" if b == 'V' else f", A_{b} = {fit['A_band']:.2f}")
@@ -1139,8 +1334,9 @@ def fit_lines(fit, stars, mask, plx=None, cluster=''):
                  f"photometric/Gaia = {fit['dist_pc'] / plx[3]:.2f}")
     L.append(f"Systematics: main sequence {fit['seq_source']} (+-0.1-0.2 mag), reddening law R_V = 3.1; "
              "unresolved binaries and evolved stars make a sequence brighter -> distance too short if not clipped. "
-             "The mean dwarf sequence lies ~0.2-0.4 mag above the ZAMS for B/A stars, so for very young clusters "
-             "the distance may come out too short.")
+             "Young clusters (< ~300 Myr) lie near the ZAMS, 0.1-0.4 mag below the mean field-dwarf sequence, "
+             "so their distance comes out too LONG (Pleiades: ~+15 %) - for them use a ZAMS table as sequence "
+             "file.")
     for n in fit['notes']:
         L.append("Note: " + n)
     return L

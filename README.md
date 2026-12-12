@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.12 — 2026-12-12  
+**Version:** 5.13 — 2026-12-12  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,12 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.13 (2026-12-12)
+
+- Cluster CMD: PSF photometry for globular clusters and dense cores (empirical PSF per frame, neighbour subtraction, stars found in the residual image). NGC 7790 against Stetson: V 0.013 / B−V 0.021 mag, distance 0.99 × Gaia. Core of M 3: bias between exposures 0.13 instead of 0.50 mag.
+- Robust main-sequence fit: the peak of the distribution instead of the median, so field stars below the sequence no longer pull it (M45 in a 60′ circle: 149 instead of 242 pc). Optional spectral-type range (e.g. A0–F9).
+- The table CSV carries absolute magnitude and spectral class of every star after a fit. Corrected note: young clusters come out too far, not too near.
 
 ## What's new in v5.12 (2026-12-12)
 

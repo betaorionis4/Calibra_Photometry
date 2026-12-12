@@ -4,6 +4,28 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.13] — 2026-12-12 — PSF photometry for globular clusters; robust main-sequence fit
+
+Changed files: `python/psf_phot.py` (new), `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- `python/psf_phot.py`: background map (Background2D, stars masked; fallbacks for dense fields), ePSF from isolated stars with peak S/N >= 30 (oversampling 4/2/1 by number of stars), DAOPHOT/ALLSTAR-like fitter (flux + position per star in a ~3 FWHM box with all other models subtracted, 3 passes, stars from the residual image added with thresholds from the measured PSF residuals), flux in a small aperture on the neighbour-subtracted image, neighbour-light fraction. photutils' grouped PSFPhotometry was not used: it merges a cluster core into one giant group (> 10 min for 600x600 px; ours 1-10 s).
+- Cluster CMD: *Photometry: aperture / PSF* (`measure_frame(method='psf')`): small-aperture flux on the neighbour-subtracted image, PSF-fit flux for crowded stars (neighbour light > 10 %), aperture correction to the normal aperture, close pair = neighbour within 1 FWHM, falls back to aperture photometry without 5 PSF stars.
+- Main-sequence fit: `estimator='mode'` (GUI *robust*, default on) - peak of the residual distribution, E from the number of stars on the sequence; `spt_range` (GUI *only spectral types ... to ...*); `spt_number`.
+- Table CSV (`write_csv(..., fit=)`): (B-V)0, M_abs, e_M_abs, spectral_class, ms_residual, used_in_fit after a fit.
+
+### Fixed
+- Systematics note: young clusters lie below the mean dwarf sequence, so their distance is too long (it said too short); manual likewise.
+
+### Checked
+- Synthetic: isolated 0.002 +- 0.019 mag; pair at 1.3 FWHM within 0.03 (aperture 0.45 too bright); hidden star 2.5 mag fainter at 1.06 FWHM found.
+- NGC 7790 B+V 30+60 s, Stetson: PSF V/B-V residuals 0.013/0.021 (small aperture 0.014/0.020), 49 calibration stars, 68 members usable; E 0.52 -> 3,223 pc (Gaia 3,269). Frame-to-frame scatter (10/30 s vs 60 s) equal to the aperture (B 0.009-0.025, V 0.007-0.021). PSF-fit flux alone had 2-5x the scatter (undersampled FWHM ~2 px) -> small aperture on the neighbour-subtracted image.
+- M 3 (ED102 raw 10/30 s, 600x600 px around the core), 10 s vs 30 s consistency: central 30 px bias 0.13 / scatter 0.08 (aperture 0.50 / 0.43); outer 0.00 / 0.05.
+- M45 (2026-12-08, B+V 2/5/15 s, 60', ATLAS refcat2): all 646 stars, free E: robust 149 +- 14 pc, E 0.00 (median 242 pc); members 152 pc; Gaia 135 pc. NGC 7790 all stars: robust 2,813 pc (median 1,905).
+- `test_cluster_cmd_psf_photometry`, `test_cluster_cmd_robust_fit_field_stars_and_csv`; 99 tests pass.
+
+---
+
 ## [5.12] — 2026-12-12 — Crowded fields: close companions, blend flag, small aperture
 
 Changed files: `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/star_detection.py`, `python/data_mining.py`, `python/aperture_phot.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
