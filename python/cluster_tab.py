@@ -62,6 +62,7 @@ def build(parent, root, vars_dict, hooks):
     calerr_var = V("cmd_cal_err", "0.05")
     smallap_var = V("cmd_small_aperture", True, bool); smallfac_var = V("cmd_small_aperture_factor", "1.2")
     method_var = V("cmd_phot_method", "aperture")
+    stackeq_var = V("cmd_stack_equal", True, bool)
     magband_var = V("cmd_mag_band", "red")
     mmin_var = V("cmd_mag_min", ""); mmax_var = V("cmd_mag_max", "")
     cmin_var = V("cmd_col_min", ""); cmax_var = V("cmd_col_max", "")
@@ -73,8 +74,12 @@ def build(parent, root, vars_dict, hooks):
     mcl_var = V("cmd_member_cluster", "")
     efit_var = V("cmd_fit_reddening", True, bool); efix_var = V("cmd_ebv_fixed", "")
     seqfile_var = V("cmd_sequence_file", "")
+    seqkind_var = V("cmd_sequence_kind", "mean")
     robust_var = V("cmd_fit_robust", True, bool)
     sptlo_var = V("cmd_fit_spt_from", ""); spthi_var = V("cmd_fit_spt_to", "")
+    iso_on_var = V("cmd_iso_on", False, bool)           # v5.16: isochrone overlay and age
+    iso_fit_var = V("cmd_iso_fit", True, bool); iso_age_var = V("cmd_iso_age", "")
+    iso_file_var = V("cmd_iso_file", "")
     status_var = tk.StringVar(value="Add frames (two bands), set the area and press 'Measure and plot'.")
 
     def log(msg):
@@ -203,6 +208,9 @@ def build(parent, root, vars_dict, hooks):
     ttk.Checkbutton(sa, text="small aperture (crowded fields):", variable=smallap_var).pack(side="left")
     ttk.Entry(sa, textvariable=smallfac_var, width=5).pack(side="left", padx=2)
     tk.Label(sa, text="x FWHM, with aperture correction from isolated stars of each frame", bg=BG).pack(side="left")
+    ttk.Checkbutton(g, text="series: frames with the same exposure time are summed (stars detected on the stack, "
+                            "signal of all frames weighted)", variable=stackeq_var).grid(
+        row=5, column=1, columnspan=7, sticky="w")
     tk.Label(f2, bg=BG, fg="#666", font=("Segoe UI", 8), justify="left", wraplength=980,
              text="PSF: an empirical PSF from isolated stars of each frame is fitted to every star with all "
                   "neighbours subtracted, on a smooth background map (for globular clusters and dense cores; "
@@ -212,7 +220,11 @@ def build(parent, root, vars_dict, hooks):
                   "is better for faint stars. Stars are separated down to ~1.2 FWHM; a star with a neighbour whose "
                   "light reaches the aperture (within aperture + 1.5 FWHM) and that is at most 2.5 mag fainter is a "
                   "'close pair' (not used for the calibration). "
-                  "Several frames per band are combined (offset to the deepest frame, weighted mean). The circle "
+                  "Series: frames of one band with the same exposure time are stacked (WCS-aligned) for the "
+                  "detection, every frame is measured at the stack positions and the signal is summed with "
+                  "inverse-variance weights (transparency changes corrected), so stars below the single-frame "
+                  "limit are measured too. "
+                  "Groups of different exposure times are combined (offset to the deepest, weighted mean). The circle "
                   "should contain enough catalogue stars for the zero points.").pack(
         anchor="w", padx=8)
 
@@ -252,7 +264,8 @@ def build(parent, root, vars_dict, hooks):
                     set_centre(info['ra'], info['dec'])
                     rad_var.set(f"{min(max(2 * info['r50'], 3.0), 30.0):.1f}")
                     mcl_var.set(info['name'])
-                    status_var.set(f"{info['name']}: centre from Hunt & Reffert 2023, r50 = {info['r50']:.1f}', "
+                    status_var.set(f"{info['name']}" + (f" (= {nm})" if cc.name_key(nm) != cc.name_key(info['name']) else "")
+                                   + f": centre from Hunt & Reffert 2023, r50 = {info['r50']:.1f}', "
                                    f"tidal radius {info['rt']:.1f}', distance {info.get('dist_pc', '?')} pc. "
                                    f"Radius set to 2 x r50.")
                 ui(done)
@@ -353,12 +366,38 @@ def build(parent, root, vars_dict, hooks):
         def work():
             try:
                 frames = {b1: [], b2: []}
-                for i, p in enumerate(files):
-                    ui(status_var.set, f"Measuring {os.path.basename(p)} ({i + 1}/{len(files)})...")
-                    m = cc.measure_frame(p, ra0, dec0, R, band_of=hooks.get('band_of'), log=log, **prm)
-                    ui(prog.configure, {'value': 80.0 * (i + 1) / len(files)})
-                    if m and m['band'] in frames:
-                        frames[m['band']].append(m)
+                # v5.15: frames of one band with the same exposure time -> detection on their stack, forced
+                # photometry on every frame, signal summed (weighted); other frames one by one
+                groups = {}
+                for p in files:
+                    groups.setdefault((st['bands'].get(p), round(cc.frame_exptime(p), 3)), []).append(p)
+                done_n = 0
+                for (gb, gt), grp in groups.items():
+                    pos = None
+                    if stackeq_var.get() and len(grp) >= 2:
+                        ui(status_var.set, f"Stacking {len(grp)} x {gt:g} s {gb} for the detection...")
+                        try:
+                            det = cc.stack_detect(grp, ra0, dec0, R, detect_sigma=prm['detect_sigma'],
+                                                  detect_fwhm=prm['detect_fwhm'], log=log)
+                        except Exception as e:
+                            det = None
+                            log(f"  stack of {len(grp)} x {gt:g} s {gb} not possible ({e}) - frames one by one")
+                        if det is not None and len(det[0]):
+                            pos = (det[0], det[1])
+                            log(f"  {len(grp)} x {gt:g} s {gb}: {det[2]['n_stars']} stars detected on the stack")
+                    ms = []
+                    for p in grp:
+                        done_n += 1
+                        ui(status_var.set, f"Measuring {os.path.basename(p)} ({done_n}/{len(files)})...")
+                        ms.append(cc.measure_frame(p, ra0, dec0, R, band_of=hooks.get('band_of'), log=log,
+                                                   positions=pos, **prm))
+                        ui(prog.configure, {'value': 80.0 * done_n / len(files)})
+                    ms = [m for m in ms if m]
+                    if pos is not None and len(ms) >= 2:
+                        ms = [cc.combine_equal(ms, log=log)]
+                    for m in ms:
+                        if m and m['band'] in frames:
+                            frames[m['band']].append(m)
                 if not frames[b1] or not frames[b2]:
                     raise RuntimeError("no frame of one of the bands could be measured (WCS? circle on the image?)")
                 ui(status_var.set, "Combining frames and matching the bands...")
@@ -383,7 +422,7 @@ def build(parent, root, vars_dict, hooks):
                 info = cc.calibrate(stars, b1, b2, mode=mode, coeffs=coeffs, err_max=calerr, log=log)
                 info['notes'] = notes + info['notes']
                 info.update(catalogue=cat or 'none', setup=setup if info['mode'] == 'setup' else '',
-                            ra0=ra0, dec0=dec0, radius=R, n_frames={b1: len(frames[b1]), b2: len(frames[b2])},
+                            ra0=ra0, dec0=dec0, radius=R, n_frames={b: sum(f.get('n_frames', 1) for f in frames[b]) for b in (b1, b2)},
                             n1=len(s1), n2=len(s2), n_paired=len(stars),
                             fwhm={b: [round(f['fwhm'], 2) for f in frames[b] if f['fwhm']] for b in (b1, b2)},
                             apcorr={b: [round(f['apcorr'], 3) for f in frames[b] if f.get('n_apcorr')]
@@ -526,16 +565,21 @@ def build(parent, root, vars_dict, hooks):
     ttk.Radiobutton(g5, text="fixed E(B-V) =", variable=efit_var, value=False).grid(row=0, column=2, sticky="w",
                                                                                    padx=(10, 2))
     ttk.Entry(g5, textvariable=efix_var, width=7).grid(row=0, column=3, sticky="w")
-    tk.Label(g5, text="Main sequence (blank = built-in mean dwarfs):", bg=BG).grid(row=1, column=0, columnspan=3,
-                                                                                  sticky="e", pady=2)
-    ttk.Entry(g5, textvariable=seqfile_var, width=50).grid(row=1, column=3, columnspan=3, sticky="w")
+    tk.Label(g5, text="Main sequence:", bg=BG).grid(row=1, column=0, sticky="e", padx=(0, 4), pady=2)
+    sq = tk.Frame(g5, bg=BG); sq.grid(row=1, column=1, columnspan=6, sticky="w")
+    ttk.Radiobutton(sq, text="mean dwarfs (Pecaut & Mamajek)", value="mean", variable=seqkind_var).pack(side="left")
+    ttk.Radiobutton(sq, text="ZAMS (PARSEC) - young clusters", value="zams", variable=seqkind_var).pack(
+        side="left", padx=(8, 0))
+    ttk.Radiobutton(sq, text="file:", value="file", variable=seqkind_var).pack(side="left", padx=(8, 0))
+    ttk.Entry(sq, textvariable=seqfile_var, width=34).pack(side="left", padx=2)
 
     def browse_seq():
         p = filedialog.askopenfilename(parent=root, title="Main sequence table (CSV: spt, bv, mv[, vr, vi])",
                                        filetypes=[("CSV", "*.csv *.txt"), ("All", "*.*")])
         if p:
             seqfile_var.set(p)
-    ttk.Button(g5, text="...", width=3, command=browse_seq).grid(row=1, column=6, sticky="w", padx=2)
+            seqkind_var.set("file")
+    ttk.Button(sq, text="...", width=3, command=browse_seq).pack(side="left")
     tk.Label(g5, text="Fit:", bg=BG).grid(row=2, column=0, sticky="e", padx=(0, 4))
     ttk.Checkbutton(g5, text="robust (peak of the distribution - many field stars)", variable=robust_var).grid(
         row=2, column=1, columnspan=3, sticky="w")
@@ -545,8 +589,24 @@ def build(parent, root, vars_dict, hooks):
     tk.Label(sr, text="to", bg=BG).pack(side="left")
     ttk.Entry(sr, textvariable=spthi_var, width=5).pack(side="left", padx=2)
     tk.Label(sr, text="(e.g. A0 to F9; blank = all)", bg=BG, fg="#666").pack(side="left")
+    tk.Label(g5, text="Isochrone:", bg=BG).grid(row=3, column=0, sticky="e", padx=(0, 4), pady=2)
+    ir = tk.Frame(g5, bg=BG); ir.grid(row=3, column=1, columnspan=6, sticky="w")
+    ttk.Checkbutton(ir, text="show and determine the age", variable=iso_on_var).pack(side="left")
+    ttk.Radiobutton(ir, text="fit age", variable=iso_fit_var, value=True).pack(side="left", padx=(10, 0))
+    ttk.Radiobutton(ir, text="fixed age (Myr) =", variable=iso_fit_var, value=False).pack(side="left", padx=(8, 2))
+    ttk.Entry(ir, textvariable=iso_age_var, width=7).pack(side="left")
+    tk.Label(ir, text="  isochrones: PARSEC solar, or file:", bg=BG).pack(side="left")
+    ttk.Entry(ir, textvariable=iso_file_var, width=26).pack(side="left", padx=2)
+
+    def browse_iso():
+        p = filedialog.askopenfilename(parent=root, title="Isochrone table (CMD 3.x output of the PARSEC web "
+                                                          "interface, UBVRI; one metallicity)",
+                                       filetypes=[("Tables", "*.dat *.txt *.csv"), ("All", "*.*")])
+        if p:
+            iso_file_var.set(p)
+    ttk.Button(ir, text="...", width=3, command=browse_iso).pack(side="left")
     b5 = tk.Frame(f5, bg=BG); b5.pack(fill="x", padx=8, pady=(0, 4))
-    fit_txt = tk.Text(f5, height=11, font=("Consolas", 9), wrap="word", bg="#f7f9fb", relief="flat")
+    fit_txt = tk.Text(f5, height=15, font=("Consolas", 9), wrap="word", bg="#f7f9fb", relief="flat")
     tk.Label(f5, bg=BG, fg="#666", font=("Segoe UI", 8), justify="left", wraplength=980,
              text="The fit uses the stars selected in 3 (best: members only, saturated stars removed): it shifts the "
                   "main sequence along the reddening vector (R_V = 3.1) and in magnitude; stars far from it "
@@ -554,9 +614,19 @@ def build(parent, root, vars_dict, hooks):
                   "most stars line up on the sequence (peak) instead of the median - field stars, which lie mostly "
                   "below the sequence, and binaries above it no longer pull it. A spectral-type range (e.g. A0-F9) "
                   "fits only that part; it pins the distance well with a fixed E(B-V), but alone it hardly "
-                  "constrains the reddening (the A-F sequence runs nearly parallel to the reddening vector). The diagram below gets a second panel with the "
+                  "constrains the reddening (the A-F sequence runs nearly parallel to the reddening vector). Young "
+                  "clusters (< ~300 Myr) lie on the ZAMS, 0.3-0.6 mag below the mean dwarfs for B-F stars: use "
+                  "'ZAMS' with the unevolved part, e.g. Pleiades A0-F9 with E(B-V) 0.04: 135 pc = Gaia (mean dwarfs: "
+                  "160 pc). Distant clusters where only already evolving B/A stars are measured: mean dwarfs. "
+                  "The diagram below gets a second panel with the "
                   "fitted sequence, the absolute-magnitude scale (right) and the spectral classes (top); the fit "
-                  "follows changes of the cuts.").pack(anchor="w", padx=8)
+                  "follows changes of the cuts. "
+                  "Isochrone (v5.16): with the reddening and distance of the fit, every selected star is compared "
+                  "with PARSEC isochrones of 1 Myr - 11 Gyr; the age with the smallest summed distance (outliers "
+                  "capped) is the cluster age, shown as green line (dotted: +-0.1 dex) with its turn-off. Include the "
+                  "turn-off and the giants (members only, no magnitude cut at the top). The age is also given for "
+                  "E(B-V) +- its error - reddening and age are coupled. Built-in isochrones are solar; for other "
+                  "metallicities load a CMD 3.x table (stev.oapd.inaf.it/cmd, UBVRI).").pack(anchor="w", padx=8)
     fit_txt.pack(fill="x", padx=8, pady=(2, 8))
 
     def do_fit(show_errors=True):
@@ -573,14 +643,16 @@ def build(parent, root, vars_dict, hooks):
             ef = None
             if not efit_var.get():
                 ef = float(efix_var.get())
-            seq = cc.read_sequence(seqfile_var.get().strip() or None)
+            kind = seqkind_var.get()
+            seqsrc = 'ZAMS' if kind == 'zams' else (seqfile_var.get().strip() or None) if kind == 'file' else None
+            seq = cc.read_sequence(seqsrc)
             mb = i['band1'] if magband_var.get() == 'blue' else i['band2']
             rng = (sptlo_var.get().strip(), spthi_var.get().strip())
             est = 'mode' if robust_var.get() else 'median'
             # v5.13.1: fits already done for this measurement and these settings are reused (switching cuts
             # back and forth, e.g. members only <-> all, is instant)
             key = (id(st['stars']), np.asarray(st['mask'], bool).tobytes(), i['band1'], i['band2'], mb, ef,
-                   seqfile_var.get().strip(), est, rng)
+                   str(seqsrc), est, rng)
             cache = st.setdefault('fit_cache', {})
             if cache.get('_stars') is not st['stars']:
                 cache.clear(); cache['_stars'] = st['stars']
@@ -597,10 +669,34 @@ def build(parent, root, vars_dict, hooks):
             fit_txt.delete('1.0', 'end')
             fit_txt.insert('end', f"Main-sequence fit not possible: {e}")
             return None
+        if iso_on_var.get():
+            try:
+                age_fixed = None if iso_fit_var.get() else float(iso_age_var.get().replace(',', '.'))
+                ifile = iso_file_var.get().strip() or None
+                ikey = key + (age_fixed, ifile)
+                if ikey not in cache:
+                    isos = cc.read_isochrones(ifile)
+                    alts = []
+                    if age_fixed is None and ef is None and fit.get('eE_BV', 0) > 0:
+                        for e_ in (fit['E_BV'] - fit['eE_BV'], fit['E_BV'] + fit['eE_BV']):
+                            try:
+                                alts.append(cc.fit_main_sequence(
+                                    st['stars'], st['mask'], i['band1'], i['band2'], mb, E_fixed=max(e_, 0.0),
+                                    seq=seq, estimator=est, spt_range=rng if any(rng) else None, nboot=0))
+                            except Exception:
+                                pass
+                        for s_, v_ in zip(st['stars'], cache[key][1]):      # the alt fits overwrite per-star values
+                            s_.update(v_)
+                    cache[ikey] = cc.fit_age(st['stars'], st['mask'], fit, isos, age_fixed=age_fixed, alt_fits=alts)
+                fit = dict(fit, iso=cache[ikey])
+            except Exception as e:
+                fit = dict(fit, iso_error=str(e))
         st['fit'] = fit
         st['plx'] = cc.parallax_distance(st['stars'], st['mask'])
         fit_txt.delete('1.0', 'end')
         fit_txt.insert('end', "\n".join(cc.fit_lines(fit, st['stars'], st['mask'], st['plx'], name_var.get().strip())))
+        if fit.get('iso_error'):
+            fit_txt.insert('end', "\nIsochrone age not possible: " + fit['iso_error'])
         return fit
 
     def fit_button():
@@ -723,7 +819,7 @@ def build(parent, root, vars_dict, hooks):
 
     for v in (mmin_var, mmax_var, cmin_var, cmax_var, emax_var, rmax_var, nosat_var, noblend_var, memonly_var,
               pmin_var, showrem_var, err_bars_var, magband_var, efit_var, efix_var, robust_var, sptlo_var,
-              spthi_var):
+              spthi_var, seqkind_var, iso_on_var, iso_fit_var, iso_age_var, iso_file_var):
         v.trace_add('write', schedule)
 
     def reset_cuts():

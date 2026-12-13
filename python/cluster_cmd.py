@@ -132,7 +132,8 @@ def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0
                   fwhm_factor=2.5, annulus_gap=2.0, annulus_width=5.0,
                   aperture_radius=5.0, annulus_inner=8.0, annulus_outer=13.0,
                   gain=1.0, saturation=60000.0, stack_mode='average', sky_noise_factor=1.0,
-                  small_aperture=0.0, close_factor=1.5, close_dmag=2.5, method='aperture', log=print):
+                  small_aperture=0.0, close_factor=1.5, close_dmag=2.5, method='aperture', positions=None,
+                  log=print):
     """All stars inside the circle (ra0, dec0, radius) of one frame.
     Returns dict with file, band, exptime, airmass, fwhm, r_ap and 'stars' (list of dicts:
     ra, dec, x, y, r (arcmin from centre), flux, flux_err, snr, m (instr. mag per second), e,
@@ -142,7 +143,9 @@ def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0
     the circle on it.
     method='psf' (v5.13, crowded fields / globular clusters): PSF photometry (python.psf_phot) with a
     background map and an empirical PSF; stars found in the residual image are added; aperture
-    correction PSF -> normal aperture from isolated bright stars; close pair = neighbour within 1 FWHM."""
+    correction PSF -> normal aperture from isolated bright stars; close pair = neighbour within 1 FWHM.
+    positions=(ra, dec) (v5.15): forced photometry at these sky positions (e.g. detected on the stack of a
+    series), no detection; every star gets 'idx' = its index in positions."""
     from python.faint_target import _read_frame, frame_fwhm
     from python.aperture_phot import perform_aperture_photometry
     from astropy.stats import sigma_clipped_stats
@@ -197,11 +200,29 @@ def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0
         k = r_ <= radius_arcmin
         return xs_[k], ys_[k], np.asarray(ra_)[k], np.asarray(dec_)[k], r_[k], pk_[k]
 
-    det = detect(detect_fwhm)
-    if det is None or not len(det[0]):
-        log(f"  - {name}: no stars detected in the circle")
-        return None
-    xs, ys, ra, dec, r, peaks = det
+    def forced():
+        ra_, dec_ = np.asarray(positions[0], float), np.asarray(positions[1], float)
+        xs_, ys_ = wcs.all_world2pix(ra_, dec_, 0)
+        xs_, ys_ = np.asarray(xs_, float), np.asarray(ys_, float)
+        ins = np.isfinite(xs_) & np.isfinite(ys_) & (xs_ >= 1) & (xs_ < nx - 2) & (ys_ >= 1) & (ys_ < ny - 2)
+        idx_ = np.where(ins)[0]
+        xi, yi = np.round(xs_[ins]).astype(int), np.round(ys_[ins]).astype(int)
+        pk_ = np.max([data[yi + dy, xi + dx] for dy in (-1, 0, 1) for dx in (-1, 0, 1)], axis=0)
+        return (xs_[ins], ys_[ins], ra_[ins], dec_[ins], ang_sep_arcmin(ra0, dec0, ra_[ins], dec_[ins]),
+                np.asarray(pk_, float), idx_)
+
+    pos_idx = None
+    if positions is not None:
+        xs, ys, ra, dec, r, peaks, pos_idx = forced()
+        if not len(xs):
+            log(f"  - {name}: none of the positions is on this image")
+            return None
+    else:
+        det = detect(detect_fwhm)
+        if det is None or not len(det[0]):
+            log(f"  - {name}: no stars detected in the circle")
+            return None
+        xs, ys, ra, dec, r, peaks = det
 
     # FWHM from bright, unsaturated stars -> detection kernel (second pass) and aperture
     fw = None
@@ -214,7 +235,7 @@ def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0
         fw = None
     if fw is None:
         fw = _hdr_float(hdr, ['FWHM'])
-    if fw and abs(fw - detect_fwhm) > 0.3:
+    if fw and abs(fw - detect_fwhm) > 0.3 and positions is None:
         det2 = detect(float(np.clip(fw, 1.5, 10.0)))
         if det2 is not None and len(det2[0]):
             xs, ys, ra, dec, r, peaks = det2
@@ -253,7 +274,8 @@ def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0
     if method == 'psf' and fw:
         out = _measure_psf(data, sub, xa, ya, xs, ys, ra, dec, r, peaks, res, close, tree, close_pairs, fw,
                            r_ap, r_out, med, gain, saturation, detect_sigma, exptime, wcs, ra0, dec0,
-                           radius_arcmin, name, log, phot_factor=small_aperture if small_aperture > 0 else 1.2)
+                           radius_arcmin, name, log, phot_factor=small_aperture if small_aperture > 0 else 1.2,
+                           pos_idx=pos_idx)
         if out is not None:
             out.update({'file': path, 'band': band, 'exptime': exptime, 'airmass': _hdr_float(hdr, ['AIRMASS']),
                         'fwhm': fw, 'scale': scale})
@@ -300,7 +322,8 @@ def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0
                       'sat': bool(np.isfinite(pk) and pk >= saturation),
                       'near_sat': bool(np.isfinite(pk) and pk >= 0.8 * saturation),
                       'peak': float(pk) if np.isfinite(pk) else np.nan,
-                      'blend': bool(close[k]), 'edge': bool(s.get('edge', False)), 'qfit': np.nan})
+                      'blend': bool(close[k]), 'edge': bool(s.get('edge', False)), 'qfit': np.nan,
+                      'idx': int(pos_idx[k]) if pos_idx is not None else k})
     n_ok = sum(1 for s in stars if np.isfinite(s['m']))
     nn = tree.query(np.column_stack((xs, ys)), k=2)[0][:, 1] if len(xs) > 1 else np.array([np.inf])
     aptxt = (f"aperture {r_used:.1f} px ({small_aperture:g} FWHM) + aperture correction {apc:+.3f} +- {eapc:.3f} "
@@ -314,9 +337,189 @@ def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0
             'n_close': int(close.sum()), 'nn_median_px': float(np.median(nn)), 'stars': stars}
 
 
+def frame_exptime(path):
+    """EXPTIME/EXPOSURE of a FITS file (header only); 0 if missing."""
+    from astropy.io import fits
+    try:
+        h = fits.getheader(path)
+        if h.get('NAXIS', 0) == 0 and len(fits.open(path)) > 1:
+            h = fits.getheader(path, 1)
+        return float(h.get('EXPTIME', h.get('EXPOSURE', 0.0)) or 0.0)
+    except Exception:
+        return 0.0
+
+
+def stack_detect(paths, ra0, dec0, radius_arcmin, detect_sigma=5.0, detect_fwhm=3.5, log=print):
+    """v5.15: stars detected on the stack of a frame series (same band, same exposure time): the frames
+    are aligned to the first one via their WCS (bilinear), averaged without the highest value per pixel
+    (cosmics, satellite trails; with >= 3 frames). Only used for DETECTION - the photometry is done on the
+    single frames at these positions (forced). Returns (ra, dec, info) or None."""
+    from python.faint_target import _read_frame, frame_fwhm
+    from scipy.ndimage import map_coordinates
+    from astropy.stats import sigma_clipped_stats
+    import io
+    import contextlib
+    data, hdr, wcs = _read_frame(paths[0])
+    if data is None or not wcs.has_celestial:
+        return None
+    ny, nx = data.shape
+    x0, y0 = wcs.all_world2pix(ra0, dec0, 0)
+    try:
+        from astropy.wcs.utils import proj_plane_pixel_scales
+        scale = float(np.mean(proj_plane_pixel_scales(wcs.celestial))) * 3600.0
+    except Exception:
+        scale = 1.0
+    rpx = radius_arcmin * 60.0 / scale
+    xa, xb = int(max(0, np.floor(x0 - rpx - 30))), int(min(nx, np.ceil(x0 + rpx + 30)))
+    ya, yb = int(max(0, np.floor(y0 - rpx - 30))), int(min(ny, np.ceil(y0 + rpx + 30)))
+    if xb - xa < 20 or yb - ya < 20:
+        return None
+    H, W = yb - ya, xb - xa
+    tot = data[ya:yb, xa:xb].astype(np.float32)
+    mx = tot.copy()
+    cnt = np.isfinite(tot).astype(np.uint8)
+    tot = np.where(np.isfinite(tot), tot, 0).astype(np.float32)
+    used = 1
+    step = 32
+    gy, gx = np.arange(0, H + step, step, dtype=float), np.arange(0, W + step, step, dtype=float)
+    GX, GY = np.meshgrid(gx + xa, gy + ya)
+    gra, gdec = wcs.all_pix2world(GX, GY, 0)
+    for pth in paths[1:]:
+        d2, h2, w2 = _read_frame(pth)
+        if d2 is None or not w2.has_celestial:
+            continue
+        px, py = w2.all_world2pix(gra, gdec, 0)                 # coarse map: reference pixel -> this frame
+        for r0 in range(0, H, 512):
+            r1 = min(H, r0 + 512)
+            yy, xx = np.mgrid[r0:r1, 0:W].astype(float)
+            ci = np.array([yy / step, xx / step])
+            fx = map_coordinates(px, ci, order=1, mode='nearest')
+            fy = map_coordinates(py, ci, order=1, mode='nearest')
+            v = map_coordinates(d2, np.array([fy, fx]), order=1, cval=np.nan).astype(np.float32)
+            ok = np.isfinite(v)
+            tot[r0:r1][ok] += v[ok]
+            cnt[r0:r1] += ok
+            mx[r0:r1] = np.where(ok & ~(v <= mx[r0:r1]), v, mx[r0:r1])
+        used += 1
+    with np.errstate(invalid='ignore', divide='ignore'):
+        if used >= 3:
+            stack = np.where(cnt >= 3, (tot - np.nan_to_num(mx)) / (cnt - 1), tot / np.maximum(cnt, 1))
+        else:
+            stack = tot / np.maximum(cnt, 1)
+    stack[cnt == 0] = np.nan
+    _, med, std = sigma_clipped_stats(stack[np.isfinite(stack)], sigma=3.0, maxiters=5)
+    img = np.nan_to_num(stack - med, nan=0.0)
+
+    def det(k):
+        src = find_stars(img, k, detect_sigma * std)
+        if src is None or len(src) == 0:
+            return None
+        xc = 'x_centroid' if 'x_centroid' in src.colnames else 'xcentroid'
+        yc = 'y_centroid' if 'y_centroid' in src.colnames else 'ycentroid'
+        return (np.asarray(src[xc], float) + xa, np.asarray(src[yc], float) + ya, np.asarray(src['peak'], float))
+    d = det(detect_fwhm)
+    if d is None:
+        return None
+    fw = None
+    try:
+        rr, dd = wcs.all_pix2world(d[0], d[1], 0)
+        o = np.argsort(-d[2])[:40]
+        with contextlib.redirect_stdout(io.StringIO()):
+            fw = frame_fwhm(data, wcs, [{'ra': rr[k], 'dec': dd[k]} for k in o])
+    except Exception:
+        fw = None
+    if fw and abs(fw - detect_fwhm) > 0.3:
+        d2_ = det(float(np.clip(fw, 1.5, 10.0)))
+        if d2_ is not None:
+            d = d2_
+    ra, dec = wcs.all_pix2world(d[0], d[1], 0)
+    ra, dec = np.asarray(ra), np.asarray(dec)
+    k = ang_sep_arcmin(ra0, dec0, ra, dec) <= radius_arcmin
+    info = {'n_frames': used, 'n_stars': int(k.sum()), 'noise': float(std), 'fwhm': fw}
+    return ra[k], dec[k], info
+
+
+def combine_equal(frames, log=print):
+    """v5.15: one frame dict from forced measurements (same positions, 'idx') of a series with the same
+    exposure time: per star the inverse-variance weighted mean FLUX (signal summed, also negative fluxes of
+    faint stars - no bias), each frame first scaled to the first one (transparency) by the median flux ratio
+    of good stars. Saturated measurements are left out per frame."""
+    frames = [f for f in frames if f]
+    if not frames:
+        return None
+    if len(frames) == 1:
+        return frames[0]
+    ref = frames[0]
+
+    def table(f):
+        ex = f['exptime'] or 1.0
+        c = 10 ** (-0.4 * (f.get('apcorr') or 0.0)) / ex
+        return {s['idx']: s for s in f['stars'] if s.get('idx', -1) >= 0}, c
+    T = [table(f) for f in frames]
+    scales = [1.0]
+    r0, c0 = T[0]
+    for tj, cj in T[1:]:
+        rat = [r0[i]['flux'] * c0 / (s['flux'] * cj) for i, s in tj.items()
+               if i in r0 and s['snr'] > 30 and r0[i]['snr'] > 30 and not s['sat'] and not r0[i]['sat']
+               and not s.get('near_sat') and not r0[i].get('near_sat') and not s['blend'] and s['flux'] > 0
+               and r0[i]['flux'] > 0]
+        scales.append(float(np.median(rat)) if len(rat) >= 3 else 1.0)
+    ids = sorted(set().union(*[set(t.keys()) for t, _ in T]))
+    stars = []
+    for i in ids:
+        vals, sat_all, rows = [], True, []
+        for (t, c), sc in zip(T, scales):
+            s = t.get(i)
+            if s is None:
+                continue
+            rows.append(s)
+            if s['sat']:
+                continue
+            sat_all = False
+            f, fe = s['flux'], s['flux_err']
+            if np.isfinite(f) and np.isfinite(fe) and fe > 0:
+                vals.append((f * c * sc, fe * c * sc, bool(s.get('near_sat'))))
+        if not rows:
+            continue
+        s0 = rows[0]
+        if vals:
+            f = np.array([v[0] for v in vals]); e = np.array([v[1] for v in vals])
+            w = 1.0 / e ** 2
+            F = float(np.sum(w * f) / np.sum(w)); E = float(1.0 / np.sqrt(np.sum(w)))
+            if len(vals) > 2:                                  # real scatter larger than the errors
+                chi2 = float(np.sum(w * (f - F) ** 2) / (len(vals) - 1))
+                E *= max(1.0, np.sqrt(chi2))
+        else:
+            F, E = np.nan, np.nan
+        ok = np.isfinite(F) and F > 0
+        stars.append({'ra': s0['ra'], 'dec': s0['dec'], 'x': s0['x'], 'y': s0['y'], 'r': s0['r'],
+                      'flux': F, 'flux_err': E, 'snr': F / E if ok else 0.0,
+                      'm': float(-2.5 * np.log10(F)) if ok else np.nan,
+                      'e': float(1.0857 * E / F) if ok else np.nan,
+                      'sat': bool(sat_all and rows), 'near_sat': any(v[2] for v in vals),
+                      'peak': float(np.nanmax([r_['peak'] for r_ in rows])),
+                      'blend': any(r_['blend'] for r_ in rows), 'edge': any(r_['edge'] for r_ in rows),
+                      'qfit': float(np.nanmean([r_.get('qfit', np.nan) for r_ in rows])) if any(
+                          np.isfinite(r_.get('qfit', np.nan)) for r_ in rows) else np.nan,
+                      'idx': i, 'n_frames': len(vals)})
+    n = len(frames)
+    out = dict(ref)
+    out.update({'file': f"{n} x {ref['exptime']:g} s {ref['band']} (summed: " +
+                        ", ".join(os.path.basename(f['file']) for f in frames) + ")",
+                'stars': stars, 'apcorr': 0.0, 'n_apcorr': 0, 'n_frames': n, 'scales': scales,
+                'airmass': float(np.nanmean([f['airmass'] if f['airmass'] else np.nan for f in frames]))
+                if any(f['airmass'] for f in frames) else None,
+                'fwhm': float(np.nanmean([f['fwhm'] for f in frames if f['fwhm']])) if any(f['fwhm'] for f in frames)
+                else None})
+    n_ok = sum(1 for s in stars if np.isfinite(s['m']))
+    log(f"  = {n} x {ref['exptime']:g} s {ref['band']}: signal of {n} frames summed (weighted), {n_ok} stars "
+        f"measured; transparency scales {', '.join(f'{x:.3f}' for x in scales)}")
+    return out
+
+
 def _measure_psf(data, sub, xa, ya, xs, ys, ra, dec, r, peaks, res_ap, close_ap, tree, close_pairs, fw,
                  r_ap, r_out, med, gain, saturation, detect_sigma, exptime, wcs, ra0, dec0, radius_arcmin,
-                 name, log, phot_factor=1.2):
+                 name, log, phot_factor=1.2, pos_idx=None):
     """PSF branch of measure_frame (v5.13). Returns the frame dict (without file/band/...) or None.
     Flux = aperture of phot_factor x FWHM on the image with all other stars subtracted (fitted PSF models),
     aperture correction to the normal aperture from isolated bright stars. Crowded stars (subtracted
@@ -325,7 +528,8 @@ def _measure_psf(data, sub, xa, ya, xs, ys, ra, dec, r, peaks, res_ap, close_ap,
     from python import psf_phot
     try:
         p = psf_phot.psf_photometry(sub, xs - xa, ys - ya, peaks, fw, gain=gain, saturation=saturation,
-                                    detect_sigma=detect_sigma, iterate=True, phot_radius=phot_factor * fw, log=log)
+                                    detect_sigma=detect_sigma, iterate=pos_idx is None,
+                                    phot_radius=phot_factor * fw, log=log)
     except Exception as exc:                                    # e.g. too few isolated stars for the PSF
         log(f"  - {name}: PSF: {exc}")
         return None
@@ -392,7 +596,8 @@ def _measure_psf(data, sub, xa, ya, xs, ys, ra, dec, r, peaks, res_ap, close_ap,
                       'peak': float(pk) if np.isfinite(pk) else np.nan,
                       'blend': bool(close[k]),
                       'edge': bool(not (m_edge <= X[k] < nx_ - m_edge and m_edge <= Y[k] < ny_ - m_edge)),
-                      'qfit': float(p['qfit'][k]) if np.isfinite(p['qfit'][k]) else np.nan})
+                      'qfit': float(p['qfit'][k]) if np.isfinite(p['qfit'][k]) else np.nan,
+                      'idx': (int(pos_idx[k]) if pos_idx is not None else int(k)) if k < n0 else -1})
     n_ok = sum(1 for s in stars if np.isfinite(s['m']))
     nn = tree2.query(np.column_stack((X[keep], Y[keep])), k=2)[0][:, 1] if keep.sum() > 1 else np.array([np.inf])
     info = p['info']
@@ -736,27 +941,70 @@ def _cache_dir():
     return d
 
 
+# v5.16: Messier and common names -> the names used by Hunt & Reffert 2023 (NGC/IC/Melotte)
+MESSIER_CLUSTERS = {
+    # open clusters
+    6: 'NGC 6405', 7: 'NGC 6475', 11: 'NGC 6705', 16: 'NGC 6611', 18: 'NGC 6613', 21: 'NGC 6531',
+    23: 'NGC 6494', 25: 'IC 4725', 26: 'NGC 6694', 29: 'NGC 6913', 34: 'NGC 1039', 35: 'NGC 2168',
+    36: 'NGC 1960', 37: 'NGC 2099', 38: 'NGC 1912', 39: 'NGC 7092', 41: 'NGC 2287', 44: 'NGC 2632',
+    45: 'Melotte 22', 46: 'NGC 2437', 47: 'NGC 2422', 48: 'NGC 2548', 50: 'NGC 2323', 52: 'NGC 7654',
+    67: 'NGC 2682', 93: 'NGC 2447', 103: 'NGC 581',
+    # globular clusters
+    2: 'NGC 7089', 3: 'NGC 5272', 4: 'NGC 6121', 5: 'NGC 5904', 9: 'NGC 6333', 10: 'NGC 6254',
+    12: 'NGC 6218', 13: 'NGC 6205', 14: 'NGC 6402', 15: 'NGC 7078', 19: 'NGC 6273', 22: 'NGC 6656',
+    28: 'NGC 6626', 30: 'NGC 7099', 53: 'NGC 5024', 54: 'NGC 6715', 55: 'NGC 6809', 56: 'NGC 6779',
+    62: 'NGC 6266', 68: 'NGC 4590', 69: 'NGC 6637', 70: 'NGC 6681', 71: 'NGC 6838', 72: 'NGC 6981',
+    75: 'NGC 6864', 79: 'NGC 1904', 80: 'NGC 6093', 92: 'NGC 6341', 107: 'NGC 6171'}
+COMMON_CLUSTER_NAMES = {
+    'pleiades': 'Melotte 22', 'hyades': 'Melotte 25', 'praesepe': 'NGC 2632', 'beehive': 'NGC 2632',
+    'comaberenices': 'Melotte 111', 'comastarcluster': 'Melotte 111', 'alphapersei': 'Melotte 20',
+    'alphapercluster': 'Melotte 20', 'hpersei': 'NGC 869', 'hper': 'NGC 869', 'chipersei': 'NGC 884',
+    'chiper': 'NGC 884', 'wildduck': 'NGC 6705', 'butterflycluster': 'NGC 6405', 'ptolemycluster': 'NGC 6475',
+    'jewelbox': 'NGC 4755', 'owlcluster': 'NGC 457', 'christmastree': 'NGC 2264', 'doublecluster': 'NGC 869'}
+
+
+def cluster_aliases(name):
+    """v5.16: names to try in Hunt & Reffert 2023 for a cluster name: the name itself, and for Messier
+    numbers ('M 37', 'M37', 'Messier 37') or common names ('Pleiades', 'h Per') the catalogue name
+    ('NGC 2099', 'Melotte 22', ...)."""
+    import re
+    nm = str(name or '').strip()
+    out = [nm] if nm else []
+    m = re.fullmatch(r'(?:m|messier)\s*_?(\d{1,3})', nm.lower())
+    alt = MESSIER_CLUSTERS.get(int(m.group(1))) if m else COMMON_CLUSTER_NAMES.get(name_key(nm))
+    if alt and name_key(alt) != name_key(nm):
+        out.insert(0, alt)
+    return out
+
+
 def cluster_info(name, log=print):
     """Centre (deg) and radii (arcmin) of a cluster from Hunt & Reffert 2023 (cached per name).
-    Returns dict name, ra, dec, r50, rt or None."""
-    key = name_key(name)
-    if not key:
+    Returns dict name, ra, dec, r50, rt or None. v5.16: Messier and common names are translated
+    (M 37 -> NGC 2099, Pleiades -> Melotte 22, see cluster_aliases)."""
+    names = cluster_aliases(name)
+    keys = [name_key(n) for n in names if name_key(n)]
+    if not keys:
         return None
     cache = os.path.join(_cache_dir(), 'clusters_HR23.csv')
     rows = []
     if os.path.exists(cache):
         with open(cache, newline='', encoding='utf-8') as f:
             rows = list(csv.DictReader(f))
-        for r in rows:
-            if name_key(r['name']) == key or key in [name_key(a) for a in r.get('all_names', '').split(';')]:
-                return {k: (float(v) if k in ('ra', 'dec', 'r50', 'rt') else v) for k, v in r.items()}
+        for key in keys:
+            for r in rows:
+                if name_key(r['name']) == key or key in [name_key(a) for a in r.get('all_names', '').split(';')]:
+                    return {k: (float(v) if k in ('ra', 'dec', 'r50', 'rt') else v) for k, v in r.items()}
 
     def q(kw):
         from astroquery.vizier import Vizier
         v = Vizier(columns=['Name', 'AllNames', 'RA_ICRS', 'DE_ICRS', 'r50', 'rt', 'N', 'Plx', 'dist50'],
                    row_limit=-1, **kw)
         v.TIMEOUT = 30
-        cand = {str(name).strip(), str(name).strip().replace(' ', '_')}
+        cand = []
+        for n_ in names:
+            for c_ in (n_, n_.replace(' ', '_')):
+                if c_ not in cand:
+                    cand.append(c_)
         for c in cand:
             t = v.query_constraints(catalog=CLUSTER_TABLE, Name=f"={c}")
             if t and len(t[0]):
@@ -1075,6 +1323,26 @@ MAIN_SEQUENCE = [
     ('K2', 0.91, 6.2, 0.50, 0.99), ('K3', 0.99, 6.6, 0.55, 1.08), ('K5', 1.15, 7.3, 0.65, 1.26),
     ('K7', 1.33, 8.1, 0.78, 1.58), ('M0', 1.43, 8.9, 0.88, 1.84), ('M1', 1.47, 9.4, 0.93, 1.97),
     ('M2', 1.49, 10.1, 0.99, 2.15), ('M3', 1.53, 11.2, 1.11, 2.47), ('M4', 1.63, 12.5, 1.27, 2.81)]
+
+# v5.14: zero-age main sequence for young clusters (< ~300 Myr), solar metallicity Z = 0.0152, from the
+# PARSEC v1.2S isochrones (Bressan et al. 2012, MNRAS 427, 127; YBC bolometric corrections, Johnson-Cousins
+# UBVRI; CMD 3.9, stev.oapd.inaf.it/cmd, retrieved 2026-12-12): for each initial mass the faintest main-
+# sequence point of the isochrones log(age) 6.0-10.05; 0.64-8 Msun (B3 to K7). Spectral types from B-V via the
+# mean dwarf table. Columns as MAIN_SEQUENCE: SpT, (B-V)0, M_V, (V-Rc)0, (V-Ic)0.
+ZAMS_PARSEC = [
+    ('B3', -0.217, -1.55, -0.103, -0.242), ('B3', -0.199, -1.18, -0.090, -0.214), ('B4', -0.181, -0.74, -0.081, -0.193),
+    ('B5', -0.162, -0.38, -0.071, -0.171), ('B7', -0.137, 0.04, -0.059, -0.144), ('B8', -0.108, 0.46, -0.046, -0.114),
+    ('B9', -0.078, 0.92, -0.035, -0.085), ('B9', -0.044, 1.30, -0.023, -0.057), ('A0', -0.013, 1.53, -0.011, -0.031),
+    ('A1', 0.035, 1.81, 0.010, 0.012), ('A2', 0.066, 1.93, 0.025, 0.043), ('A5', 0.142, 2.26, 0.071, 0.128),
+    ('A6', 0.173, 2.38, 0.091, 0.166), ('A8', 0.238, 2.65, 0.139, 0.256), ('F0', 0.288, 2.88, 0.179, 0.333),
+    ('F1', 0.339, 3.13, 0.215, 0.402), ('F2', 0.370, 3.31, 0.236, 0.441), ('F4', 0.412, 3.54, 0.261, 0.488),
+    ('F5', 0.453, 3.74, 0.283, 0.529), ('F7', 0.494, 4.03, 0.305, 0.567), ('F8', 0.543, 4.32, 0.332, 0.613),
+    ('G0', 0.590, 4.58, 0.357, 0.655), ('G2', 0.641, 4.85, 0.384, 0.702), ('G5', 0.677, 5.01, 0.405, 0.736),
+    ('G8', 0.731, 5.31, 0.440, 0.791), ('G9', 0.789, 5.59, 0.481, 0.855), ('K1', 0.845, 5.91, 0.522, 0.919),
+    ('K2', 0.894, 6.15, 0.561, 0.980), ('K3', 0.958, 6.51, 0.615, 1.064), ('K3', 1.017, 6.77, 0.664, 1.143),
+    ('K4', 1.094, 7.11, 0.727, 1.249), ('K5', 1.190, 7.53, 0.801, 1.399), ('K6', 1.280, 8.00, 0.864, 1.569),
+    ('K7', 1.319, 8.26, 0.893, 1.661),
+]
 # Extinction A_X / E(B-V) for R_V = 3.1 (Landolt/Johnson-Cousins; Schlegel et al. 1998, table 6)
 EXTINCTION = {'U': 5.434, 'B': 4.315, 'V': 3.315, 'R': 2.673, 'I': 1.940}
 SPT_MAIN = ['O5', 'B0', 'A0', 'F0', 'G0', 'K0', 'M0']
@@ -1095,9 +1363,14 @@ def _spt_name(num):
 
 def read_sequence(path=None):
     """The main sequence as dict of arrays (spt, num, bv, mv, vr, vi), sorted by B-V.
-    path: optional CSV with columns spt, bv, mv[, vr, vi] (other names: b-v, m_v, v-r, v-i)."""
+    path: None = mean dwarfs (built in); 'ZAMS' = zero-age main sequence (PARSEC, built in, v5.14); or a CSV
+    with columns spt, bv, mv[, vr, vi] (other names: b-v, m_v, v-r, v-i)."""
     rows = MAIN_SEQUENCE
     src = 'Pecaut & Mamajek 2013 (rounded, built in)'
+    if path and str(path).strip().upper() == 'ZAMS':
+        rows = ZAMS_PARSEC
+        src = 'ZAMS from PARSEC v1.2S isochrones, Z = 0.0152 (Bressan et al. 2012; built in)'
+        path = None
     if path:
         with open(path, encoding='utf-8-sig') as f:
             lines = [l for l in f if l.strip() and not l.lstrip().startswith('#')]
@@ -1355,11 +1628,16 @@ def fit_lines(fit, stars, mask, plx=None, cluster=''):
                  f"photometric/Gaia = {fit['dist_pc'] / plx[3]:.2f}")
     L.append(f"Systematics: main sequence {fit['seq_source']} (+-0.1-0.2 mag), reddening law R_V = 3.1; "
              "unresolved binaries and evolved stars make a sequence brighter -> distance too short if not clipped. "
-             "Young clusters (< ~300 Myr) lie near the ZAMS, 0.1-0.4 mag below the mean field-dwarf sequence, "
-             "so their distance comes out too LONG (Pleiades: ~+15 %) - for them use a ZAMS table as sequence "
-             "file.")
+             + ("ZAMS: valid for unevolved stars only - stars that have begun to evolve (B/A stars in clusters "
+                "older than ~30-100 Myr) are brighter and give a too SHORT distance; fit a spectral-type range "
+                "well below the turn-off (e.g. Pleiades A0-F9: 135 pc = Gaia)."
+                if 'ZAMS' in fit['seq_source'] else
+                "Young clusters (< ~300 Myr) lie near the ZAMS, 0.3-0.6 mag below the mean field-dwarf sequence "
+                "for B-F stars, so their distance comes out too LONG (Pleiades: ~+15 %) - use the ZAMS option."))
     for n in fit['notes']:
         L.append("Note: " + n)
+    if fit.get('iso'):                  # v5.16: the age right after the distance
+        L[4:4] = age_lines(fit['iso'], fit)
     return L
 
 
@@ -1417,6 +1695,23 @@ def plot_fit(ax, stars, mask, fit, meta):
     mline = np.interp(cs, fit['seq_c0'], fit['seq_m'])
     ax.plot(cs + fit['E_colour'], mline + fit['dm_app'], ls='--', color='#1f3b63', lw=1.4,
             label=f"main sequence: E(B-V) {fit['E_BV']:.2f}, (m-M)0 {fit['dm0']:.2f}", zorder=4)
+    iso = fit.get('iso')
+    if iso and iso.get('isos'):         # v5.16: isochrone of the fitted (or chosen) age, +-0.1 dex dotted
+        b1_, b2_ = fit['colour'].split('-')
+        for dla, st_, lw_, a_ in ((-0.1, ':', 1.0, 0.7), (0.1, ':', 1.0, 0.7), (0.0, '-', 1.6, 1.0)):
+            cv = isochrone_curve(iso['isos'], iso['curve_logage'] + dla, b1_, b2_, mb)
+            if cv is None:
+                continue
+            c_, m_, _, _, la_ = cv
+            lab_ = (f"isochrone {_age_text(iso['age_myr'])}" + (" (fit)" if not iso['fixed'] else "")
+                    + " (dotted: +-0.1 dex)")
+            ax.plot(c_ + fit['E_colour'], m_ + fit['dm_app'], ls=st_, lw=lw_, alpha=a_,
+                    color='#24a35a' if dla == 0 else '#7fb98f', zorder=5,
+                    label=lab_ if dla == 0 else None)
+        to = iso.get('turnoff')
+        if to:
+            ax.plot(to['colour0'] + fit['E_colour'], to['m_app'], marker='D', ms=7, mfc='none', mec='#24a35a',
+                    mew=1.5, ls='none', zorder=6, label=f"turn-off M_{mb} {to['M']:+.2f}")
     ax.invert_yaxis()
     sel_ok = mask & np.isfinite(C) & np.isfinite(M)
     if sel_ok.any():
@@ -1445,3 +1740,246 @@ def plot_fit(ax, stars, mask, fit, meta):
     sx.set_xlabel("spectral class (main sequence, dereddened colour)", fontsize=9)
     ax.set_title(f"Main-sequence fit: distance {fit['dist_ly']:,.0f} +- {fit['edist_ly']:,.0f} ly "
                  f"({fit['dist_pc']:,.0f} pc)", fontsize=10, pad=28)
+
+
+# ------------------------------------------------------------------- 8. isochrones and age (v5.16)
+ISO_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'parsec_isochrones_z0152.csv')
+ISO_SOURCE = 'PARSEC v1.2S, Z = 0.0152 (solar; Bressan et al. 2012; built in)'
+_ISO_CACHE = {}
+
+
+def read_isochrones(path=None):
+    """Isochrones as {'ages': sorted logAge array, 'iso': {logAge: {'mini','label','U','B','V','R','I'}},
+    'source': text}. path None = built-in PARSEC table (solar metallicity). Another file: a CMD 3.x output of
+    the PARSEC web interface (stev.oapd.inaf.it/cmd, 'isochrone tables', UBVRI) or a CSV with columns logAge,
+    Mini, label, Umag, Bmag, Vmag, Rmag, Imag (bands not needed may be missing); one metallicity per file.
+    Pre-main-sequence (label 0) and thermally pulsing AGB / post-AGB (label >= 8) points are left out."""
+    p = path or ISO_FILE
+    try:
+        key = (os.path.abspath(p), os.path.getmtime(p))
+    except OSError:
+        raise ValueError(f"isochrone file not found: {p}")
+    if key in _ISO_CACHE:
+        return _ISO_CACHE[key]
+    cols, rows = None, []
+    with open(p, encoding='utf-8-sig', errors='replace') as f:
+        for line in f:
+            s = line.strip()
+            if not s:
+                continue
+            body = s.lstrip('#').strip()
+            low = body.lower()
+            if cols is None and 'logage' in low.replace(' ', '') and ('vmag' in low or ',v,' in ',' + low.replace(' ', '') + ','):
+                cols = [c.strip() for c in (body.split(',') if ',' in body else body.split())]
+                continue
+            if s.startswith('#') or cols is None:
+                continue
+            parts = s.split(',') if ',' in s else s.split()
+            if len(parts) < len(cols):
+                continue
+            try:
+                rows.append([float(x) for x in parts[:len(cols)]])
+            except ValueError:
+                continue
+    if cols is None or not rows:
+        raise ValueError(f"{os.path.basename(p)}: no isochrone table (header with logAge and Vmag) found")
+    a = np.array(rows)
+    lc = [c.lower() for c in cols]
+
+    def col(*names):
+        for n in names:
+            if n.lower() in lc:
+                return a[:, lc.index(n.lower())]
+        return None
+    la, mini, lab = col('logAge', 'log(age)', 'logt'), col('Mini', 'M_ini', 'mass'), col('label', 'stage')
+    if la is None:
+        raise ValueError(f"{os.path.basename(p)}: column logAge missing")
+    z = col('Zini', 'Z')
+    if z is not None and len(np.unique(np.round(z, 5))) > 1:
+        raise ValueError(f"{os.path.basename(p)}: several metallicities in one file - one metallicity per file")
+    bands = {b: col(b + 'mag', b) for b in 'UBVRI'}
+    if bands['V'] is None:
+        raise ValueError(f"{os.path.basename(p)}: column Vmag missing")
+    ok = np.ones(len(a), bool) if lab is None else (lab >= 1) & (lab <= 7)
+    iso = {}
+    for age in np.unique(np.round(la[ok], 3)):
+        k = ok & (np.round(la, 3) == age)
+        if k.sum() < 5:
+            continue
+        d = {'mini': mini[k] if mini is not None else np.full(k.sum(), np.nan),
+             'label': lab[k] if lab is not None else np.ones(k.sum())}
+        for b, v in bands.items():
+            if v is not None:
+                d[b] = v[k]
+        iso[float(age)] = d
+    if not iso:
+        raise ValueError(f"{os.path.basename(p)}: no isochrone with at least 5 points")
+    src = ISO_SOURCE if path is None else os.path.basename(p)
+    if z is not None and path is not None:
+        src += f" (Z = {float(z[0]):.4f})"
+    out = {'ages': np.array(sorted(iso)), 'iso': iso, 'source': src}
+    _ISO_CACHE[key] = out
+    return out
+
+
+def isochrone_curve(isos, logage, band1, band2, mag_band):
+    """(colour0, M_mag, label, mass) of the isochrone nearest to logage; None if a band is missing."""
+    ages = isos['ages']
+    la = float(ages[np.argmin(np.abs(ages - logage))])
+    d = isos['iso'][la]
+    if any(b not in d for b in (band1, band2, mag_band)):
+        return None
+    return d[band1] - d[band2], d[mag_band], d['label'], d['mini'], la
+
+
+def isochrone_turnoff(isos, logage, band1, band2, mag_band):
+    """Turn-off of an isochrone: the bluest main-sequence point (tip of the hook); for very young
+    isochrones (< 50 Myr, no hook) the brightest main-sequence point. dict colour0, M, mass or None."""
+    cv = isochrone_curve(isos, logage, band1, band2, mag_band)
+    if cv is None:
+        return None
+    c, m, lab, mass, la = cv
+    j = np.where(lab == 1)[0]
+    if not len(j):
+        return None
+    k = j[np.argmin(m[j])] if la < 7.7 else j[np.argmin(c[j])]
+    return {'colour0': float(c[k]), 'M': float(m[k]), 'mass': float(mass[k]), 'logage': la}
+
+
+def _dense(c, m, step=0.01):
+    """Isochrone resampled along the curve (colour scaled x4, see fit_age) to ~step mag."""
+    x, y = c * 4.0, m
+    seg = np.hypot(np.diff(x), np.diff(y))
+    n = np.maximum(1, np.ceil(seg / step).astype(int))
+    xs, ys = [x[:1]], [y[:1]]
+    for i in range(len(seg)):
+        t = np.arange(1, n[i] + 1) / n[i]
+        xs.append(x[i] + (x[i + 1] - x[i]) * t)
+        ys.append(y[i] + (y[i + 1] - y[i]) * t)
+    return np.concatenate(xs), np.concatenate(ys)
+
+
+def fit_age(stars, mask, fit, isos=None, age_fixed=None, age_range=None, nboot=50, seed=2, sig_mag=0.15,
+            alt_fits=None):
+    """Age from the isochrones (v5.16) with the reddening and distance of the main-sequence fit.
+    Every selected star (members only is best) is compared with each isochrone, shifted by E(B-V) and
+    (m-M)0: distance in the CMD with the colour weighted 4x (0.04 mag colour ~ 0.15 mag magnitude), in units
+    of sig_mag, capped at 3 (outliers - field stars, blue stragglers - count only a fixed amount). The age
+    with the least sum is the best; refined by a parabola in log(age). Bootstrap over the stars -> error.
+    alt_fits: further main-sequence fits (e.g. E(B-V) +- error) -> ages for them (reddening sensitivity).
+    age_fixed (Myr): no fit, only this isochrone (turn-off reported). Returns a dict."""
+    from scipy.spatial import cKDTree
+    isos = isos or read_isochrones()
+    b1, b2 = fit['colour'].split('-')
+    mb = fit['mag_band']
+    mk = 'X1' if mb == b1 else 'X2'
+    if isochrone_curve(isos, float(isos['ages'][0]), b1, b2, mb) is None:
+        raise ValueError(f"the isochrones have no {b1}, {b2} or {mb} magnitudes")
+    res = {'source': isos['source'], 'colour': fit['colour'], 'mag_band': mb, 'fixed': age_fixed is not None,
+           'isos': isos}
+    if age_fixed is not None:
+        la = float(np.log10(float(age_fixed) * 1e6))
+        if not isos['ages'][0] - 0.03 <= la <= isos['ages'][-1] + 0.03:
+            raise ValueError(f"age {age_fixed} Myr outside the isochrone table "
+                             f"({10 ** isos['ages'][0] / 1e6:.0f} Myr - {10 ** isos['ages'][-1] / 1e9:.1f} Gyr)")
+        la = float(isos['ages'][np.argmin(np.abs(isos['ages'] - la))])
+        res.update(logage=la, e_logage=np.nan, n=0)
+    else:
+        mask = np.asarray(mask, bool)
+        idx = [i for i, (s, k) in enumerate(zip(stars, mask)) if k and np.isfinite(s.get('C', np.nan))
+               and np.isfinite(s.get(mk, np.nan))]
+        if len(idx) < 8:
+            raise ValueError(f"only {len(idx)} selected stars - at least 8 are needed for the age fit")
+        C = np.array([stars[i]['C'] for i in idx]); M = np.array([stars[i][mk] for i in idx])
+        ages = isos['ages']
+        if age_range:
+            lo, hi = (np.log10(max(float(x), 0.1) * 1e6) for x in age_range)
+            ages = ages[(ages >= lo - 1e-6) & (ages <= hi + 1e-6)]
+            if len(ages) < 3:
+                raise ValueError("fewer than 3 isochrones in the age range")
+        trees = []
+        for la in ages:
+            c, m = isochrone_curve(isos, la, b1, b2, mb)[:2]
+            ok = np.isfinite(c) & np.isfinite(m)
+            trees.append(cKDTree(np.c_[_dense(c[ok], m[ok])]))
+
+        def costs(fitd, w=None, sub=None):
+            P = np.c_[(C - fitd['E_colour']) * 4.0, M - fitd['dm_app']]
+            out = []
+            for t in (trees if sub is None else [trees[i] for i in sub]):
+                d, _ = t.query(P)
+                q = np.minimum(d / sig_mag, 3.0) ** 2
+                out.append(float(np.sum(q if w is None else q * w)))
+            return np.array(out)
+
+        def best(cs, ag=None):
+            ag = ages if ag is None else ag
+            j = int(np.argmin(cs))
+            if 0 < j < len(cs) - 1:
+                y0, y1, y2 = cs[j - 1], cs[j], cs[j + 1]
+                den = y0 - 2 * y1 + y2
+                if den > 0:
+                    dx = 0.5 * (y0 - y2) / den
+                    return float(ag[j] + np.clip(dx, -0.5, 0.5) * (ag[j + 1] - ag[j - 1]) / 2)
+            return float(ag[j])
+        cs = costs(fit)
+        la = best(cs)
+        rng = np.random.default_rng(seed)
+        bl = []
+        j0 = int(np.argmin(cs))                         # bootstrap only near the minimum (speed)
+        sub = list(range(max(0, j0 - 6), min(len(ages), j0 + 7)))
+        for _ in range(nboot):
+            w = np.bincount(rng.integers(0, len(C), len(C)), minlength=len(C)).astype(float)
+            bl.append(best(costs(fit, w, sub), ages[sub]))
+        res.update(logage=la, e_logage=float(np.std(bl)) if len(bl) > 5 else np.nan, n=len(C),
+                   ages=ages, cost=cs, edge=bool(np.argmin(cs) in (0, len(cs) - 1)))
+        res['alt'] = []
+        for f2 in alt_fits or []:
+            try:
+                res['alt'].append((f2['E_BV'], f2['dm0'], best(costs(f2))))
+            except Exception:
+                pass
+    res['age_myr'] = 10 ** res['logage'] / 1e6
+    res['curve_logage'] = float(isos['ages'][np.argmin(np.abs(isos['ages'] - res['logage']))])
+    to = isochrone_turnoff(isos, res['curve_logage'], b1, b2, mb)
+    res['turnoff'] = to
+    if to:
+        # spectral class at the turn-off from the main-sequence table of the fit
+        if fit['seq_c0'][0] - 0.05 <= to['colour0'] <= fit['seq_c0'][-1] + 0.05:
+            to['spt'] = _spt_name(float(np.interp(to['colour0'], fit['seq_c0'], fit['seq_num'])))
+        to['m_app'] = to['M'] + fit['dm_app']
+    return res
+
+
+def _age_text(myr):
+    return f"{myr:,.0f} Myr" if myr < 1000 else f"{myr / 1000:.2f} Gyr"
+
+
+def age_lines(iso, fit):
+    """Text lines for the isochrone age."""
+    b1, b2 = fit['colour'].split('-')
+    mb = fit['mag_band']
+    L = []
+    if iso['fixed']:
+        L.append(f"Isochrone ({iso['source']}): age {_age_text(iso['age_myr'])} (set by hand, log t = "
+                 f"{iso['logage']:.2f}), shifted by E(B-V) {fit['E_BV']:.3f} and (m-M)0 {fit['dm0']:.2f}.")
+    else:
+        lo, hi = 10 ** (iso['logage'] - iso['e_logage']) / 1e6, 10 ** (iso['logage'] + iso['e_logage']) / 1e6
+        L.append(f"AGE (isochrone fit, {iso['n']} stars, {iso['source']}): {_age_text(iso['age_myr'])}  "
+                 f"(log t = {iso['logage']:.2f} +- {iso['e_logage']:.2f}: {_age_text(lo)} - {_age_text(hi)}, "
+                 f"statistical, bootstrap)")
+        if iso.get('alt'):
+            L.append("   with the reddening varied: " + "; ".join(
+                f"E(B-V) {e:.3f}, (m-M)0 {d:.2f} -> {_age_text(10 ** a / 1e6)}" for e, d, a in iso['alt'])
+                + "  (reddening and age are coupled: more reddening -> younger)")
+        if iso.get('edge'):
+            L.append("Note: best age at the edge of the isochrone range - check the selection "
+                     "(members only, turn-off and giants included?)")
+    to = iso.get('turnoff')
+    if to:
+        L.append(f"Turn-off of this isochrone: M_{mb} = {to['M']:+.2f} ({mb} = {to['m_app']:.2f} observed), "
+                 f"({b1}-{b2})0 = {to['colour0']:+.2f}" + (f" ~{to['spt']}" if to.get('spt') else "")
+                 + (f", mass {to['mass']:.2f} Msun" if np.isfinite(to.get('mass', np.nan)) else "") + ".")
+    L.append("Systematics: metallicity (the built-in isochrones are solar; metal-poor clusters, e.g. globular "
+             "clusters, need their own file), binaries, rotation and convective overshoot (+-0.1 dex).")
+    return L

@@ -2573,3 +2573,155 @@ def test_cluster_cmd_member_cache_and_fit_speed(tmp_path, monkeypatch):
     t0 = time.time()
     fit = cc.fit_main_sequence(stars, np.ones(600, bool), 'B', 'V', 'V', estimator='mode')
     assert time.time() - t0 < 10 and abs(fit['dm0'] - 8.0) < 0.15
+
+
+def test_cluster_cmd_zams_sequence():
+    """v5.14: built-in ZAMS (PARSEC) - monotonic, fainter than the mean dwarfs for B-F stars; a young
+    cluster on the ZAMS is recovered with it, while the mean dwarf sequence puts it too far."""
+    from python import cluster_cmd as cc
+    z, m = cc.read_sequence('ZAMS'), cc.read_sequence()
+    assert 'PARSEC' in z['source'] and np.all(np.diff(z['bv']) > 0) and np.all(np.diff(z['mv']) > 0)
+    assert z['spt'][0].startswith('B') and z['spt'][-1].startswith('K')
+    assert 0.3 < np.interp(0.1, z['bv'], z['mv']) - np.interp(0.1, m['bv'], m['mv']) < 0.7
+    assert abs(np.interp(1.0, z['bv'], z['mv']) - np.interp(1.0, m['bv'], m['mv'])) < 0.15
+    rng = np.random.default_rng(4)
+    E, DM0 = 0.04, 5.65
+    stars = []
+    for _ in range(80):
+        c0 = -0.1 + 0.7 * rng.random()                                     # B8 - G0
+        stars.append({'C': c0 + E + rng.normal(0, 0.01), 'X1': np.nan, 'eX1': 0.02, 'eX2': 0.02, 'eC': 0.02,
+                      'X2': float(np.interp(c0, z['bv'], z['mv'])) + DM0 + 3.315 * E + rng.normal(0, 0.04)})
+    mask = np.ones(len(stars), bool)
+    fz = cc.fit_main_sequence(stars, mask, 'B', 'V', 'V', E_fixed=E, seq=z, estimator='mode', nboot=10)
+    fm = cc.fit_main_sequence(stars, mask, 'B', 'V', 'V', E_fixed=E, seq=m, estimator='mode', nboot=10)
+    assert abs(fz['dm0'] - DM0) < 0.06 and fm['dm0'] - DM0 > 0.2
+    assert 'ZAMS: valid for unevolved stars' in "\n".join(cc.fit_lines(fz, stars, mask))
+
+
+def test_cluster_cmd_equal_exposure_series(tmp_path):
+    """v5.15: frames of the same exposure time are stacked for the detection and their signal is summed -
+    stars below the single-frame limit are found and measured without bias, a frame with lower
+    transparency is scaled, and the combined frame counts all frames."""
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    from python import cluster_cmd as cc
+    rng = np.random.default_rng(11)
+    n = 260
+    yy, xx = np.mgrid[0:n, 0:n]
+    sig = 1.2
+    stars = []
+    for gx in range(20, 250, 22):
+        for gy in range(20, 250, 22):
+            k = len(stars)
+            flux = 10 ** rng.uniform(4.0, 4.8) if k % 3 == 0 else 10 ** rng.uniform(2.85, 3.0)
+            stars.append((gx + rng.uniform(-.4, .4), gy + rng.uniform(-.4, .4), flux))
+    shifts = [(0, 0), (3, -2), (-2, 4), (5, 1)]
+    trans = [1.0, 0.97, 1.0, 0.85]
+    paths = []
+    for i, ((dx, dy), tr) in enumerate(zip(shifts, trans)):
+        img = np.full((n, n), 500.0)
+        for x, y, f in stars:
+            img += tr * f / (2 * np.pi * sig ** 2) * np.exp(-((xx - x - dx) ** 2 + (yy - y - dy) ** 2) / (2 * sig ** 2))
+        img = rng.poisson(img).astype(np.float32)
+        w = WCS(naxis=2)
+        w.wcs.ctype = ['RA---TAN', 'DEC--TAN']; w.wcs.crval = [10.0, 20.0]
+        w.wcs.crpix = [n / 2 + dx, n / 2 + dy]; w.wcs.cdelt = [-1 / 3600, 1 / 3600]
+        h = w.to_header(); h['EXPTIME'] = 10.0; h['FILTER'] = 'V'
+        p = tmp_path / f's{i}.fits'
+        fits.PrimaryHDU(img, header=h).writeto(p)
+        paths.append(str(p))
+    assert cc.frame_exptime(paths[0]) == 10.0
+    w0 = WCS(fits.getheader(paths[0]))
+    ra0, dec0 = (float(v) for v in w0.all_pix2world(n / 2, n / 2, 0))
+    log = lambda *a: None
+    kw = dict(detect_fwhm=3.0, fwhm_factor=2.0, gain=1.0, saturation=1e9, log=log)
+    R = 1.9
+    single = cc.measure_frame(paths[0], ra0, dec0, R, **kw)
+    det = cc.stack_detect(paths, ra0, dec0, R, detect_sigma=5.0, detect_fwhm=3.0, log=log)
+    assert det is not None and det[2]['n_frames'] == 4
+    ms = [cc.measure_frame(p, ra0, dec0, R, positions=(det[0], det[1]), **kw) for p in paths]
+    comb = cc.combine_equal(ms, log=log)
+    assert comb['n_frames'] == 4 and comb['n_apcorr'] == 0
+    sc = comb['scales']
+    assert abs(sc[3] / sc[0] - 1 / 0.85) < 0.03
+
+    def find(fr, x, y):
+        best = min(fr['stars'], key=lambda s: np.hypot(s['x'] - 1 - x, s['y'] - 1 - y))
+        return best if np.hypot(best['x'] - 1 - x, best['y'] - 1 - y) < 1.5 else None
+    inside = [(x, y, f) for x, y, f in stars if np.hypot(x - n / 2, y - n / 2) < R * 60 - 8]
+    faint = [s for s in inside if s[2] < 1500]
+    bright = [s for s in inside if s[2] > 5000]
+    n1 = sum(find(single, x, y) is not None for x, y, _ in faint)
+    nc = sum(find(comb, x, y) is not None for x, y, _ in faint)
+    assert nc >= n1 + 5 and nc >= 0.8 * len(faint)
+    zb = np.median([find(comb, x, y)['m'] + 2.5 * np.log10(f / 10.0) for x, y, f in bright])
+    df = [find(comb, x, y)['m'] + 2.5 * np.log10(f / 10.0) - zb for x, y, f in faint if find(comb, x, y)]
+    assert abs(np.median(df)) < 0.05
+    eb = np.median([find(comb, x, y)['e'] for x, y, _ in bright])
+    e1 = np.median([find(single, x, y)['e'] for x, y, _ in bright])
+    assert eb < 0.8 * e1
+
+
+def test_cluster_cmd_messier_names(tmp_path, monkeypatch):
+    """v5.16: Messier and common names are translated to the Hunt & Reffert names (M 37 -> NGC 2099)."""
+    from python import cluster_cmd as cc
+    assert cc.cluster_aliases('M 37')[0] == 'NGC 2099'
+    assert cc.cluster_aliases('m37')[0] == 'NGC 2099' and cc.cluster_aliases('Messier 45')[0] == 'Melotte 22'
+    assert cc.cluster_aliases('Pleiades')[0] == 'Melotte 22' and cc.cluster_aliases('h Per')[0] == 'NGC 869'
+    assert cc.cluster_aliases('NGC 7790') == ['NGC 7790'] and cc.cluster_aliases('M 31') == ['M 31']
+    monkeypatch.setattr(cc, '_cache_dir', lambda: str(tmp_path))
+    (tmp_path / 'clusters_HR23.csv').write_text(
+        "name,all_names,ra,dec,r50,rt,n,plx,dist_pc\nNGC_2099,NGC_2099;OCL_?,88.07,32.54,6.9,30.4,1,0.7,1402\n",
+        encoding='utf-8')
+    info = cc.cluster_info('M 37', log=lambda *a: None)
+    assert info and info['name'] == 'NGC_2099' and abs(info['r50'] - 6.9) < 1e-6
+
+
+def test_cluster_cmd_isochrone_age(tmp_path):
+    """v5.16: built-in PARSEC isochrones; the age of a synthetic cluster drawn from a 500 Myr isochrone
+    (with field stars and errors) is recovered with the reddening/distance of the main-sequence fit;
+    a CMD 3.x isochrone file is read; the age appears in the text and the plot."""
+    from python import cluster_cmd as cc
+    isos = cc.read_isochrones()
+    assert len(isos['ages']) > 60 and isos['ages'][0] < 6.7 and isos['ages'][-1] > 10.0 and 'PARSEC' in isos['source']
+    to5, to1 = (cc.isochrone_turnoff(isos, np.log10(a * 1e6), 'B', 'V', 'V') for a in (500, 1000))
+    assert -0.7 < to5['M'] < -0.3 and to1['M'] > to5['M'] and 2.5 < to5['mass'] < 3.0
+    rng = np.random.default_rng(5)
+    E, DM0 = 0.30, 10.5
+    c, m, lab, mass, la = cc.isochrone_curve(isos, np.log10(500e6), 'B', 'V', 'V')
+    stars = []
+    for _ in range(260):                                           # members along the isochrone, M_V < 4
+        j = rng.integers(0, len(c))
+        if m[j] > 4.0:
+            continue
+        stars.append({'C': c[j] + E + rng.normal(0, 0.02), 'X2': m[j] + DM0 + 3.315 * E + rng.normal(0, 0.03)})
+    for _ in range(25):                                            # unrelated stars
+        stars.append({'C': rng.uniform(0.2, 1.5), 'X2': rng.uniform(11, 15)})
+    for s in stars:
+        s.update(X1=s['C'] + s['X2'], eX1=0.02, eX2=0.02, eC=0.03)
+    mask = np.ones(len(stars), bool)
+    fit = cc.fit_main_sequence(stars, mask, 'B', 'V', 'V', E_fixed=E, estimator='mode', nboot=5)
+    fit = dict(fit, dm0=DM0, dm_app=DM0 + 3.315 * E)              # test the age part with the true distance
+    res = cc.fit_age(stars, mask, fit, isos, nboot=10)
+    assert abs(res['logage'] - np.log10(500e6)) < 0.08, res['logage']
+    txt = "\n".join(cc.age_lines(res, fit))
+    assert 'AGE (isochrone fit' in txt and 'Turn-off of this isochrone' in txt
+    fx = cc.fit_age(stars, mask, fit, isos, age_fixed=1000)
+    assert fx['fixed'] and abs(fx['age_myr'] - 1000) < 60
+    # CMD 3.x file format (whitespace, '#' header with the column names, label 0 and 8 left out)
+    p = tmp_path / 'iso.dat'
+    lines = ["# File generated by CMD 3.9", "# Zini MH logAge Mini int_IMF Mass logL logTe logg label Umag Bmag Vmag Rmag Imag"]
+    for age in (8.0, 9.0):
+        for k in range(8):
+            lab_ = 0 if k == 0 else (8 if k == 7 else 1)
+            lines.append(f"0.0060 -0.4 {age} {0.5 + k * 0.3} 1 1 0 3.8 4 {lab_} {9 - k} {8.5 - k} {8 - k} {7.6 - k} {7.2 - k}")
+    p.write_text("\n".join(lines) + "\n", encoding='utf-8')
+    f2 = cc.read_isochrones(str(p))
+    assert list(f2['ages']) == [8.0, 9.0] and len(f2['iso'][8.0]['V']) == 6 and 'Z = 0.0060' in f2['source']
+    import matplotlib
+    matplotlib.use('Agg')
+    from matplotlib.figure import Figure
+    fig = Figure(figsize=(11, 11))
+    cc.plot(fig, stars, mask, {'band1': 'B', 'band2': 'V', 'mag_band': 2}, fit=dict(fit, iso=res))
+    labels = [t.get_text() for ax in fig.axes if ax.get_legend() for t in ax.get_legend().get_texts()]
+    assert any(l.startswith('isochrone') for l in labels) and any(l.startswith('turn-off') for l in labels)

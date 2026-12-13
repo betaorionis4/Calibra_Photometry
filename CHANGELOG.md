@@ -4,6 +4,64 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.16] — 2026-12-13 — Cluster CMD: isochrones and age; Messier names; handbook
+
+Changed files: `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/data/parsec_isochrones_z0152.csv` (new), `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `docs/CMD_handbook.html` (new), `README.md`.
+
+### Added
+- Isochrones and age: `cluster_cmd.read_isochrones(path=None)` reads the built-in PARSEC v1.2S table (Z = 0.0152, UBVRI, log t 6.0–10.05, labels 1–7, thinned; 650 kB) or a CMD 3.x output / CSV of one metallicity. Also added: `isochrone_curve`, and `isochrone_turnoff` (bluest MS point, or brightest below 50 Myr).
+- `fit_age(stars, mask, fit, isos, age_fixed=None, alt_fits=None)` uses E(B−V) and (m−M)₀ of the main-sequence fit. For each isochrone it sums the capped squared CMD distance of the selected stars (colour ×4, in units of 0.15 mag, capped at 3). The minimum is refined by a parabola in log t, the error comes from a bootstrap over the stars (near the minimum, ~1 s), and the age is repeated for further fits (E(B−V) ± error). `age_lines()`; the age lines go into `fit_lines` right after the distance, and so into the fit CSV header.
+- `plot_fit` draws the isochrone (green, ±0.1 dex dotted) and its turn-off (diamond).
+- Tab, section 4: row *Isochrone* (`cmd_iso_on`, `cmd_iso_fit`, `cmd_iso_age`, `cmd_iso_file`); the results are cached with the fit; the text box is taller.
+- `cluster_aliases(name)`, `MESSIER_CLUSTERS`, `COMMON_CLUSTER_NAMES`: *Find cluster* translates Messier numbers and common names (M 37 → NGC 2099, Pleiades → Melotte 22, …) for the cache and the VizieR query; the status line shows "NGC_2099 (= M 37)".
+- Tests: `test_cluster_cmd_messier_names`, `test_cluster_cmd_isochrone_age` (synthetic 500 Myr cluster recovered within 0.08 dex; CMD 3.x file; plot legend).
+
+### Documentation
+- New `docs/CMD_handbook.html`: detailed handbook of the Cluster CMD feature. It covers the astrophysics of CMDs and HR diagrams, with tables of spectral class vs. B−V, T_eff, mass and lifetime, and of turn-off vs. age (PARSEC). It explains the observation and the corrections (calibration, atmospheric and interstellar extinction, error budget) and gives a step-by-step walkthrough with the M 37 sample frames (E(B−V) 0.37, 1 438 pc vs. Gaia 1 452 pc, turn-off age ≈ 0.4–0.55 Gyr). Linked from the README and manual chapter 7b3.
+
+
+### Checked
+- GUI, M 37 sample (3 × 30 s B, V; "M 37" typed; master bias and B/V flats applied on the fly): NGC 2099 found, r = 13.8′; 1,329 stars, 396 calibration stars; E(B−V) 0.365 ± 0.031, 1,429 pc (Gaia 1,452); age 382 Myr (log t 8.58 ± 0.02; 456 / 323 Myr for E ∓/± 0.031); fixed age 500 Myr shown; E(B−V) 0.27 fixed: 596 Myr.
+- Bias and flats vs. none (M 37, 460 stars): ΔV +0.0004 (rms 0.0024), Δ(B−V) −0.0002 (rms 0.0013), no radial trend; the flats remove 12–20 % corner vignetting, but the cluster lies in the flat centre (±0.8 %) and the in-field zero points absorb the flat level.
+
+---
+
+## [5.15] — 2026-12-13 — Cluster CMD: series of equal exposures summed
+
+Changed files: `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Changed
+- Before, every frame was detected and measured on its own and the magnitudes per star were averaged (weighted mean, offset to the deepest frame). All frames were used, but a star had to be detected in a single frame: stars below the single-frame limit were lost, and faint stars were biased bright (only the frames where noise lifted them above the limit contributed).
+- Now frames of one band with the same exposure time (EXPTIME) are a group: detection on their stack, forced photometry on every frame, inverse-variance combination of the fluxes. Groups of different exposure times are combined as before (`combine_band`). Option *series: frames with the same exposure time are summed* (session `cmd_stack_equal`, default on); without it, the old one-by-one mode.
+
+### Added
+- `cluster_cmd.stack_detect(paths, ra0, dec0, radius)`: frames reprojected onto the reference frame's circle region (coarse WCS map every 32 px, bilinear `map_coordinates`, in blocks), mean without the per-pixel maximum (>= 3 frames), DAOStarFinder at the detection FWHM and again at the frame FWHM; returns RA/Dec of the stars.
+- `measure_frame(..., positions=(ra, dec))`: forced photometry at given positions (no detection; PSF mode without residual-image detections); stars carry `idx`.
+- `cluster_cmd.combine_equal(frames)`: flux per second x aperture correction, transparency scale per frame (median ratio of good stars to the first frame), inverse-variance mean, error x sqrt(chi2) when > 2 frames, saturated measurements left out per frame; result is one frame `N x T s band (summed: ...)` with `n_frames`. `frame_exptime(path)`.
+- Info text counts all frames of a summed group.
+
+### Checked
+- NGC 7790, MeleAstro ED102 2026-12-08, 10 B + 5 V x 60 s, R 4.6', Stetson, setup coefficients: B stack 249 stars vs 156 in one frame; paired 206 (one by one 183); calibration n 37, rms V 0.045 / B-V 0.039 (46, 0.050 / 0.041); bright common stars series - single -0.008 mag, errors equal (0.0149 vs 0.0148); faint stars one by one too bright by 0.03 (error 0.06-0.1) and 0.13 mag (0.1-0.25); transparency scales 0.988-1.019.
+- `test_cluster_cmd_equal_exposure_series` (synthetic, 4 shifted frames, one at 85 % transparency: faint stars 0 found in one frame, 39 of 44 on the stack, bias +0.03 mag; scale 1.178 vs 1/0.85); 102 tests pass.
+
+---
+
+## [5.14] — 2026-12-12 — ZAMS for young clusters
+
+Changed files: `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- `cluster_cmd.ZAMS_PARSEC`: zero-age main sequence, 34 rows B3-K7 (0.64-8 Msun), SpT, (B-V)0, M_V, (V-Rc)0, (V-Ic)0. Source: PARSEC v1.2S isochrones (Bressan et al. 2012), Z = 0.0152, YBC bolometric corrections, UBVRIJHK (Bessell), CMD 3.9 web interface (stev.oapd.inaf.it/cmd), retrieved 2026-12-12, log(age) 6.0-10.05 step 0.05; per initial mass (bins of 0.02 dex) the faintest point with label 1 (main sequence); masses > 8 Msun left out (labels mix evolved points), B-V > 1.32 left out (B-V saturates); monotonic; spectral types from B-V via the mean dwarf table.
+- `read_sequence('ZAMS')`; GUI *Main sequence: mean dwarfs / ZAMS (PARSEC) - young clusters / file* (session `cmd_sequence_kind`); the systematics note in the fit text depends on the sequence.
+
+### Checked
+- ZAMS - mean dwarfs: B-V 0.0 +0.51, 0.3 +0.34, 0.5 +0.27, 0.65 +0.09, 0.9 +0.01, 1.2 +0.06 mag.
+- Pleiades (M45, 85 HR23 members, E 0.04, robust): ZAMS A0-F9 135 +- 4 pc = Gaia 135; mean dwarfs A0-F9 160; ZAMS full range 155 (G/K members 0.3 mag below the ZAMS at the Gaia distance). At the Gaia distance the members lie vs ZAMS: B -0.47 (evolved), A -0.13, F -0.02, G/K +0.28 to +0.37.
+- NGC 7790 (members): ZAMS 2,243 (E 0.52) / 2,564 pc (E fit), too short - only evolving B/A stars measured; mean dwarfs 2,879-2,901 pc (Gaia 3,269).
+- `test_cluster_cmd_zams_sequence`; GUI run (ZAMS option, switching back uses the cached fit); 101 tests pass.
+
+---
+
 ## [5.13.1] — 2026-12-12 — Cluster CMD speed
 
 Changed files: `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

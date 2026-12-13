@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.13.1 — 2026-12-12  
+**Version:** 5.16 — 2026-12-13  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,20 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.16 (2026-12-13)
+
+- Cluster CMD: isochrone overlay and **age fit** with the built-in PARSEC isochrones (solar, 1 Myr – 11 Gyr) or your own isochrone table; the age is given with its dependence on the reddening, plus the turn-off mass and spectral class. M 37 from 3 × 30 s per filter, bias and flats applied: 382 Myr (323–456 Myr for E(B−V) ± error).
+- *Find cluster* understands Messier and common names (M 37 → NGC 2099, Pleiades → Melotte 22).
+- New **[Cluster CMD handbook](docs/CMD_handbook.html)**: astrophysics of CMDs, observation and corrections, and a step-by-step example with M 37.
+
+## What's new in v5.15 (2026-12-13)
+
+- Cluster CMD: frames of one band with the same exposure time are summed - stars are detected on the WCS-aligned stack and the signal of all frames is combined with weights (transparency corrected). NGC 7790, 10 × 60 s in B: 249 stars detected instead of 156; faint stars no longer biased bright.
+
+## What's new in v5.14 (2026-12-12)
+
+- Cluster CMD: built-in zero-age main sequence (ZAMS) from the PARSEC isochrones for young clusters; choice *mean dwarfs / ZAMS / file*. Pleiades, A0–F9 with E(B−V) 0.04: 135 pc = Gaia (mean dwarfs: 160 pc).
 
 ## What's new in v5.13.1 (2026-12-12)
 
@@ -196,6 +210,7 @@ Another location can be chosen in *Settings → Operator & Session → Change Us
 
 - **[User manual](docs/user_manual.md)** — principles (aperture photometry, PSF, noise model, colour transformation), every tab of the program, file formats.
 - **[Period analysis guide](docs/period_analysis_guide.md)** — measuring periods in practice, with a worked example.
+- **[Cluster CMD handbook](docs/CMD_handbook.html)** — colour-magnitude diagrams: astrophysics, observation, extinction corrections, and a step-by-step example with M 37 (reddening, distance, turn-off age).
 - **[CHANGELOG.md](CHANGELOG.md)** — all versions.
 
 ## Repository layout
