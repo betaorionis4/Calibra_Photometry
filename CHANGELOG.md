@@ -4,6 +4,52 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.17.1] — 2026-12-14 — Grating Classify: field reddening
+
+Changed files: `python/spectral_class.py`, `python/spectrum_window.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Fixed
+- *Classify* in reddened fields gave types that were too cool. The instrument response divided the field stars by dwarf templates of their *observed* colour, so the field reddening was absorbed into the response, and the catalogue colour then fixed each template's reddening. The result essentially repeated the reddened catalogue colour. M 38 (E(B−V) 0.315), 87 clean members: Teff 0.14 dex below the CMD, same class 20 %.
+
+### Added
+- `spectral_class.response(..., ebv=0.0)`: the field stars are matched to the dwarf template of colour (B−V)cat − E and reddened by E.
+- `spectral_class.classify(..., ebv=None)`: with a field E(B−V), the same reddening is used for every template, so the type comes from the spectrum. `ebv_source` is 'field value'. The catalogue colour is only checked: a note if it differs from template + E by more than 0.25 mag.
+- Spectrum window:
+  - entry *E(B-V) field* next to *Classify*; remembered per frame (`_FIELD_EBV`) and part of the response cache key;
+  - used by *Classify* and *All stars (CSV)*; the summary CSV header records it;
+  - notes when no field value is given and for deblended stars with ≥ 30 % neighbour light (`crowd_note`);
+  - `parse_ebv`.
+- `spectral_class.cmd_type(bv_cat, ebv, templates)`: the type a CMD suggests. (B−V)0 = catalogue B−V − E; the spectral type comes from the mean dwarf sequence (Pecaut & Mamajek, as in the Cluster CMD), Teff from the Pickles dwarfs.
+  - *All stars (CSV)* has new columns `bv0_cmd`, `cmd_type`, `cmd_teff` and `dlogT_spec_minus_cmd`.
+  - *Classify* adds "CMD suggests …" to the information line when a field E(B−V) is given.
+- Test `test_spectral_classification_field_reddening`: field and targets reddened by 0.3 through a wavy response; B8 V, A0 V, F2 V and K0 III recovered within 0.05 dex; a wrong catalogue colour is flagged; entry parsing.
+
+### Checked
+- M 38 against the own B/V CMD (Calibra functions, deblended 5.17 spectra, members with SNR ≥ 20):
+
+  | Frame, stars | Offset (dex), old → new | Within ±1 class, old → new |
+  |---|---|---|
+  | Stack, clean (n = 87) | −0.14 → −0.05 | 79 → 89 % |
+  | Single frame, clean (n = 67) | −0.14 → −0.07 | 78 → 93 % |
+
+- Stars with ≥ 30 % neighbour light do worse (stack, 23 stars: 48 % within ±1 class). The old method returned the catalogue colour, which neighbour light does not affect, so these stars now get a note.
+- GUI on the M 38 frame:
+  - E(B−V) 0.315 entered and remembered;
+  - red giant K1 III;
+  - *All stars* to G 11: 37 stars, header line with the field value, colour notes for deviating stars.
+- *All stars* on the 5-frame stack (G ≤ 14.5, E(B−V) 0.315): 522 stars, 403 classified. Stars with SNR ≥ 20, spectral against CMD Teff:
+
+  | Stars | n | Median Δlog T (dex) | Within ±1 class |
+  |---|---|---|---|
+  | Members, neighbour light < 30 % | 97 | −0.05 | 86 % |
+  | Members, ≥ 30 % | 35 | — | 51 % |
+  | Field stars, < 30 % | 90 | −0.00 (scatter 0.08) | 89 % |
+
+- A narrower deblending window does not help. From ±40 to ±10 px the SNR halves and the colour scatter grows from 0.10 to 0.14 mag (single frame).
+- All 106 tests pass.
+
+---
+
 ## [5.17] — 2026-12-13 — Grating spectra in crowded fields: deblending
 
 Changed files: `python/spectra_field.py` (new), `python/spectra.py`, `python/spectrum_window.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

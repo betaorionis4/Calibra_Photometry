@@ -2178,6 +2178,43 @@ def test_spectral_classification_recovers_template():
         assert abs(c['ebv'] - E) < 0.08, (sp, c['ebv'])
 
 
+@pytest.mark.skipif(not os.path.isfile(os.path.join(_PICKLES, 'dat_uvi', 'pickles_1.fits')),
+                    reason="Pickles library not available locally")
+def test_spectral_classification_field_reddening():
+    """v5.17.1: in a reddened field the response stars are dereddened with the field E(B-V) and every
+    template gets that reddening; the type follows the spectrum, the catalogue colour is only checked."""
+    from python import spectral_class as sc
+    from python.spectrum_window import parse_ebv
+    tpl = sc.load_templates(_PICKLES)
+    G = sc.GRID
+    rng = np.random.default_rng(4)
+    resp = np.exp(-((G - 560) / 150.0) ** 2) * (1 + 0.3 * np.sin(G / 40.0))
+    ext = sc.ccm(G)
+    by = {t['sp']: t for t in tpl}
+    E = 0.3
+
+    def observe(t, e, snr=100):
+        f = t['f'] * 10 ** (-0.4 * e * ext) * resp
+        f = f / np.median(f) * 1e4
+        return f + rng.normal(0, 1e4 / snr, f.size)
+    field = [(G, observe(by[sp], E), by[sp]['bv0'] + E) for sp in ('B8V', 'A2V', 'F5V', 'G2V', 'K2V')]
+    lr, n = sc.response(field, tpl, ebv=E)
+    assert n == 5
+    for sp in ('B8V', 'A0V', 'F2V', 'K0III'):
+        t = by[sp]
+        c = sc.classify(G, observe(t, E), t['bv0'] + E, lr, tpl, snr=100, ebv=E)
+        assert abs(np.log10(c['teff'] / t['teff'])) < 0.05, (sp, c['sp'], c['teff'], t['teff'])
+        assert c['ebv'] == E and c['ebv_source'] == 'field value' and 'differs' not in c['quality']
+    c = sc.classify(G, observe(by['A0V'], E), 1.2, lr, tpl, snr=100, ebv=E)      # wrong catalogue colour
+    assert c['sp'].startswith(('A', 'B9')) and 'differs' in c['quality'], (c['sp'], c['quality'])
+    ct = sc.cmd_type(0.315 + 0.0, 0.315, tpl)                # (B-V)0 = 0: A0 V, ~9500 K
+    assert ct['sp'] == 'A0V' and abs(ct['bv0']) < 1e-9 and 9000 < ct['teff'] < 10000 and not ct['edge']
+    assert sc.cmd_type(1.0 + 0.3, 0.3)['sp'][0] == 'K' and sc.cmd_type(None, 0.3) is None
+    assert parse_ebv('') is None and parse_ebv(' 0,315 ') == 0.315
+    with pytest.raises(ValueError):
+        parse_ebv('-1')
+
+
 def test_header_gain_check():
     """v5.7.1: setup gain vs the camera driver's EGAIN - warned once per combination; no warning
     when they agree; 'GAIN' (the camera's gain setting) is not taken as e-/ADU."""

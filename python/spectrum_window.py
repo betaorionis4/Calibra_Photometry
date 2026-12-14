@@ -29,6 +29,29 @@ from python import spectra as sp
 
 _RESPONSE_CACHE = {}       # (file, side, k) -> (log_response, n_stars)
 _FIELD_MODELS = {}         # (file, k, tilt) -> FieldModel or the exception of the failed build (v5.17)
+_FIELD_EBV = {}            # file -> field reddening E(B-V) typed in the window (v5.17.1; kept while Calibra runs)
+def crowd_note(contam_med):
+    """v5.17.1: quality note for a deblended spectrum with much neighbour light (None if below 30 %)."""
+    c = np.nan_to_num(contam_med, nan=0.0)
+    if c < 0.3:
+        return None
+    return (f"neighbour light {100 * c:.0f} % - type uncertain (M 38: with a field E(B-V) only about half of such "
+            "stars within one class of the CMD)")
+
+
+NO_EBV_NOTE = ("no field E(B-V) given - in a reddened field (cluster) the type comes out too cool "
+               "(M 38, E 0.3: by ~0.14 dex); enter the cluster's E(B-V), e.g. from the Cluster CMD fit")
+
+
+def parse_ebv(text):
+    """Field reddening from the entry: None if empty, else a float in 0..3 (ValueError otherwise)."""
+    t = (text or '').strip().replace(',', '.')
+    if not t:
+        return None
+    v = float(t)
+    if not 0.0 <= v <= 3.0:
+        raise ValueError("E(B-V) must be between 0 and 3")
+    return v
 
 _KIND_COL = {'H': '#c0392b', 'star': '#7d3c98', 'tell': '#2471a3', '': '#777777'}
 _ORDER_COL = {+1: '#111111', -1: '#d35400'}
@@ -76,6 +99,10 @@ class SpectrumWindow:
         ttk.Button(bar, text="Classify", command=self._classify).pack(side=tk.LEFT, padx=6)
         self.v_allcls = tk.BooleanVar(value=False)
         ttk.Checkbutton(bar, text="incl. supergiants", variable=self.v_allcls).pack(side=tk.LEFT)
+        ttk.Label(bar, text="E(B-V) field:").pack(side=tk.LEFT, padx=(8, 1))
+        e0 = _FIELD_EBV.get(meta.get('file'))
+        self.v_ebv = tk.StringVar(value='' if e0 is None else f"{e0:.3f}")
+        ttk.Entry(bar, textvariable=self.v_ebv, width=6).pack(side=tk.LEFT)
         self.pickles_dir = settings.get('pickles_dir', '')
         self.cls = None
         ttk.Button(bar, text="Save Picture", command=self._save_png).pack(side=tk.RIGHT, padx=3)
@@ -327,7 +354,9 @@ class SpectrumWindow:
             c = self.cls
             info.append(f"Classification (Pickles 1998, m={c['side']:+d}): {c['sp']}, Teff ~{c['teff']:.0f} K "
                         f"({c['teff_range'][0]:.0f}-{c['teff_range'][1]:.0f}), E(B-V) {c['ebv']:.2f} ({c['ebv_source']}); "
-                        f"next {', '.join(t[0] for t in c['top'][1:4])}; response from {c['n_resp']} field stars; {c['quality']}.")
+                        f"next {', '.join(t[0] for t in c['top'][1:4])}; response from {c['n_resp']} field stars; {c['quality']}."
+                        + (f" CMD suggests {c['cmd']['sp']} (~{c['cmd']['teff']:.0f} K; (B-V)0 {c['cmd']['bv0']:.2f} = catalogue "
+                           f"B-V - E(B-V), dwarf assumed)." if c.get('cmd') else ''))
         if deb:
             info.append(f"Deblended (v5.17): star chosen by the click on its {res.get('picked', 'zero order')}; "
                         f"{len(res['neighbours'])} neighbouring first orders fitted together with it; blended (another "
@@ -381,8 +410,16 @@ class SpectrumWindow:
         if not sc.find_library(folder):
             from python import local_catalogs as lc
             folder = (lc.get_config() or {}).get('root') or ''
+        try:
+            ebv = self._ebv()
+        except ValueError as e:
+            messagebox.showerror("All stars", f"E(B-V) field: {e}", parent=self.win)
+            return
         classify = bool(sc.find_library(folder)) and messagebox.askyesno(
-            "All stars", "Also classify each spectrum (Pickles library)?", parent=self.win)
+            "All stars", "Also classify each spectrum (Pickles library)?\n\n" + (
+                f"Field reddening E(B-V) = {ebv:.3f} (from the window)." if ebv is not None else
+                "No field E(B-V) entered: in a reddened cluster the types come out too cool. Enter the cluster's "
+                "E(B-V) (e.g. from the Cluster CMD fit) in the window first for better types."), parent=self.win)
         base = os.path.splitext(os.path.basename(self.meta.get('file', 'frame')))[0]
         out = filedialog.askdirectory(parent=self.win, initialdir=self.out_dir or os.getcwd(),
                                       title="Folder for the spectra of all stars")
@@ -417,17 +454,24 @@ class SpectrumWindow:
                         e = fm.extract(i)
                         st_ = fm.stars[i]
                         spec.append((e['s'] / k, e['flux'], float(st_['B_mag']) - float(st_['V_mag'])))
-                    lr, nresp = sc.response(spec, tpl)
+                    lr, nresp = sc.response(spec, tpl, ebv=ebv or 0.0)
                     if lr is None:
                         tpl = None
                 summ = os.path.join(out, f"{base}_spectra_summary.csv")
                 spec_p = os.path.join(out, f"{base}_spectra.csv")
                 cols = ['catalogue_id', 'ra_deg', 'dec_deg', 'x0', 'y0', 'mag_used', 'B', 'V', 'G', 'BP', 'RP',
                         'status', 'snr', 'saturated', 'blended_frac_420_700', 'neighbour_light_median',
-                        'class', 'teff', 'teff_lo', 'teff_hi', 'ebv', 'class_quality']
+                        'class', 'teff', 'teff_lo', 'teff_hi', 'ebv', 'class_quality',
+                        'bv0_cmd', 'cmd_type', 'cmd_teff', 'dlogT_spec_minus_cmd']
                 with open(summ, 'w', encoding='utf-8', newline='') as fs, open(spec_p, 'w', encoding='utf-8', newline='') as fp:
                     fs.write(f"# Calibra {self._version()} - deblended first orders of {len(idx)} catalogued stars "
                              f"(mag <= {lim}) of {os.path.basename(self.meta.get('file', ''))}; {fm.note}\n")
+                    if tpl is not None:
+                        fs.write("# classification: Pickles 1998, " + (
+                            f"field E(B-V) {ebv:.3f} (response stars dereddened, same E for every star); cmd_type = type "
+                            "the CMD suggests: (B-V)0 = catalogue B-V - E(B-V), mean dwarf sequence (Pecaut & Mamajek "
+                            "2013), class V assumed; dlogT = log Teff(spectrum) - log Teff(CMD)\n" if ebv is not None
+                            else "E(B-V) from the catalogue colour (" + NO_EBV_NOTE + ")\n"))
                     fs.write(",".join(cols) + "\n")
                     fp.write("catalogue_id,wavelength_nm,signal_adu,blended\n")
                     for n_, i in enumerate(idx):
@@ -444,7 +488,10 @@ class SpectrumWindow:
                             except (TypeError, ValueError):
                                 bv = None
                             try:
-                                c = sc.classify(o['lam'], o['flux'], bv, lr, tpl, snr=o['snr'])
+                                c = sc.classify(o['lam'], o['flux'], bv, lr, tpl, snr=o['snr'], ebv=ebv)
+                                cn = crowd_note(r.get('contam_med'))
+                                if cn:
+                                    c['quality'] = (c['quality'] + '; ' if c['quality'] != 'ok' else '') + cn
                             except Exception:
                                 c = None
                         f = lambda v: '' if v is None or (isinstance(v, float) and not np.isfinite(v)) else (
@@ -457,6 +504,15 @@ class SpectrumWindow:
                                c['sp'] if c else '', f"{c['teff']:.0f}" if c else '',
                                f"{c['teff_range'][0]:.0f}" if c else '', f"{c['teff_range'][1]:.0f}" if c else '',
                                f"{c['ebv']:.2f}" if c else '', (c['quality'].replace(',', ';') if c else '')]
+                        # v5.17.1: the type the CMD suggests (catalogue B-V minus the field E(B-V), dwarfs)
+                        try:
+                            bvc = float(st_.get('B_mag')) - float(st_.get('V_mag'))
+                        except (TypeError, ValueError):
+                            bvc = np.nan
+                        ct = sc.cmd_type(bvc, ebv, tpl) if ebv is not None else None
+                        dl = (np.log10(c['teff'] / ct['teff']) if (c and ct and np.isfinite(ct['teff'])) else np.nan)
+                        row += [f"{ct['bv0']:.3f}" if ct else '', (ct['sp'] + (' (edge)' if ct['edge'] else '')) if ct else '',
+                                f"{ct['teff']:.0f}" if ct and np.isfinite(ct['teff']) else '', f(dl)]
                         fs.write(",".join(row) + "\n")
                         for l_, fl, b_ in zip(o['lam'], o['flux'], o['blend']):
                             if 370 <= l_ <= 800 and np.isfinite(fl):
@@ -498,6 +554,11 @@ class SpectrumWindow:
                                 "catalogue of the field (for the instrument response).", parent=self.win)
             return
         allcls = self.v_allcls.get()
+        try:
+            ebv = self._ebv()
+        except ValueError as e:
+            messagebox.showerror("Classify", f"E(B-V) field: {e}", parent=self.win)
+            return
         self.info.set(self.info.get().split("\nClassify")[0] + "\nClassify: loading templates ...")
 
         def say(msg):
@@ -514,7 +575,7 @@ class SpectrumWindow:
                     from python import local_catalogs as lc
                     folder = (lc.get_config() or {}).get('root') or ''
                 tpl = sc.load_templates(folder)
-                key = (self.meta.get('file'), side, round(res['k'], 2), bool(res.get('deblended')))
+                key = (self.meta.get('file'), side, round(res['k'], 2), bool(res.get('deblended')), ebv)
                 if key not in _RESPONSE_CACHE and res.get('deblended') and self.fm is not None:
                     say("instrument response from deblended isolated field stars ...")      # v5.17
                     fm = self.fm
@@ -523,7 +584,7 @@ class SpectrumWindow:
                         e = fm.extract(i)
                         spec.append((e['s'] / fm.k, e['flux'],
                                      float(fm.stars[i]['B_mag']) - float(fm.stars[i]['V_mag'])))
-                    lr, n = sc.response(spec, tpl)
+                    lr, n = sc.response(spec, tpl, ebv=ebv or 0.0)
                     if lr is not None:
                         _RESPONSE_CACHE[key] = (lr, n)
                 if key not in _RESPONSE_CACHE:
@@ -531,15 +592,21 @@ class SpectrumWindow:
                     stars = getf() or []
                     spec = sc.field_spectra(self.data, wcs, stars, res['k'], res['angle'], side=side,
                                             exclude_xy=(res['x0'], res['y0']), saturation=self.sat, progress=say)
-                    lr, n = sc.response([(l, f, bv) for l, f, bv, _ in spec], tpl)
+                    lr, n = sc.response([(l, f, bv) for l, f, bv, _ in spec], tpl, ebv=ebv or 0.0)
                     if lr is None:
                         raise RuntimeError(f"only {n} usable field star spectra for the instrument response (need 3)")
                     _RESPONSE_CACHE[key] = (lr, n)
                 lr, n = _RESPONSE_CACHE[key]
                 o = res['orders'][side]
                 c = sc.classify(o['lam'], o['flux'], self.meta.get('bv'), lr, tpl,
-                                classes=('V', 'IV', 'III', 'II', 'I') if allcls else ('V', 'IV', 'III'), snr=o['snr'])
+                                classes=('V', 'IV', 'III', 'II', 'I') if allcls else ('V', 'IV', 'III'), snr=o['snr'],
+                                ebv=ebv)
+                for note in (crowd_note(res.get('contam_med')) if res.get('deblended') else None,
+                             NO_EBV_NOTE if ebv is None else None):
+                    if note:
+                        c['quality'] = (c['quality'] + '; ' if c['quality'] != 'ok' else '') + note
                 c['side'], c['n_resp'] = side, n
+                c['cmd'] = sc.cmd_type(self.meta.get('bv'), ebv, tpl) if ebv is not None else None
                 err = None
             except Exception as e:
                 c, err = None, e
@@ -548,6 +615,15 @@ class SpectrumWindow:
             except Exception:
                 pass
         threading.Thread(target=work, daemon=True).start()
+
+    def _ebv(self):
+        """Field E(B-V) from the entry (None if empty); remembered for this frame."""
+        v = parse_ebv(self.v_ebv.get())
+        if v is None:
+            _FIELD_EBV.pop(self.meta.get('file'), None)
+        else:
+            _FIELD_EBV[self.meta.get('file')] = v
+        return v
 
     def _classified(self, c, err):
         if err is not None:

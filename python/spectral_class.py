@@ -127,28 +127,40 @@ def _noise(y, mask):
     return 1.4826 * np.median(np.abs(v - np.median(v))) * 1.3 + 1e-3 if v.size else 1.0
 
 
-def response(spectra, templates, grid=GRID):
+def response(spectra, templates, grid=GRID, ebv=0.0):
     """Log response (smooth) from field-star spectra [(lam, flux, bv_cat), ...] using dwarf templates
-    matched by colour. Returns (log_response, n_used) or (None, 0)."""
+    matched by colour. Returns (log_response, n_used) or (None, 0).
+    v5.17.1: ebv = reddening E(B-V) of the field stars. Each star is matched to the dwarf template of its
+    intrinsic colour bv_cat - ebv, reddened by ebv. With ebv = 0 (the 5.7-5.17 behaviour) the field reddening
+    is absorbed into the response, and the types of reddened stars come out too cool (M 38, E(B-V) 0.3:
+    by 0.14 dex)."""
     mask = fit_mask(grid)
     dw = [t for t in templates if t['cls'] == 'V']
+    ebv = float(ebv or 0.0)
+    red = 0.4 * np.log(10) * ebv * ccm(grid)
     L = []
     for lam, flux, bv in spectra:
         g = on_grid(lam, flux, grid)
         if g is None or not np.isfinite(bv):
             continue
-        t = min(dw, key=lambda q: abs(q['bv0'] - bv))
-        r = np.log(np.clip(g, 1.0, None)) - np.log(t['f'])
+        t = min(dw, key=lambda q: abs(q['bv0'] - (bv - ebv)))
+        r = np.log(np.clip(g, 1.0, None)) - (np.log(t['f']) - red)
         L.append(r - np.median(r[mask]))
     if len(L) < 3:
         return None, len(L)
     return gaussian_filter1d(np.median(np.array(L), axis=0), 4), len(L)
 
 
-def classify(lam, flux, bv_cat, log_resp, templates, classes=('V', 'IV', 'III'), grid=GRID, snr=None):
+def classify(lam, flux, bv_cat, log_resp, templates, classes=('V', 'IV', 'III'), grid=GRID, snr=None,
+             ebv=None):
     """Best Pickles template for one first-order spectrum. Returns dict: sp, cls, teff, teff_range,
     ebv, ebv_source, top (list of (sp, ebv, score)), model_lam/model (template x reddening x response,
-    scaled to the observed flux), quality text."""
+    scaled to the observed flux), quality text.
+    v5.17.1: ebv = field reddening E(B-V) (e.g. of a cluster, from its CMD): the same reddening for every
+    template, so the type comes from the spectrum and not from the catalogue colour. Use it with a response
+    from response(..., ebv=the same value). The catalogue colour is then only checked (note if it differs
+    from template colour + ebv by more than 0.25 mag). M 38 (E 0.315): Teff within one class of the CMD for
+    86 % of the clean members, median offset -0.04 dex (without: -0.14 dex)."""
     mask = fit_mask(grid)
     g = on_grid(lam, flux, grid)
     if g is None:
@@ -158,6 +170,7 @@ def classify(lam, flux, bv_cat, log_resp, templates, classes=('V', 'IV', 'III'),
     sy, so = _noise(y, mask), _noise(o, mask)
     ext = ccm(grid)
     have_bv = bv_cat is not None and np.isfinite(bv_cat)
+    fixed = ebv is not None and np.isfinite(ebv)
     egrid = np.arange(0.0, 1.61, 0.02)
     scores = []
     for t in templates:
@@ -166,7 +179,9 @@ def classify(lam, flux, bv_cat, log_resp, templates, classes=('V', 'IV', 'III'),
         lt = np.log(t['f'])
         tn = _norm(t['f'])
         cl = np.nanmean(((o - tn)[mask] / so) ** 2)
-        if have_bv:
+        if fixed:
+            Es = [float(ebv)]
+        elif have_bv:
             E = bv_cat - t['bv0']
             if E < -0.08 or E > 1.6:
                 continue
@@ -194,12 +209,41 @@ def classify(lam, flux, bv_cat, log_resp, templates, classes=('V', 'IV', 'III'),
         q.append(f"SNR {snr:.0f} < 15: type uncertain")
     if trange[1] > 1.6 * trange[0]:
         q.append("several types fit similarly")
-    if not have_bv:
+    if fixed and have_bv and abs(bv_cat - t0['bv0'] - e0) > 0.25:
+        q.append(f"catalogue B-V {bv_cat:.2f} differs from {t0['sp']} + E(B-V) {e0:.2f} = {t0['bv0'] + e0:.2f} "
+                 "(non-member, binary or neighbour light?)")
+    if not have_bv and not fixed:
         q.append("no catalogue colour: reddening fitted freely (degenerate with temperature)")
     return {'sp': t0['sp'], 'cls': t0['cls'], 'teff': float(t0['teff']), 'teff_range': trange,
-            'ebv': float(e0), 'ebv_source': 'catalogue B-V' if have_bv else 'fitted', 'score': float(c0),
+            'ebv': float(e0), 'ebv_source': 'field value' if fixed else ('catalogue B-V' if have_bv else 'fitted'),
+            'score': float(c0),
             'top': [(s[1]['sp'], float(s[2]), float(s[0])) for s in scores[:5]],
             'model_lam': grid, 'model': model * sc, 'quality': '; '.join(q) or 'ok'}
+
+
+def cmd_type(bv_cat, ebv, templates=None):
+    """v5.17.1: the type a CMD suggests for a star: intrinsic colour (B-V)0 = bv_cat - ebv, spectral type from
+    the mean dwarf sequence (Pecaut & Mamajek 2013, as the Cluster CMD), Teff from the Pickles dwarf templates
+    (if given). Luminosity class V assumed. Returns dict bv0, sp, teff (nan without templates) or None."""
+    try:
+        bv0 = float(bv_cat) - float(ebv or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(bv0):
+        return None
+    from python import cluster_cmd as cc
+    seq = cc.read_sequence()
+    num = float(np.interp(bv0, seq['bv'], seq['num']))
+    teff = np.nan
+    if templates:
+        dw = sorted([t for t in templates if t['cls'] == 'V' and t['sp'][0] in 'BAFGKM'], key=lambda t: t['bv0'])
+        bvs, tes = [], []
+        for t in dw:
+            if not bvs or (t['bv0'] > bvs[-1] + 0.005 and t['teff'] < tes[-1]):
+                bvs.append(t['bv0']); tes.append(t['teff'])
+        teff = float(10 ** np.interp(bv0, bvs, np.log10(tes)))
+    return {'bv0': bv0, 'sp': cc._spt_name(num), 'teff': teff,
+            'edge': bool(bv0 < seq['bv'][0] or bv0 > seq['bv'][-1])}
 
 
 # --------------------------------------------------------------------------- field stars of a frame
