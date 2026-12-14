@@ -468,7 +468,7 @@ class SpectrumWindow:
                              f"(mag <= {lim}) of {os.path.basename(self.meta.get('file', ''))}; {fm.note}\n")
                     if tpl is not None:
                         fs.write("# classification: Pickles 1998, " + (
-                            f"field E(B-V) {ebv:.3f} (response stars dereddened, same E for every star); cmd_type = type "
+                            f"field E(B-V) {ebv:.3f} (response stars dereddened, same E for every star; per-star fit mask: gaps and blends +-8 nm, 4-sigma clipping); cmd_type = type "
                             "the CMD suggests: (B-V)0 = catalogue B-V - E(B-V), mean dwarf sequence (Pecaut & Mamajek "
                             "2013), class V assumed; dlogT = log Teff(spectrum) - log Teff(CMD)\n" if ebv is not None
                             else "E(B-V) from the catalogue colour (" + NO_EBV_NOTE + ")\n"))
@@ -488,7 +488,8 @@ class SpectrumWindow:
                             except (TypeError, ValueError):
                                 bv = None
                             try:
-                                c = sc.classify(o['lam'], o['flux'], bv, lr, tpl, snr=o['snr'], ebv=ebv)
+                                c = sc.classify(o['lam'], o['flux'], bv, lr, tpl, snr=o['snr'], ebv=ebv,
+                                                blend=o.get('blend'))   # v5.17.2: per-star fit mask
                                 cn = crowd_note(r.get('contam_med'))
                                 if cn:
                                     c['quality'] = (c['quality'] + '; ' if c['quality'] != 'ok' else '') + cn
@@ -600,7 +601,7 @@ class SpectrumWindow:
                 o = res['orders'][side]
                 c = sc.classify(o['lam'], o['flux'], self.meta.get('bv'), lr, tpl,
                                 classes=('V', 'IV', 'III', 'II', 'I') if allcls else ('V', 'IV', 'III'), snr=o['snr'],
-                                ebv=ebv)
+                                ebv=ebv, blend=o.get('blend'))                      # v5.17.2: per-star fit mask
                 for note in (crowd_note(res.get('contam_med')) if res.get('deblended') else None,
                              NO_EBV_NOTE if ebv is None else None):
                     if note:

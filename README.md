@@ -24,6 +24,10 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
 
+## What's new in v5.17.2 (2026-12-14)
+
+- Grating spectra, *Classify*: each star is fitted over its own mask. Blended wavelengths and the gaps left by other stars' zero orders are left out (widened by 8 nm), and outliers are clipped. Before, the steps and spikes left by the deblending pulled some types far off. M 38, *All stars* on the 5-frame stack: members within one spectral class of the CMD 86 → 94 % (clean) and 50 → 65 % (≥ 30 % neighbour light); the offset of crowded stars −0.17 → −0.07 dex.
+
 ## What's new in v5.17.1 (2026-12-14)
 
 - Grating spectra, *Classify*: new entry **E(B-V) field** for the reddening of the field (e.g. a cluster's E(B−V) from the Cluster CMD fit). The instrument response and all templates then use it, so the spectral type comes from the spectrum and no longer repeats the reddened catalogue colour. M 38: Teff offset against the CMD −0.14 → −0.05 dex; 89 % of the clean members within one spectral class. *All stars (CSV)* adds the type the CMD suggests from the catalogue colour, next to the spectral type.

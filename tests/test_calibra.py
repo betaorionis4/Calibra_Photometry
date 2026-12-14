@@ -2215,6 +2215,45 @@ def test_spectral_classification_field_reddening():
         parse_ebv('-1')
 
 
+
+@pytest.mark.skipif(not os.path.isfile(os.path.join(_PICKLES, 'dat_uvi', 'pickles_1.fits')),
+                    reason="Pickles library not available locally")
+def test_spectral_classification_star_mask():
+    """v5.17.2: per-star fit mask - blended wavelengths and no-data gaps (widened by 8 nm) are left out,
+    spikes clipped; the deblending artefacts then no longer pull the type off."""
+    from python import spectral_class as sc
+    tpl = sc.load_templates(_PICKLES)
+    G = sc.GRID
+    rng = np.random.default_rng(4)
+    resp = np.exp(-((G - 560) / 150.0) ** 2) * (1 + 0.3 * np.sin(G / 40.0))
+    ext = sc.ccm(G)
+    by = {t['sp']: t for t in tpl}
+    E = 0.3
+
+    def observe(t, e, snr=100):
+        f = t['f'] * 10 ** (-0.4 * e * ext) * resp
+        f = f / np.median(f) * 1e4
+        return f + rng.normal(0, 1e4 / snr, f.size)
+    field = [(G, observe(by[sp], E), by[sp]['bv0'] + E) for sp in ('B8V', 'A2V', 'F5V', 'G2V', 'K2V')]
+    lr, _ = sc.response(field, tpl, ebv=E)
+    blend = (G > 590) & (G < 700)
+    m = sc.star_mask(G, np.where((G >= 500) & (G <= 512), np.nan, 1.0), blend=blend)
+    assert not m[(G >= 492) & (G <= 520)].any() and not m[blend].any() and m[(G > 400) & (G < 480)].all()
+    for sp in ('B8V', 'A0V', 'F2V'):
+        t = by[sp]
+        f = observe(t, E) * np.where(blend, 1 + 0.8 * (G - 590) / 110, 1.0)   # neighbour light, flagged
+        f[(G >= 500) & (G <= 512)] = np.nan                                   # masked zero order
+        f[(G > 494) & (G < 500)] *= 1.4
+        f[(G > 512) & (G < 518)] *= 0.7                                       # steps at the gap edges
+        f[(G > 440) & (G < 443)] *= 2.0                                       # spike
+        old = sc.classify(G, f, None, lr, tpl, snr=100, ebv=E, blend=blend, masks=False)
+        new = sc.classify(G, f, None, lr, tpl, snr=100, ebv=E, blend=blend)
+        assert abs(np.log10(new['teff'] / t['teff'])) < 0.02, (sp, new['sp'])
+        assert np.log10(old['teff'] / t['teff']) < -0.03, (sp, old['sp'])
+        assert new['n_clipped'] > 0 and new['fit_frac'] < 0.6 and 'fitted' in new['quality']
+    c = sc.classify(G, observe(by['A0V'], E), None, lr, tpl, snr=100, ebv=E)       # clean: nothing left out
+    assert c['sp'] == 'A0V' and c['fit_frac'] > 0.95
+
 def test_header_gain_check():
     """v5.7.1: setup gain vs the camera driver's EGAIN - warned once per combination; no warning
     when they agree; 'GAIN' (the camera's gain setting) is not taken as e-/ADU."""

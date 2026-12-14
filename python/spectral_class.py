@@ -116,6 +116,26 @@ def on_grid(lam, flux, grid=GRID):
     return gaussian_filter1d(np.interp(grid, np.asarray(lam)[ok], np.asarray(flux)[ok]), 0.6)
 
 
+def star_mask(lam, flux, grid=GRID, blend=None, widen_nm=8.0):
+    """v5.17.2: per-star fit mask on `grid`: fit_mask without the wavelengths where the spectrum has no data
+    (NaN, e.g. other stars' zero orders masked by the deblending) or is blended with another spectrum
+    (blend: bool per lam), each gap widened by widen_nm on both sides - the deblending leaves steps and
+    spikes at the edges of masked stretches."""
+    from scipy.ndimage import binary_erosion
+    lam = np.asarray(lam, float)
+    f = np.asarray(flux, float)
+    good = np.interp(grid, lam, np.isfinite(f).astype(float), left=0.0, right=0.0) > 0.99
+    if blend is not None and len(blend) == len(lam):
+        good &= np.interp(grid, lam, np.asarray(blend, float)) < 0.01
+    base = fit_mask(grid)
+    step = float(np.median(np.diff(grid)))
+    n = int(round(widen_nm / step))
+    m = good | ~base
+    if n > 0:
+        m = binary_erosion(m, iterations=n, border_value=1)
+    return m & base
+
+
 def _norm(f):
     c = gaussian_filter1d(median_filter(f, 51), 10)
     return f / np.where(c > 0, c, np.nan)
@@ -143,16 +163,23 @@ def response(spectra, templates, grid=GRID, ebv=0.0):
         g = on_grid(lam, flux, grid)
         if g is None or not np.isfinite(bv):
             continue
+        m = star_mask(lam, flux, grid, widen_nm=0.0)       # v5.17.2: no interpolation across gaps
+        if m.sum() < 0.5 * mask.sum():
+            continue
         t = min(dw, key=lambda q: abs(q['bv0'] - (bv - ebv)))
         r = np.log(np.clip(g, 1.0, None)) - (np.log(t['f']) - red)
-        L.append(r - np.median(r[mask]))
+        r = np.where(m | ~mask, r, np.nan)
+        L.append(r - np.nanmedian(r[mask]))
     if len(L) < 3:
         return None, len(L)
-    return gaussian_filter1d(np.median(np.array(L), axis=0), 4), len(L)
+    R = np.nanmedian(np.array(L), axis=0)
+    ok = np.isfinite(R)
+    R = np.interp(grid, grid[ok], R[ok])
+    return gaussian_filter1d(R, 4), len(L)
 
 
 def classify(lam, flux, bv_cat, log_resp, templates, classes=('V', 'IV', 'III'), grid=GRID, snr=None,
-             ebv=None):
+             ebv=None, blend=None, masks=True):
     """Best Pickles template for one first-order spectrum. Returns dict: sp, cls, teff, teff_range,
     ebv, ebv_source, top (list of (sp, ebv, score)), model_lam/model (template x reddening x response,
     scaled to the observed flux), quality text.
@@ -160,45 +187,71 @@ def classify(lam, flux, bv_cat, log_resp, templates, classes=('V', 'IV', 'III'),
     template, so the type comes from the spectrum and not from the catalogue colour. Use it with a response
     from response(..., ebv=the same value). The catalogue colour is then only checked (note if it differs
     from template colour + ebv by more than 0.25 mag). M 38 (E 0.315): Teff within one class of the CMD for
-    86 % of the clean members, median offset -0.04 dex (without: -0.14 dex)."""
-    mask = fit_mask(grid)
+    86 % of the clean members, median offset -0.04 dex (without: -0.14 dex).
+    v5.17.2 (masks=True): per-star fit mask (star_mask: no-data gaps and blended wavelengths (blend: bool per
+    lam, from the deblending) left out, widened by 8 nm) and up to 3 passes of 4-sigma clipping against the
+    best template. masks=False: the 5.17.1 fit over fit_mask with gaps interpolated. M 38 stack: clean members
+    scatter 0.15 -> 0.11 dex (90 % within one class); 30-100 % neighbour light offset -0.13 -> -0.05 dex."""
+    base = fit_mask(grid)
     g = on_grid(lam, flux, grid)
     if g is None:
         raise ValueError("spectrum too short")
     y = np.log(np.clip(g, 1.0, None)) - log_resp
     o = _norm(g)
-    sy, so = _noise(y, mask), _noise(o, mask)
     ext = ccm(grid)
     have_bv = bv_cat is not None and np.isfinite(bv_cat)
     fixed = ebv is not None and np.isfinite(ebv)
     egrid = np.arange(0.0, 1.61, 0.02)
-    scores = []
-    for t in templates:
-        if t['cls'] not in classes:
-            continue
-        lt = np.log(t['f'])
-        tn = _norm(t['f'])
-        cl = np.nanmean(((o - tn)[mask] / so) ** 2)
-        if fixed:
-            Es = [float(ebv)]
-        elif have_bv:
-            E = bv_cat - t['bv0']
-            if E < -0.08 or E > 1.6:
-                continue
-            Es = [max(E, 0.0)]
-        else:
-            Es = egrid
-        best = None
-        for E in Es:
-            d = (y - (lt - 0.4 * np.log(10) * E * ext))[mask]
-            d = d - np.mean(d)
-            c = np.mean((d / sy) ** 2) + cl
-            if best is None or c < best[0]:
-                best = (c, E)
-        scores.append((best[0], t, best[1]))
-    if not scores:
-        raise ValueError("no template compatible with the catalogue colour")
-    scores.sort(key=lambda q: q[0])
+    tpl = [t for t in templates if t['cls'] in classes]
+    LT = [np.log(t['f']) for t in tpl]
+    TN = [_norm(t['f']) for t in tpl]
+    mask = base
+    if masks:
+        m = star_mask(lam, flux, grid, blend=blend)
+        if m.sum() >= max(100, 0.3 * base.sum()):
+            mask = m
+    n_clip = 0
+
+    def fit(mask):
+        sy, so = _noise(y, mask), _noise(o, mask)
+        out = []
+        for t, lt, tn in zip(tpl, LT, TN):
+            cl = np.nanmean(((o - tn)[mask] / so) ** 2)
+            if fixed:
+                Es = [float(ebv)]
+            elif have_bv:
+                E = bv_cat - t['bv0']
+                if E < -0.08 or E > 1.6:
+                    continue
+                Es = [max(E, 0.0)]
+            else:
+                Es = egrid
+            best = None
+            for E in Es:
+                d = (y - (lt - 0.4 * np.log(10) * E * ext))[mask]
+                d = d - np.mean(d)
+                c = np.mean((d / sy) ** 2) + cl
+                if best is None or c < best[0]:
+                    best = (c, E)
+            out.append((best[0], t, best[1]))
+        out.sort(key=lambda q: q[0])
+        return out, sy
+
+    for it in range(4 if masks else 1):
+        scores, sy = fit(mask)
+        if not scores:
+            raise ValueError("no template compatible with the catalogue colour")
+        if not masks or it == 3:
+            break
+        c0, t0, e0 = scores[0]
+        d = y - (np.log(t0['f']) - 0.4 * np.log(10) * e0 * ext)
+        d = d - np.mean(d[mask])
+        rr = np.where(mask, d / sy, 0.0)
+        bad = mask & (np.abs(rr) > 4 * 1.4826 * np.median(np.abs(rr[mask])))
+        if not bad.any() or (mask & ~bad).sum() < max(100, 0.3 * base.sum()):
+            break
+        n_clip += int(bad.sum())
+        mask = mask & ~bad
     c0, t0, e0 = scores[0]
     near = [q for q in scores if q[0] <= c0 * 1.15]
     trange = (min(q[1]['teff'] for q in near), max(q[1]['teff'] for q in near))
@@ -214,11 +267,15 @@ def classify(lam, flux, bv_cat, log_resp, templates, classes=('V', 'IV', 'III'),
                  "(non-member, binary or neighbour light?)")
     if not have_bv and not fixed:
         q.append("no catalogue colour: reddening fitted freely (degenerate with temperature)")
+    used = float(mask.sum()) / float(base.sum())
+    if used < 0.6:
+        q.append(f"only {used * 100:.0f} % of 388-755 nm fitted (gaps, blends, outliers)")
     return {'sp': t0['sp'], 'cls': t0['cls'], 'teff': float(t0['teff']), 'teff_range': trange,
             'ebv': float(e0), 'ebv_source': 'field value' if fixed else ('catalogue B-V' if have_bv else 'fitted'),
             'score': float(c0),
             'top': [(s[1]['sp'], float(s[2]), float(s[0])) for s in scores[:5]],
-            'model_lam': grid, 'model': model * sc, 'quality': '; '.join(q) or 'ok'}
+            'model_lam': grid, 'model': model * sc, 'quality': '; '.join(q) or 'ok',
+            'fit_mask': mask, 'fit_frac': used, 'n_clipped': n_clip}
 
 
 def cmd_type(bv_cat, ebv, templates=None):

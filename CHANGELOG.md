@@ -4,6 +4,45 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.17.2] — 2026-12-14 — Grating Classify: per-star fit mask
+
+Changed files: `python/spectral_class.py`, `python/spectrum_window.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Changed
+- *Classify* fits each star over its own mask (`classify(..., blend=None, masks=True)`):
+  - wavelengths without data (other stars' zero orders masked by the deblending) and wavelengths blended with another spectrum (the deblending's `blend` flags) are left out;
+  - each such gap is widened by 8 nm on both sides, where the deblending leaves steps and spikes;
+  - up to 3 passes of 4σ clipping against the best template.
+  - Before, the fit interpolated across the gaps and fitted the steps and spikes, which pulled some A/B stars to O9–B1 or to K.
+- The result has `fit_mask`, `fit_frac` and `n_clipped`. The note "only N % of 388-755 nm fitted (gaps, blends, outliers)" appears below 60 %.
+- `response()`: the field stars' gaps are left out (median over the stars with data) instead of interpolated. On M 38 this makes no measurable difference.
+- `masks=False` gives the 5.17.1 fit.
+- Spectrum window: *Classify* and *All stars (CSV)* pass the blend flags; the CSV header line names the mask.
+- New `spectral_class.star_mask(lam, flux, grid, blend, widen_nm=8)`.
+- Test `test_spectral_classification_star_mask`: B8 V, A0 V and F2 V with a flagged blend (+80 % light to the red), a masked gap with steps at its edges and a spike. Without the mask: 0.04–0.08 dex too cool; with it: exact; a clean spectrum keeps > 95 % of its points.
+
+### Checked
+- M 38 stack, members with SNR ≥ 20 against the own CMD (Calibra functions, the same spectra as for 5.17.1):
+
+  | Neighbour light (n) | 5.17.1: offset, scatter | 5.17.1: within ±1 class | 5.17.2: offset, scatter | 5.17.2: within ±1 class |
+  |---|---|---|---|---|
+  | < 30 % (87) | −0.05, 0.15 dex | 88 % | −0.04, 0.11 dex | 90 % |
+  | 30–100 % (14) | −0.13, 0.18 | 50 % | −0.05, 0.06 | 57 % |
+  | > 100 % (9) | −0.23, 0.11 | 44 % | −0.11, 0.23 | 56 % |
+  | Single frame, < 30 % (67) | −0.07, 0.11 | 93 % | −0.06, 0.12 | 97 % |
+
+- The analysis fit of the M 38 report (same idea, outside Calibra) gave 86 %, 64 % and 67 %.
+- Real spectrum window, *All stars (CSV)* on the stack (G ≤ 14.5, E(B−V) 0.315; 522 stars, 403 classified, 488 s as before). Stars with SNR ≥ 20, within ±1 class of the CMD type, 5.17.1 → 5.17.2:
+
+  | Stars (n) | 5.17.1 | 5.17.2 | 5.17.2 offset |
+  |---|---|---|---|
+  | Members, clean (93) | 86 % | 94 % | −0.03 dex (scatter 0.16 → 0.12) |
+  | Members, ≥ 30 % neighbour light (34) | 50 % | 65 % | −0.07 dex (was −0.17) |
+  | Field, clean (94) | 88 % | 91 % | +0.01 dex |
+  | Field, ≥ 30 % neighbour light (21) | 57 % | 71 % | −0.07 dex (was −0.17) |
+
+  37 stars get the note "only N % fitted".
+
 ## [5.17.1] — 2026-12-14 — Grating Classify: field reddening
 
 Changed files: `python/spectral_class.py`, `python/spectrum_window.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
