@@ -10,11 +10,16 @@ Opened from the FITS viewer by a left click on a star when the frame's filter is
   * title: file, star coordinates and catalogue ID.
 Buttons: recompute with other settings (gate, tilt, scale), save the picture (PNG/PDF/SVG)
 and the numbers (CSV: signal against pixel distance and wavelength).
+v5.17: plate-solved frames with the reference catalogue are deblended (python/spectra_field.py): a model of all
+catalogue stars of the frame (built once per frame), the click snaps to the catalogued star (a click on a spectrum
+selects the star it belongs to), all first orders crossing the spectrum are fitted together, blended wavelengths
+are shaded, and a middle panel shows the image along the spectrum with the predicted neighbours. 'All stars (CSV)'
+extracts (and optionally classifies) every catalogued star of the frame down to a magnitude limit.
 """
 import os
 import threading
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 
 import numpy as np
 from matplotlib.figure import Figure
@@ -23,6 +28,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 from python import spectra as sp
 
 _RESPONSE_CACHE = {}       # (file, side, k) -> (log_response, n_stars)
+_FIELD_MODELS = {}         # (file, k, tilt) -> FieldModel or the exception of the failed build (v5.17)
 
 _KIND_COL = {'H': '#c0392b', 'star': '#7d3c98', 'tell': '#2471a3', '': '#777777'}
 _ORDER_COL = {+1: '#111111', -1: '#d35400'}
@@ -50,6 +56,10 @@ class SpectrumWindow:
         self.v_auto = tk.BooleanVar(value=True)
         self.v_balmer = tk.BooleanVar(value=True)
         self.v_norm = tk.BooleanVar(value=False)
+        self.can_deblend = meta.get('wcs') is not None and meta.get('field_stars') is not None
+        self.v_deblend = tk.BooleanVar(value=self.can_deblend)
+        self.v_weighted = tk.BooleanVar(value=False)
+        self.fm = None
         self.sat = settings.get('saturation')
         for lbl, var, w in (("Scale (px/nm):", self.v_k, 7), ("Tilt (deg):", self.v_tilt, 6), ("Gate (+-px):", self.v_gate, 4)):
             ttk.Label(bar, text=lbl).pack(side=tk.LEFT, padx=(6, 2))
@@ -57,6 +67,11 @@ class SpectrumWindow:
         ttk.Checkbutton(bar, text="fit tilt", variable=self.v_auto).pack(side=tk.LEFT, padx=6)
         ttk.Checkbutton(bar, text="scale from Balmer lines", variable=self.v_balmer).pack(side=tk.LEFT, padx=2)
         ttk.Checkbutton(bar, text="normalised", variable=self.v_norm, command=self._draw).pack(side=tk.LEFT, padx=6)
+        cb = ttk.Checkbutton(bar, text="deblend", variable=self.v_deblend)
+        cb.pack(side=tk.LEFT, padx=2)
+        if not self.can_deblend:
+            cb.state(['disabled'])
+        ttk.Checkbutton(bar, text="weighted", variable=self.v_weighted).pack(side=tk.LEFT, padx=2)
         ttk.Button(bar, text="Recompute", command=self._compute).pack(side=tk.LEFT, padx=6)
         ttk.Button(bar, text="Classify", command=self._classify).pack(side=tk.LEFT, padx=6)
         self.v_allcls = tk.BooleanVar(value=False)
@@ -65,6 +80,10 @@ class SpectrumWindow:
         self.cls = None
         ttk.Button(bar, text="Save Picture", command=self._save_png).pack(side=tk.RIGHT, padx=3)
         ttk.Button(bar, text="Save Data (CSV)", command=self._save_csv).pack(side=tk.RIGHT, padx=3)
+        self.b_all = ttk.Button(bar, text="All stars (CSV)", command=self._all_stars)
+        self.b_all.pack(side=tk.RIGHT, padx=3)
+        if not self.can_deblend:
+            self.b_all.state(['disabled'])
 
         self.fig = Figure(figsize=(11, 7.6), dpi=96)
         self.canvas = FigureCanvasTkAgg(self.fig, master=self.win)
@@ -87,11 +106,26 @@ class SpectrumWindow:
             return
         self.info.set("Computing ...")
         auto, balmer = self.v_auto.get(), self.v_balmer.get()
+        deblend, weighted = self.v_deblend.get() and self.can_deblend, self.v_weighted.get()
+
+        self.fm_note = ''
 
         def work():
             try:
-                res = sp.analyse(self.data, self.click[0], self.click[1], px_per_nm=k, tilt_guess=tilt,
-                                 gate=gate, auto_tilt=auto, use_balmer=balmer, saturation=self.sat)
+                res = None
+                if deblend:
+                    fm = self._field_model(k, tilt)
+                    if fm is not None:
+                        i, how = fm.star_at(*self.click)
+                        if i is not None:
+                            res = fm.analyse_star(i, use_balmer=balmer, gate=gate)
+                            res['picked'] = how
+                        else:
+                            self.fm_note = f"Deblending: {how} - single-star extraction instead."
+                if res is None:
+                    res = sp.analyse(self.data, self.click[0], self.click[1], px_per_nm=k, tilt_guess=tilt,
+                                     gate=gate, auto_tilt=auto, use_balmer=balmer, saturation=self.sat,
+                                     weighted=weighted)
                 self._identify(res)
                 err = None
             except Exception as e:
@@ -101,6 +135,35 @@ class SpectrumWindow:
             except Exception:
                 pass
         threading.Thread(target=work, daemon=True).start()
+
+    def _say(self, msg):
+        try:
+            self.win.after(0, lambda: self.info.set(msg))
+        except Exception:
+            pass
+
+    def _field_model(self, k, tilt):
+        """v5.17: the field model of this frame (built once, in this worker thread). None if not possible
+        (the reason goes to self.fm_note)."""
+        from python import spectra_field as sf
+        self.fm_note = ''
+        key = (self.meta.get('file'), round(k, 4), round(tilt, 3))
+        fm = _FIELD_MODELS.get(key)
+        if fm is None:
+            try:
+                self._say("Deblending: reading the catalogue stars of the frame ...")
+                stars = self.meta['field_stars']() or []
+                fm = sf.FieldModel(self.data, self.meta['wcs'], stars, k, tilt, saturation=self.sat)
+                fm.build(lambda m: self._say("Deblending: " + m + " ..."))
+            except Exception as e:
+                fm = e
+            _FIELD_MODELS[key] = fm
+        if isinstance(fm, Exception):
+            self.fm_note = f"Deblending not possible ({fm}) - single-star extraction."
+            self.fm = None
+            return None
+        self.fm = fm
+        return fm
 
     def _identify(self, res):
         """Coordinates (WCS) and catalogue ID of the zero order."""
@@ -161,8 +224,14 @@ class SpectrumWindow:
         if res is None:
             return
         self.fig.clear()
-        ax1 = self.fig.add_subplot(2, 1, 1)
-        ax2 = self.fig.add_subplot(2, 1, 2)
+        deb = bool(res.get('deblended')) and self.fm is not None
+        if deb:
+            gs = self.fig.add_gridspec(3, 1, height_ratios=[1.0, 0.9, 1.7])
+            ax1 = self.fig.add_subplot(gs[0]); axi = self.fig.add_subplot(gs[1]); ax2 = self.fig.add_subplot(gs[2])
+            self._draw_strip(axi, res)
+        else:
+            ax1 = self.fig.add_subplot(2, 1, 1)
+            ax2 = self.fig.add_subplot(2, 1, 2)
         k = res['k']
         s, proj = res['s'], res['proj']
         ax1.plot(s, proj, lw=0.6, color='k')
@@ -229,6 +298,16 @@ class SpectrumWindow:
                      bbox=dict(facecolor='white', alpha=0.8, edgecolor='#1e8449'))
         ax2.set_xlim(370, 800)
         ax2.axvspan(760, 800, color='#eee', zorder=0)
+        if deb:
+            o = res['orders'][res['side']]
+            bl = np.asarray(o.get('blend', []), bool)
+            if bl.any():
+                lam = o['lam']
+                edges = np.flatnonzero(np.diff(np.r_[0, bl.astype(int), 0]))
+                for a_, b_ in zip(edges[::2], edges[1::2]):
+                    ax2.axvspan(lam[a_], lam[b_ - 1], color='#f5b041', alpha=0.25, zorder=0, lw=0)
+                ax2.text(0.01, 0.02, "shaded: another spectrum within 4 px (blended)", transform=ax2.transAxes,
+                         ha='left', va='bottom', fontsize=7, color='#b9770e')
         ax2.text(780, ax2.get_ylim()[0], '2nd order\noverlap', ha='center', va='bottom', fontsize=7, color='#888')
         ax2.set_xlabel(f"wavelength (nm) - λ = pixels / {k:.3f} px/nm ({1 / k:.3f} nm/px), {res['k_source']}")
         ax2.set_ylabel("normalised" if norm else "ADU (not flux-calibrated)")
@@ -249,10 +328,157 @@ class SpectrumWindow:
             info.append(f"Classification (Pickles 1998, m={c['side']:+d}): {c['sp']}, Teff ~{c['teff']:.0f} K "
                         f"({c['teff_range'][0]:.0f}-{c['teff_range'][1]:.0f}), E(B-V) {c['ebv']:.2f} ({c['ebv_source']}); "
                         f"next {', '.join(t[0] for t in c['top'][1:4])}; response from {c['n_resp']} field stars; {c['quality']}.")
+        if deb:
+            info.append(f"Deblended (v5.17): star chosen by the click on its {res.get('picked', 'zero order')}; "
+                        f"{len(res['neighbours'])} neighbouring first orders fitted together with it; blended (another "
+                        f"spectrum within 4 px) at {100 * res['blend_frac']:.0f} % of 420-700 nm; neighbour light near the "
+                        f"trace (median) {100 * np.nan_to_num(res['contam_med']):.0f} %. {res.get('field_note', '')}." +
+                        (" CAUTION: the neighbours are brighter than this star near its trace - shape and lines of "
+                         "this spectrum are uncertain." if np.nan_to_num(res['contam_med']) > 1 else ""))
+        elif getattr(self, 'fm_note', ''):
+            info.append(self.fm_note)
         if res.get('dead_checkerboard'):
             info.append("Note: every other pixel of this frame carries no signal (checkerboard at the camera offset, "
                         "already in the raw frame) - filled from the neighbours for the spectrum.")
         self.info.set("\n".join(info))
+
+    def _draw_strip(self, ax, res):
+        """v5.17: the image along the spectrum (main first order) with the target trace (blue) and the predicted
+        first orders / zero orders of the other catalogue stars (orange)."""
+        fm, i = self.fm, res['star_index']
+        k = fm.k
+        s, t, img = fm.strip_image(i)
+        good = np.isfinite(img)
+        if good.any():
+            lo, hi = np.nanpercentile(img, [5, 99.7])
+            ax.imshow(np.arcsinh(np.clip((img - lo) / max(hi - lo, 1e-6), 0, None) * 10), aspect='auto', origin='lower',
+                      extent=[s[0] / k, s[-1] / k, t[0], t[-1]], cmap='gray')
+        ax.plot(s / k, fm.t_of_s(fm.x[i], fm.y[i], s), color='#3498db', lw=0.8)
+        tr, zs = fm.neighbour_traces(i)
+        for ss, tt, m in tr:
+            ax.plot(ss / k, tt, color='#e67e22', lw=0.5, alpha=0.8)
+        for so, to, m in zs:
+            ax.plot(so / k, to, 'o', mfc='none', color='#e67e22', ms=4)
+        ax.set_xlim(370, 800)
+        ax.set_ylim(t[0], t[-1])
+        ax.set_ylabel("across (px)", fontsize=8)
+        ax.tick_params(labelsize=7)
+        ax.set_title("image along the spectrum: blue = this star, orange = other catalogue stars (first orders, "
+                     "zero orders)", fontsize=8)
+
+    # ------------------------------------------------------------------ all stars (v5.17)
+    def _all_stars(self):
+        """Extract (and optionally classify) every catalogued star of the frame down to a magnitude limit;
+        writes <frame>_spectra_summary.csv and <frame>_spectra.csv."""
+        if not self.can_deblend:
+            return
+        lim = simpledialog.askfloat("All stars", "Extract all catalogued stars brighter than (Gaia G / V):",
+                                    initialvalue=13.5, minvalue=5.0, maxvalue=18.0, parent=self.win)
+        if lim is None:
+            return
+        from python import spectral_class as sc
+        folder = self.pickles_dir
+        if not sc.find_library(folder):
+            from python import local_catalogs as lc
+            folder = (lc.get_config() or {}).get('root') or ''
+        classify = bool(sc.find_library(folder)) and messagebox.askyesno(
+            "All stars", "Also classify each spectrum (Pickles library)?", parent=self.win)
+        base = os.path.splitext(os.path.basename(self.meta.get('file', 'frame')))[0]
+        out = filedialog.askdirectory(parent=self.win, initialdir=self.out_dir or os.getcwd(),
+                                      title="Folder for the spectra of all stars")
+        if not out:
+            return
+        k, tilt = float(self.v_k.get()), float(self.v_tilt.get())
+        self.b_all.state(['disabled'])
+
+        def work():
+            from python import spectra_field as sf
+            try:
+                fm = self._field_model(k, tilt)
+                if fm is None:
+                    raise RuntimeError(self.fm_note)
+                ny, nx = fm.data.shape
+                a = np.radians(fm.angle); ux, uy = np.sin(a), np.cos(a)
+                idx = []
+                for i in np.argsort(fm.m):
+                    if fm.m[i] > lim:
+                        break
+                    xs, ys = fm.x[i] + ux * k * 400, fm.y[i] + uy * k * 400
+                    xe, ye = fm.x[i] + ux * k * 700, fm.y[i] + uy * k * 700
+                    if 0 <= fm.x[i] < nx and 0 <= fm.y[i] < ny and 10 < xs < nx - 10 and 10 < ys < ny - 10 \
+                            and 10 < xe < nx - 10 and 10 < ye < ny - 10:
+                        idx.append(int(i))
+                tpl = lr = None
+                if classify:
+                    self._say("All stars: templates and instrument response ...")
+                    tpl = sc.load_templates(folder)
+                    spec = []
+                    for i in fm.isolated_with_colour():
+                        e = fm.extract(i)
+                        st_ = fm.stars[i]
+                        spec.append((e['s'] / k, e['flux'], float(st_['B_mag']) - float(st_['V_mag'])))
+                    lr, nresp = sc.response(spec, tpl)
+                    if lr is None:
+                        tpl = None
+                summ = os.path.join(out, f"{base}_spectra_summary.csv")
+                spec_p = os.path.join(out, f"{base}_spectra.csv")
+                cols = ['catalogue_id', 'ra_deg', 'dec_deg', 'x0', 'y0', 'mag_used', 'B', 'V', 'G', 'BP', 'RP',
+                        'status', 'snr', 'saturated', 'blended_frac_420_700', 'neighbour_light_median',
+                        'class', 'teff', 'teff_lo', 'teff_hi', 'ebv', 'class_quality']
+                with open(summ, 'w', encoding='utf-8', newline='') as fs, open(spec_p, 'w', encoding='utf-8', newline='') as fp:
+                    fs.write(f"# Calibra {self._version()} - deblended first orders of {len(idx)} catalogued stars "
+                             f"(mag <= {lim}) of {os.path.basename(self.meta.get('file', ''))}; {fm.note}\n")
+                    fs.write(",".join(cols) + "\n")
+                    fp.write("catalogue_id,wavelength_nm,signal_adu,blended\n")
+                    for n_, i in enumerate(idx):
+                        self._say(f"All stars: {n_ + 1} of {len(idx)} ...")
+                        r = fm.analyse_star(i, use_balmer=False)
+                        o = r['orders'][fm.side]
+                        st_ = fm.stars[i]
+                        cid = str(st_.get('cat_id') or st_.get('id') or f"x{fm.x[i]:.0f}_y{fm.y[i]:.0f}")
+                        c = None
+                        if tpl is not None and o['status'] == 'ok' and not o['saturated']:
+                            try:
+                                bv = float(st_.get('B_mag')) - float(st_.get('V_mag'))
+                                bv = bv if np.isfinite(bv) else None
+                            except (TypeError, ValueError):
+                                bv = None
+                            try:
+                                c = sc.classify(o['lam'], o['flux'], bv, lr, tpl, snr=o['snr'])
+                            except Exception:
+                                c = None
+                        f = lambda v: '' if v is None or (isinstance(v, float) and not np.isfinite(v)) else (
+                            f"{v:.4f}" if isinstance(v, float) else str(v))
+                        g = lambda key: f(float(st_[key])) if isinstance(st_.get(key), (int, float)) else ''
+                        row = [cid, f"{st_['ra_deg']:.6f}", f"{st_['dec_deg']:.6f}", f"{fm.x[i]:.1f}", f"{fm.y[i]:.1f}",
+                               f"{fm.m[i]:.3f}", g('B_mag'), g('V_mag'), g('raw_G'), g('raw_BP'), g('raw_RP'),
+                               o['status'], f"{o['snr']:.0f}", str(bool(o['saturated'])), f"{r['blend_frac']:.2f}",
+                               f(r['contam_med']),
+                               c['sp'] if c else '', f"{c['teff']:.0f}" if c else '',
+                               f"{c['teff_range'][0]:.0f}" if c else '', f"{c['teff_range'][1]:.0f}" if c else '',
+                               f"{c['ebv']:.2f}" if c else '', (c['quality'].replace(',', ';') if c else '')]
+                        fs.write(",".join(row) + "\n")
+                        for l_, fl, b_ in zip(o['lam'], o['flux'], o['blend']):
+                            if 370 <= l_ <= 800 and np.isfinite(fl):
+                                fp.write(f"{cid},{l_:.2f},{fl:.1f},{int(bool(b_))}\n")
+                msg = f"All stars: {len(idx)} spectra written to {summ} and {spec_p}" + (
+                    " (classified)" if tpl is not None else (" (classification not possible: response)" if classify else ""))
+            except Exception as e:
+                msg = f"All stars: failed - {e}"
+            self._say(msg)
+            try:
+                self.win.after(0, lambda: self.b_all.state(['!disabled']))
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _version():
+        try:
+            from python.version import __version__
+            return __version__
+        except Exception:
+            return ''
 
     # ------------------------------------------------------------------ classification
     def _classify(self):
@@ -288,7 +514,18 @@ class SpectrumWindow:
                     from python import local_catalogs as lc
                     folder = (lc.get_config() or {}).get('root') or ''
                 tpl = sc.load_templates(folder)
-                key = (self.meta.get('file'), side, round(res['k'], 2))      # once per frame (tilt is fitted per star)
+                key = (self.meta.get('file'), side, round(res['k'], 2), bool(res.get('deblended')))
+                if key not in _RESPONSE_CACHE and res.get('deblended') and self.fm is not None:
+                    say("instrument response from deblended isolated field stars ...")      # v5.17
+                    fm = self.fm
+                    spec = []
+                    for i in fm.isolated_with_colour():
+                        e = fm.extract(i)
+                        spec.append((e['s'] / fm.k, e['flux'],
+                                     float(fm.stars[i]['B_mag']) - float(fm.stars[i]['V_mag'])))
+                    lr, n = sc.response(spec, tpl)
+                    if lr is not None:
+                        _RESPONSE_CACHE[key] = (lr, n)
                 if key not in _RESPONSE_CACHE:
                     say("reading the field stars ...")
                     stars = getf() or []

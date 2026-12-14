@@ -4,6 +4,48 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.17] — 2026-12-13 — Grating spectra in crowded fields: deblending
+
+Changed files: `python/spectra_field.py` (new), `python/spectra.py`, `python/spectrum_window.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- `spectra_field.FieldModel(data, wcs, stars, px_per_nm, tilt, saturation=None).build(progress)`: the field model of a plate-solved grating frame. It places the catalogue stars (G ≤ 17.5) by WCS, applies a plane correction from ≤300 zero-order centroids, and finds the main side by votes. From bright isolated stars (no star < m+2 within 25 px of the zero or first order) it measures:
+  - the trace geometry: a quadratic t(s) whose coefficients are planes in x, y;
+  - empirical cross-dispersion profiles in 50 px bins (inverse-distance weighted from the 4 nearest stars);
+  - the mean signal per unit 10^(−0.4(m−10)).
+  It raises `RuntimeError` with fewer than 20 stars, 8 isolated, 6 traces or 4 profiles.
+- `FieldModel.star_at(x, y)`: returns the nearest zero order within 10 px (a clearly brighter one wins), else the star whose main first order passes within 8 px (largest expected signal). Returns `(index, 'zero order' | 'first order')` or `(None, reason)`.
+- `FieldModel.extract(i)`: row-wise least squares with the target free, neighbour first orders with ±50 % magnitude priors, m=−1/m=+2 orders with weak priors (0.04/0.015), and sky as constant + slope. Foreign zero orders are masked (radius 6+2.2(14−m), 5–25 px). Returns flux, `blend` (another first order within 4 px and >10 % of the target), `contam` (neighbour light within ±12 px / target) and the neighbours.
+- `FieldModel.analyse_star(i)`: a result in the format of `spectra.analyse`, with the main order deblended, SNR from the high-pass noise, Balmer scale, lines, and saturation judged on the star's own trace only. Extra keys: `deblended`, `side`, `star`, `blend_frac`, `contam_med`, `neighbours`, `field_note`. Also added: `neighbour_traces`, `strip_image`, `isolated_with_colour`.
+- Spectrum window:
+  - checkboxes *deblend* (default on with WCS and catalogue) and *weighted*;
+  - the field model is cached per frame/scale/tilt;
+  - the click snaps to the catalogued star; falls back to the single-star extraction with a note;
+  - middle panel with the image along the spectrum and the predicted neighbour traces;
+  - blended wavelengths shaded; information line with neighbour count, blended share, neighbour light (caution above 100 %);
+  - *Classify* uses a response from the deblended isolated stars;
+  - new button *All stars (CSV)*: magnitude limit, optional classification, `<frame>_spectra_summary.csv` + `<frame>_spectra.csv`.
+- `spectra.extract_weighted` and `analyse(weighted=False, tilt_span=0.3)`.
+
+### Changed
+- `spectra.analyse`: the tilt is searched within ±0.3° of the Settings tilt, and ±3° only if that fails. In M 38, ±3° locked onto a neighbour for 82 of 230 stars; ±0.3° reduced that to 40, and the flux scatter fell from 0.126 to 0.122 mag (colour 0.255 → 0.210).
+- `spectra.write_csv`: new column `blended`, and header lines for deblended/weighted extraction.
+
+### Checked
+- M 38 (MWT, 120 s, 9576×6388, ATLAS-RefCat2 5772 stars): field model in 2.4 s from 35 (geometry) / 44 (profiles) stars, trace rms 0.78 px, about 1 s per star. Against Gaia (194 stars), flux / colour scatter:
+
+  | Stars | Flux (mag) | Colour (mag) |
+  |---|---|---|
+  | All | 0.126 → 0.075 | 0.255 → 0.172 |
+  | >30 % contaminated | 0.88 → 0.10 | 1.60 → 0.27 |
+  | Clean | 0.071 → 0.080 | 0.150 → 0.142 |
+
+- Profile-weighted extraction was worse in this field (0.190/0.326), so it is off by default.
+- *All stars* to G 12: 91 stars, 82 ok and classified (mostly A/F, the red giants K III).
+- Test `test_crowded_field_deblending`: a synthetic frame with a target 2 mag fainter than a spectrum 7 px beside it. Deblended flux within 12 % (the single-star gate collects > 1.5×), and clicks on the zero order and on either spectrum pick the right star. All 105 tests pass.
+
+---
+
 ## [5.16] — 2026-12-13 — Cluster CMD: isochrones and age; Messier names; handbook
 
 Changed files: `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/data/parsec_isochrones_z0152.csv` (new), `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `docs/CMD_handbook.html` (new), `README.md`.

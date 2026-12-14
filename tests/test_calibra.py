@@ -2069,10 +2069,83 @@ def test_grating_spectrum_geometry_and_scale(tmp_path):
     p = tmp_path / "spec.csv"
     sp.write_csv(str(p), res, {'file': 'synthetic', 'star': 'test', 'ra_deg': 310.3, 'dec_deg': 45.1})
     rows = [l for l in open(p, encoding='utf-8') if not l.startswith('#')]
-    assert rows[0].strip() == "order,pixel_from_m0,wavelength_nm,signal_adu,normalised"
+    assert rows[0].strip() == "order,pixel_from_m0,wavelength_nm,signal_adu,normalised,blended"
     first = [r.split(',') for r in rows[1:] if r.startswith('+1,')]
     assert first and abs(float(first[0][1]) / res['k'] - float(first[0][2])) < 0.01
     assert any(r.startswith('projection,') for r in rows)
+
+
+def _crowded_grating_frame(k=0.8, seed=5):
+    """Synthetic plate-solved grating frame (tilt 0: first orders along +y) with a row of bright isolated stars
+    and a faint target whose spectrum runs 7 px beside the spectrum of a star 2 mag brighter."""
+    from astropy.wcs import WCS
+    rng = np.random.default_rng(seed)
+    ny, nx = 1500, 1100
+    img = 100 + rng.normal(0, 5, (ny, nx))
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    w = WCS(naxis=2)
+    w.wcs.ctype = ['RA---TAN', 'DEC--TAN']; w.wcs.crval = [150.0, 20.0]; w.wcs.crpix = [nx / 2, ny / 2]
+    w.wcs.cdelt = [-1 / 3600, 1 / 3600]
+    stars, truth = [], {}
+
+    def add(x, y, m, name):
+        a = 10 ** (-0.4 * (m - 10))
+        r0 = slice(max(0, int(y) - 12), int(y) + 13), slice(max(0, int(x) - 12), int(x) + 13)
+        img[r0] += 6000 * a * np.exp(-((xx[r0] - x) ** 2 + (yy[r0] - y) ** 2) / (2 * 1.5 ** 2))
+        s = np.arange(int(k * 330), int(k * 1050))
+        lam = s / k
+        f = 3000 * a * np.exp(-((lam - 600) / 180) ** 2)            # ADU per column of the first order
+        rows = (y + s).astype(int)
+        ok = rows < ny
+        cols = slice(max(0, int(x) - 15), int(x) + 16)
+        prof = np.exp(-(xx[0, cols] - x) ** 2 / (2 * 2.5 ** 2)); prof /= prof.sum()
+        img[rows[ok], cols] += f[ok, None] * prof[None, :]
+        ra, dec = w.all_pix2world([[x, y]], 0)[0]
+        stars.append({'cat_id': name, 'ra_deg': float(ra), 'dec_deg': float(dec), 'raw_G': m, 'V_mag': m + 0.1,
+                      'B_mag': m + 0.6})
+        truth[name] = (lam, f)
+
+    for c in range(18):                       # bright isolated stars (geometry, profiles, response)
+        add(70 + 55 * c + 0.3 * c, 90 + 18 * (c % 3), 9.0 + 0.05 * c, f"iso{c}")
+    for c in range(12):                       # faint field stars
+        add(95 + 80 * c, 640 + 30 * (c % 4), 14.5, f"faint{c}")
+    add(530.0, 300.0, 12.0, 'target')         # faint target ...
+    add(537.0, 420.0, 10.0, 'neighbour')      # ... and a brighter star 7 px beside, its spectrum overlapping
+    return img, w, stars, truth
+
+
+def test_crowded_field_deblending():
+    """v5.17: field model of a plate-solved grating frame; a click on the zero order or on the spectrum
+    selects the catalogued star; the deblended first order of a faint star beside a brighter spectrum is
+    recovered where the single-star extraction is contaminated."""
+    from python import spectra as sp, spectra_field as sf
+    k = 0.8
+    img, w, stars, truth = _crowded_grating_frame(k)
+    fm = sf.FieldModel(img, w, stars, k, 0.0).build()
+    assert fm.ok and fm.side == 1 and fm.n_geo >= 6 and fm.geo_rms < 0.5
+    it = next(i for i, s in enumerate(fm.stars) if s['cat_id'] == 'target')
+    assert fm.star_at(531, 301) == (it, 'zero order')
+    assert fm.star_at(530.5, 300 + k * 600) == (it, 'first order')      # on the target's spectrum, not the neighbour's
+    jn = next(i for i, s in enumerate(fm.stars) if s['cat_id'] == 'neighbour')
+    assert fm.star_at(537.5, 420 + k * 600) == (jn, 'first order')
+    res = fm.analyse_star(it, use_balmer=False)
+    o = res['orders'][1]
+    assert res['deblended'] and jn in res['neighbours'] and o['status'] == 'ok' and not o['saturated']
+    lam_t, f_t = truth['target']
+    band = (o['lam'] >= 480) & (o['lam'] <= 680)
+    ratio = np.nanmedian(o['flux'][band] / np.interp(o['lam'][band], lam_t, f_t))
+    assert abs(ratio - 1) < 0.12, ratio
+    assert res['blend_frac'] == 0.0                       # 7 px apart: neighbours, but not blended (< 4 px)
+    single = sp.analyse(img, 530, 300, px_per_nm=k, tilt_guess=0.0, auto_tilt=False, use_balmer=False)
+    s1 = single['orders'][1]
+    ratio1 = np.nanmedian(s1['flux'][(s1['lam'] >= 480) & (s1['lam'] <= 680)] /
+                          np.interp(s1['lam'][(s1['lam'] >= 480) & (s1['lam'] <= 680)], lam_t, f_t))
+    assert ratio1 > 1.5, ratio1                           # the single-star gate collects the neighbour's light
+    s_, t_, im = fm.strip_image(it)
+    assert im.shape == (len(t_), len(s_))
+    tr, zs = fm.neighbour_traces(it)
+    assert any(abs(np.median(tt) - 7) < 1.5 for _, tt, _ in tr)
+    assert len(fm.isolated_with_colour()) >= 8
 
 
 _PICKLES = os.environ.get('CALIBRA_PICKLES', r"C:\Astro\Catalogues\Pickles_1998")

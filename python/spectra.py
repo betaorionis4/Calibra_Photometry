@@ -230,6 +230,43 @@ def trace_offset(trace, s):
     return np.polyval(trace['coef'], sc)
 
 
+def extract_weighted(st, s, t, offs, half=20, block=50):
+    """v5.17: profile-weighted extraction. The spectra are wider than the gate (MWT: core sigma ~3 px with broad,
+    asymmetric wings; +-6 px hold only ~70 % of the light). Sky per column = median of half+6..half+30 px on
+    both sides; the profile of the star itself (median over blocks of `block` columns, >= 0, normalised within
+    +-half px) weights the pixels: flux = sum(P (D - sky)) / sum(P^2) - the full signal within +-half px with
+    less noise from the wings. Returns the signal per column (NaN where the column is mostly outside)."""
+    n = len(s)
+    tg = np.arange(-half, half + 1).astype(float)
+    cols = np.full((n, len(tg)), np.nan)
+    for i in range(n):
+        col = st[:, i]
+        d = t - offs[i]
+        b = (np.abs(d) >= half + 6) & (np.abs(d) <= half + 30)
+        cb = col[b]
+        if np.isfinite(cb).sum() < 5:
+            continue
+        sky = np.nanmedian(cb)
+        g = np.abs(d) <= half + 1
+        if np.isnan(col[g]).mean() > 0.3:
+            continue
+        cols[i] = np.interp(tg, d[g], col[g] - sky, left=np.nan, right=np.nan)
+    sig = np.full(n, np.nan)
+    for b0 in range(0, n, block):
+        blk = cols[b0:b0 + block]
+        ok = np.isfinite(blk).all(axis=1)
+        if ok.sum() < 5:
+            continue
+        P = np.clip(np.median(blk[ok], axis=0), 0, None)
+        if P.sum() <= 0:
+            continue
+        P = P / P.sum()
+        den = float(np.sum(P * P))
+        for j in np.nonzero(ok)[0]:
+            sig[b0 + j] = float(np.sum(P * blk[j])) / den
+    return sig
+
+
 def extract(st, s, t, offs, gate=DEFAULT_GATE_PX):
     """Sum over |t - off| <= gate minus the median sky of gate+16..gate+44 px on both sides,
     per column. Returns (signal, sky_noise_per_column)."""
@@ -369,12 +406,18 @@ def balmer_scale(dist_px, flux, k_guess, tol_nm=6.0):
 
 
 def analyse(data, x, y, px_per_nm=DEFAULT_PX_PER_NM, tilt_guess=DEFAULT_TILT_DEG, gate=DEFAULT_GATE_PX,
-            auto_tilt=True, use_balmer=True, curved_trace=True, saturation=None):
+            auto_tilt=True, use_balmer=True, curved_trace=True, saturation=None, weighted=False, tilt_span=0.3):
     """
     Complete analysis around a click at (x, y) (0-based pixels). Returns a dict:
       x0, y0, peak, angle, tilt_auto, k (px/nm used), k_source, s (projection axis), proj,
       orders: {+1: {...}, -1: {...}} each with status ('ok' | 'weak' | 'outside frame'),
       dist (px from m=0), lam (nm), flux, norm, lines, trace, snr.
+    v5.17: the tilt is searched within +-tilt_span of the guess first (in crowded fields the wide search locked
+    onto neighbouring spectra: 82 of 230 stars of the M 38 frame > 0.3 deg off) and only widened to +-3 deg if
+    the best tilt lies at the edge or the signal is too weak; weighted=True: profile-weighted extraction of the
+    first orders (extract_weighted) instead of the sum over the gate - the full light of isolated stars, but in
+    crowded fields the wider window collects more neighbour light (M 38: colour scatter 0.21 -> 0.33 mag), so off
+    by default; crowded fields with WCS: python/spectra_field.py.
     """
     k = float(px_per_nm)
     full = data
@@ -394,7 +437,12 @@ def analyse(data, x, y, px_per_nm=DEFAULT_PX_PER_NM, tilt_guess=DEFAULT_TILT_DEG
     sat_level = min(float(saturation) if saturation else np.inf, 0.99 * peak if plateau else np.inf)
     if not np.isfinite(sat_level):
         sat_level = saturation_level(data, None)
-    angle, tilt_ok = (find_tilt(data, x0, y0, k, guess=tilt_guess) if auto_tilt else (float(tilt_guess), False))
+    if auto_tilt:
+        angle, tilt_ok = find_tilt(data, x0, y0, k, guess=tilt_guess, span=tilt_span)
+        if not tilt_ok or abs(angle - tilt_guess) > tilt_span - 0.03:
+            angle, tilt_ok = find_tilt(data, x0, y0, k, guess=tilt_guess)
+    else:
+        angle, tilt_ok = float(tilt_guess), False
     smax = int(k * 1150)
     s = np.arange(-smax, smax + 1).astype(float)
     t = np.arange(-60, 61).astype(float)
@@ -411,6 +459,7 @@ def analyse(data, x, y, px_per_nm=DEFAULT_PX_PER_NM, tilt_guess=DEFAULT_TILT_DEG
         if tr is not None:
             offs[m] = trace_offset(tr, s[m])
     proj = extract(st, s, t, offs, gate)
+    projw = extract_weighted(st, s, t, offs) if weighted else proj
 
     # noise per column from the empty gap between m=0 and m=1 (and beyond the zero-order wings)
     orders = {}
@@ -419,9 +468,9 @@ def analyse(data, x, y, px_per_nm=DEFAULT_PX_PER_NM, tilt_guess=DEFAULT_TILT_DEG
         rng = (side * s >= k * 350) & (side * s <= k * 1000)
         o = {'trace': traces[side]}
         dist = side * s[rng]
-        flux = proj[rng]
+        flux = projw[rng]
         nan_frac = float(np.mean(~np.isfinite(flux)))
-        gv = proj[gap]
+        gv = projw[gap]
         gv = gv[np.isfinite(gv)]
         noise = 1.4826 * np.median(np.abs(gv - np.median(gv))) if gv.size > 20 else np.nan
         strong = (dist >= k * 420) & (dist <= k * 700)
@@ -464,7 +513,7 @@ def analyse(data, x, y, px_per_nm=DEFAULT_PX_PER_NM, tilt_guess=DEFAULT_TILT_DEG
             o['lines'] = []
     return {'x0': x0 + cx1, 'y0': y0 + cy1, 'peak': peak, 'zero_saturated': peak >= sat_level,
             'dead_checkerboard': dead is not None, 'sat_level': sat_level, 'angle': angle, 'tilt_auto': bool(tilt_ok),
-            'k': k_used, 'k_settings': k, 'k_source': k_source, 'balmer': balmer, 'gate': gate,
+            'k': k_used, 'k_settings': k, 'k_source': k_source, 'balmer': balmer, 'gate': gate, 'weighted': bool(weighted),
             's': s, 'proj': proj, 'orders': orders}
 
 
@@ -480,23 +529,31 @@ def write_csv(path, res, meta):
     lines.append(f"# zero_order_xy (0-based px): {res['x0']:.2f}, {res['y0']:.2f}; peak {res['peak']:.0f} ADU")
     lines.append(f"# tilt_deg (from +y towards +x): {res['angle']:.2f} ({'fitted' if res['tilt_auto'] else 'Settings'})")
     lines.append(f"# scale: lambda_nm = pixel_from_m0 / {res['k']:.4f} ({res['k_source']}); gate +-{res['gate']} px")
+    if res.get('deblended'):
+        lines.append(f"# extraction: deblended (field model of the catalogue stars; main order m={res['side']:+d}); "
+                     f"rows with another first order within 4 px: {100 * res.get('blend_frac', 0):.0f} % of 420-700 nm "
+                     f"(column 'blended'); {res.get('field_note', '')}")
+    elif res.get('weighted'):
+        lines.append("# extraction: profile-weighted within +-20 px of the trace (v5.17)")
     for sd, o in res['orders'].items():
         lines.append(f"# order m={sd:+d}: {o['status']}{' (saturated)' if o.get('saturated') else ''}, SNR {o['snr']:.0f}" +
                      (f", lines: " + "; ".join(f"{l['label'] or '?'} {l['nm']:.1f} nm (depth {l['depth']:.2f})"
                                                for l in o['lines']) if o['lines'] else ''))
     lines.append("# rows: order +1/-1 = first orders (pixel_from_m0 >= 0); order 'projection' = whole cut, "
                  "signed pixel distance (m=+1 side positive)")
-    lines.append("# signal_adu: sky-subtracted sum across the gate (not flux-calibrated); normalised = signal / running-median continuum")
+    lines.append("# signal_adu: sky-subtracted signal across the spectrum (not flux-calibrated); normalised = signal / running-median continuum")
     with open(path, 'w', newline='', encoding='utf-8') as f:
         for l in lines:
             f.write(l + "\n")
-        f.write("order,pixel_from_m0,wavelength_nm,signal_adu,normalised\n")
+        f.write("order,pixel_from_m0,wavelength_nm,signal_adu,normalised,blended\n")
         for sd, o in res['orders'].items():
             if o['status'] == 'outside frame':
                 continue
-            for d, l, fl, nr in zip(o['dist'], o['lam'], o['flux'], o['norm']):
+            bl = o.get('blend')
+            for q, (d, l, fl, nr) in enumerate(zip(o['dist'], o['lam'], o['flux'], o['norm'])):
+                b = '' if bl is None else str(int(bool(bl[q])))
                 f.write(f"{sd:+d},{d:.0f},{l:.2f},{'' if not np.isfinite(fl) else f'{fl:.1f}'},"
-                        f"{'' if not np.isfinite(nr) else f'{nr:.4f}'}\n")
+                        f"{'' if not np.isfinite(nr) else f'{nr:.4f}'},{b}\n")
         # the whole cut (both sides, m=0 in the middle; signed pixel distance, no wavelength)
         for d, fl in zip(res['s'], res['proj']):
-            f.write(f"projection,{d:.0f},,{'' if not np.isfinite(fl) else f'{fl:.1f}'},\n")
+            f.write(f"projection,{d:.0f},,{'' if not np.isfinite(fl) else f'{fl:.1f}'},,\n")

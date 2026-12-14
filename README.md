@@ -24,6 +24,11 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
 
+## What's new in v5.17 (2026-12-13)
+
+- Grating spectra in **crowded fields**: in plate-solved frames every catalogued star's spectrum is modelled and fitted together with its neighbours (deblending). A click on a star or on its spectrum selects the catalogued star; blended wavelengths are shaded and the image along the spectrum is shown. M 38 (MWT, 120 s): flux scatter against Gaia 0.126 → 0.075 mag, colour 0.255 → 0.172 mag; for strongly contaminated stars 0.88 → 0.10 mag.
+- *All stars (CSV)*: spectra (and optional classification) of all catalogued stars of the frame down to a magnitude limit, for comparison with the cluster CMD.
+
 ## What's new in v5.16 (2026-12-13)
 
 - Cluster CMD: isochrone overlay and **age fit** with the built-in PARSEC isochrones (solar, 1 Myr – 11 Gyr) or your own isochrone table; the age is given with its dependence on the reddening, plus the turn-off mass and spectral class. M 37 from 3 × 30 s per filter, bias and flats applied: 382 Myr (323–456 Myr for E(B−V) ± error).
