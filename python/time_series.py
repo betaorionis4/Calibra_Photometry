@@ -259,7 +259,8 @@ def run_time_series_photometry(fits_files, target_ra, target_dec,
                                print_psf_fitting=False,
                                centroid_initial_radius=15.0, centroid_tracking_shift=4.0,
                                lc_mode='calibrated', flux_per_second=False,
-                               stack_mode='average', sky_noise_factor=1.0):
+                               stack_mode='average', sky_noise_factor=1.0,
+                               neighbour_mode='none', field=None):
     """
     Main loop for time-series photometry of ONE target.
 
@@ -289,7 +290,7 @@ def run_time_series_photometry(fits_files, target_ra, target_dec,
         annulus_inner_gap=annulus_inner_gap, annulus_width=annulus_width, print_psf_fitting=print_psf_fitting,
         centroid_initial_radius=centroid_initial_radius, centroid_tracking_shift=centroid_tracking_shift,
         flux_per_second=flux_per_second, stack_mode=stack_mode, sky_noise_factor=sky_noise_factor,
-        verbose=True)
+        verbose=True, neighbour_mode=neighbour_mode, field=field)
     return out[0]
 
 
@@ -305,7 +306,8 @@ def run_multi_target_photometry(fits_files, targets,
                                 print_psf_fitting=False,
                                 centroid_initial_radius=15.0, centroid_tracking_shift=4.0,
                                 flux_per_second=False,
-                                stack_mode='average', sky_noise_factor=1.0, verbose=None):
+                                stack_mode='average', sky_noise_factor=1.0, verbose=None,
+                                neighbour_mode='none', field=None):
     """
     v4.19: light curves of SEVERAL targets from the same image sequence.
 
@@ -317,6 +319,9 @@ def run_multi_target_photometry(fits_files, targets,
         'check' (dict or None), 'target_bv' (float), 'lc_mode' ('calibrated'|'relative'|'raw')
     Returns a list of (results, message) in the order of `targets`
     (results is None if nothing could be measured for that target).
+    neighbour_mode (v5.21): 'catalogue' or 'psf' - light of neighbouring stars removed from the fluxes of
+    target, comparison and check stars (calibrated mode; python/neighbours.py; field = catalogue stars
+    {'ra','dec','mag'} in the band).
     """
     if verbose is None:
         verbose = (len(targets) == 1)
@@ -346,7 +351,10 @@ def run_multi_target_photometry(fits_files, targets,
         for s in ens: s['locked'] = False
         states.append({'name': t.get('name', 'Target'), 'ra': float(t['ra']), 'dec': float(t['dec']),
                        'locked': False, 'ens': ens, 'check': chk, 'bv': t.get('target_bv', 0.0),
-                       'mode': mode, 'results': [], 'error': msg})
+                       'mode': mode, 'results': [], 'error': msg,
+                       # v5.21: starting coordinates (the locked ones follow the centroids)
+                       'ra0': float(t['ra']), 'dec0': float(t['dec']),
+                       'orig': {id(s_): (float(s_['ra']), float(s_['dec'])) for s_ in ens + ([chk] if chk else [])}})
     active = [st for st in states if st['error'] is None]
 
     modes = sorted({st['mode'] for st in active})
@@ -354,6 +362,11 @@ def run_multi_target_photometry(fits_files, targets,
           f"({len(active)} target(s); mode: {', '.join(modes) if modes else '-'})")
     if use_flexible_aperture:
         print(f"  -> Flexible Aperture Enabled (Factor: {aperture_fwhm_factor}x FWHM)")
+    nb_mode = neighbour_mode if neighbour_mode in ('catalogue', 'psf') else 'none'
+    if nb_mode != 'none':
+        print(f"  -> Neighbour light: {'catalogue stars subtracted' if nb_mode == 'catalogue' else 'PSF photometry'}"
+              f" ({len(field or [])} catalogue stars in the field)")
+    nb_stats = []
     
     # v4.27: measurements with / without on-the-fly calibration are cached separately
     try:
@@ -397,8 +410,8 @@ def run_multi_target_photometry(fits_files, targets,
                     k = (_pref, round(ra, 6), round(dec, 6), round(f_ap, 2), round(f_ann_in, 2), round(f_ann_out, 2))
                     return k in _SESSION_PHOT_CACHE
                 
-                can_skip = True
-                for st in active:
+                can_skip = nb_mode == 'none'          # v5.21: the neighbour correction needs the image
+                for st in ([] if not can_skip else active):
                     if not (is_cached(st['ra'], st['dec']) and all(is_cached(s['ra'], s['dec']) for s in st['ens'])
                             and (not st['check'] or is_cached(st['check']['ra'], st['check']['dec']))):
                         can_skip = False
@@ -509,6 +522,87 @@ def run_multi_target_photometry(fits_files, targets,
                 _SESSION_PHOT_CACHE[key] = res
                 return res
 
+            def _neighbour_frame(st, target_res, ensemble_res, check_star, wcs, data):
+                """v5.21: neighbour-corrected copies of the target/comparison/check measurements of this frame
+                (ensemble_res entries updated in place). Returns (target_res, check_res or None, correction
+                of the target in mag)."""
+                from python import neighbours as nb
+                offs = []
+                for r in ensemble_res:
+                    ra0, dec0 = st['orig'].get(id(r['_s']), (r['_s']['ra'], r['_s']['dec']))
+                    xw, yw = wcs.world_to_pixel_values(ra0, dec0)
+                    offs.append((r['_res']['x'] - float(xw), r['_res']['y'] - float(yw)))
+                off = tuple(np.median(np.array(offs), axis=0)) if offs else (0.0, 0.0)
+                items = [{'x': r['_res']['x'], 'y': r['_res']['y'], 'flux': r['flux'], 'err': r['flux_err'],
+                          'mag_std': r['mag_std'], 'fixed': False} for r in ensemble_res]
+                psf = nb_mode == 'psf'
+
+                def place(res_, ra0, dec0):
+                    # PSF: at the position predicted from the comparison stars (fixed) - a centroid that went
+                    # to a neighbour cannot pull the fit away; catalogue: at the aperture position
+                    if psf:
+                        xw, yw = wcs.world_to_pixel_values(ra0, dec0)
+                        return {'x': float(xw) + off[0], 'y': float(yw) + off[1], 'flux': res_['net_flux'],
+                                'err': res_['flux_err'], 'fixed': True}
+                    return {'x': res_['x'], 'y': res_['y'], 'flux': res_['net_flux'], 'err': res_['flux_err']}
+                items.append(place(target_res, st['ra0'], st['dec0']))
+                try:                                     # centroid far from the catalogue position: on a neighbour?
+                    xw_, yw_ = wcs.world_to_pixel_values(st['ra0'], st['dec0'])
+                    if np.hypot(target_res['x'] - float(xw_) - off[0], target_res['y'] - float(yw_) - off[1]) > median_fwhm:
+                        st['nb_far'] = st.get('nb_far', 0) + 1
+                except Exception:
+                    pass
+                chk_res = None
+                if check_star:
+                    c_ms = centroid_tracking_shift if check_star.get('locked') else centroid_initial_radius
+                    chk_res = get_cached_measurement(fpath, check_star['ra'], check_star['dec'], curr_ap, curr_ann_in,
+                                                     curr_ann_out, data, wcs, gain, max_shift=c_ms)
+                    if chk_res and np.isfinite(chk_res.get('net_flux', np.nan)):
+                        if not check_star.get('locked'):
+                            c_ = wcs.pixel_to_world(chk_res['x'], chk_res['y'])
+                            check_star['ra'], check_star['dec'] = float(c_.ra.deg), float(c_.dec.deg)
+                            check_star['locked'] = True
+                        items.append(place(chk_res, *st['orig'].get(id(check_star), (check_star['ra'], check_star['dec']))))
+                    else:
+                        chk_res = None
+                        items.append(None)
+                else:
+                    items.append(None)
+                try:
+                    out, _info = nb.adjust(nb_mode, data, wcs, items, list(range(len(ensemble_res))), field or [],
+                                           curr_ap, median_fwhm, offset=off, gain=g_eff,
+                                           saturation=nb.saturation_level(data, hdr_for_hjd),
+                                           key=(fpath, round(float(median_fwhm), 2)), log=print)
+                except Exception as e_:
+                    print(f"  - {os.path.basename(fpath)}: neighbour correction failed ({e_}) - aperture values used")
+                    return target_res, None, None
+
+                def corrected(res_, o_):
+                    if res_ is None or o_ is None:
+                        return res_
+                    r2 = dict(res_)
+                    F_, E_ = float(o_['flux']), float(o_['err'])
+                    r2['net_flux'], r2['flux_err'] = F_, E_
+                    r2['mag_inst'] = -2.5 * np.log10(F_) if F_ > 0 else np.nan
+                    r2['snr'] = F_ / E_ if (E_ > 0 and F_ > 0) else 0.0
+                    r2['mag_err'] = 1.0857 / r2['snr'] if r2['snr'] > 0 else np.nan
+                    return r2
+                for r, o_ in zip(ensemble_res, out[:len(ensemble_res)]):
+                    if o_ is None:
+                        continue
+                    r2 = corrected(r['_res'], o_)
+                    if not np.isfinite(r2['mag_inst']):
+                        continue
+                    r['flux'], r['flux_err'], r['snr'], r['mag_err'] = r2['net_flux'], r2['flux_err'], r2['snr'], r2['mag_err']
+                    r['zv'] = r['mag_std'] - ((r2['mag_inst'] - k_coeff * airmass) + coeff_term * r['_bv'])
+                t2 = corrected(target_res, out[len(ensemble_res)])
+                corr = None
+                if t2 is not target_res and target_res['net_flux'] > 0 and t2['net_flux'] > 0:
+                    corr = float(-2.5 * np.log10(t2['net_flux'] / target_res['net_flux']))
+                    nb_stats.append(corr)
+                c2 = corrected(chk_res, out[len(ensemble_res) + 1]) if chk_res is not None else None
+                return t2, c2, corr
+
             def process_target(st):
                 """Measure one target (with its ensemble/check star) in the current frame."""
                 target_ra, target_dec, target_locked = st['ra'], st['dec'], st['locked']
@@ -563,8 +657,16 @@ def run_multi_target_photometry(fits_files, targets,
                                 'snr': res['snr'],
                                 'mag_err': res['mag_err'],
                                 'flux': res['net_flux'],
-                                'flux_err': res['flux_err']
+                                'flux_err': res['flux_err'],
+                                '_res': res, '_s': s, '_bv': safe_ens_bv
                             })
+
+                    # v5.21: light of neighbouring stars (catalogue subtraction or PSF photometry)
+                    check_pre, nb_corr = None, None
+                    if (nb_mode != 'none' and lc_mode == 'calibrated' and data is not None and wcs is not None
+                            and target_res and ensemble_res and median_fwhm and np.isfinite(median_fwhm)):
+                        target_res, check_pre, nb_corr = _neighbour_frame(
+                            st, target_res, ensemble_res, check_star, wcs, data)
 
                     if lc_mode != 'calibrated':
                         # ---------------------------------------------------------
@@ -714,7 +816,7 @@ def run_multi_target_photometry(fits_files, targets,
                         check_mag_std = np.nan
                         if check_star:
                             c_max_shift = centroid_tracking_shift if check_star.get('locked') else centroid_initial_radius
-                            check_res = get_cached_measurement(fpath, check_star['ra'], check_star['dec'], curr_ap, curr_ann_in, curr_ann_out, data, wcs, gain, max_shift=c_max_shift)
+                            check_res = check_pre if check_pre is not None else get_cached_measurement(fpath, check_star['ra'], check_star['dec'], curr_ap, curr_ann_in, curr_ann_out, data, wcs, gain, max_shift=c_max_shift)
                             if check_res and not np.isnan(check_res['mag_inst']):
                                 if not check_star.get('locked') and data is not None:
                                     c = wcs.pixel_to_world(check_res['x'], check_res['y'])
@@ -745,7 +847,8 @@ def run_multi_target_photometry(fits_files, targets,
                             'zp_avg': zv_avg,
                             'zp_err': zv_err,
                             'n_ensemble': len(ensemble_res),
-                            'ref_mags': ref_mags
+                            'ref_mags': ref_mags,
+                            **({'nb_corr_mag': nb_corr} if nb_corr is not None else {})
                         })
                     else:
                         if not target_res: print(f"  - {os.path.basename(fpath)}: Target star could not be centroided.")
@@ -765,6 +868,15 @@ def run_multi_target_photometry(fits_files, targets,
         except Exception as e:
             print(f"Skipping {fpath}: {e}")
 
+    for st in states:
+        if st.get('nb_far'):
+            print(f"WARNING: in {st['nb_far']} frame(s) the target's centroid is more than 1 FWHM from its catalogue "
+                  f"position - probably a neighbour was measured. "
+                  + ("PSF photometry used the predicted position." if nb_mode == 'psf' else
+                     "Use 'Faint target' (fixed position) or PSF photometry."))
+    if nb_stats:
+        print(f"Neighbour light ({nb_mode}): target corrected by {np.median(nb_stats):+.3f} mag (median of "
+              f"{len(nb_stats)} frames; range {np.min(nb_stats):+.3f} .. {np.max(nb_stats):+.3f})")
     # Save cache to disk for future runs
     save_session_cache()
 

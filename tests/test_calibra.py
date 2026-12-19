@@ -3122,3 +3122,54 @@ def test_lc_autofill_own_record(tmp_path):
     assert ens == ['000-BLB-143', '000-BLB-144'] and chk == '000-BLB-150'
     assert la.comparison_stars(r, 'V') == (['000-BLB-143'], '')
     assert la.last_use(h, 'V0530 Cep') is None
+
+
+def test_neighbour_correction_catalogue_and_psf():
+    """v5.21: light of a neighbour at 1.2 FWHM removed from the target (catalogue subtraction, PSF photometry)."""
+    import numpy as np
+    from astropy.wcs import WCS
+    from python import neighbours as nb
+    rng = np.random.default_rng(1)
+    ny = nx = 300
+    fwhm, sky = 3.0, 100.0
+    s = fwhm / 2.3548
+    yy, xx = np.mgrid[0:ny, 0:nx]
+
+    def star(x, y, f):
+        return f / (2 * np.pi * s * s) * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * s * s))
+    zp = 25.0                                        # m = zp - 2.5 log10(total flux)
+    img = np.full((ny, nx), sky)
+    refs = [(40 + 55 * i, 40 + 55 * j) for i in range(5) for j in range(5) if not (i == 2 and j == 2)]
+    for (x, y) in refs:
+        img += star(x, y, 10 ** (-0.4 * (13.0 - zp)))
+    xt, yt, xn, yn = 150.0, 150.0, 150.0 + 1.2 * fwhm, 150.0
+    img += star(xt, yt, 10 ** (-0.4 * (16.0 - zp))) + star(xn, yn, 10 ** (-0.4 * (16.5 - zp)))
+    img = rng.normal(img, np.sqrt(img))
+    w = WCS(naxis=2)
+    w.wcs.ctype = ['RA---TAN', 'DEC--TAN']; w.wcs.crpix = [151, 151]; w.wcs.crval = [100.0, 50.0]
+    w.wcs.cdelt = [-1 / 3600, 1 / 3600]
+    ra_n, dec_n = w.pixel_to_world_values(xn, yn)
+    ra_t, dec_t = w.pixel_to_world_values(xt, yt)
+    field = [{'ra': float(ra_n), 'dec': float(dec_n), 'mag': 16.5}, {'ra': float(ra_t), 'dec': float(dec_t), 'mag': 16.0}]
+    r_ap = 1.5 * fwhm
+    from photutils.aperture import CircularAperture, CircularAnnulus, aperture_photometry
+
+    def ap(x, y):
+        a = CircularAperture((x, y), r_ap); an = CircularAnnulus((x, y), r_ap + 6, r_ap + 11)
+        bk = np.median(an.to_mask(method='center').get_values(img))
+        return float(aperture_photometry(img, a)['aperture_sum'][0] - bk * a.area)
+    items = [{'x': x, 'y': y, 'flux': ap(x, y), 'err': 10.0, 'mag_std': 13.0, 'fixed': False} for (x, y) in refs]
+    items.append({'x': xt, 'y': yt, 'flux': ap(xt, yt), 'err': 10.0, 'fixed': True})
+    zp_ap = nb.frame_zero_point(items[:-1])
+    m_ap = zp_ap - 2.5 * np.log10(items[-1]['flux'])
+    assert m_ap < 15.7                               # the neighbour makes the target ~0.4 mag too bright
+    out, info = nb.adjust('catalogue', img, w, items, list(range(len(refs))), field, r_ap, fwhm)
+    m_cat = zp_ap - 2.5 * np.log10(out[-1]['flux'])
+    assert abs(m_cat - 16.0) < 0.12, m_cat           # Moffat model on purely Gaussian stars: ~0.08 too bright
+    assert out[0]['flux'] == items[0]['flux']        # isolated comparison star unchanged
+    out, info = nb.adjust('psf', img, w, items, list(range(len(refs))), field, r_ap, fwhm, gain=1.0,
+                          saturation=1e9, key=None)
+    zp_psf = nb.frame_zero_point([dict(items[k], flux=out[k]['flux']) for k in range(len(refs))])
+    m_psf = zp_psf - 2.5 * np.log10(out[-1]['flux'])
+    assert abs(m_psf - 16.0) < 0.05, m_psf
+    assert 0.0 <= nb.enclosed_fraction(1.2 * fwhm, r_ap, fwhm) < nb.enclosed_fraction(0.0, r_ap, fwhm) <= 1.0

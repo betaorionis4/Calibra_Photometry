@@ -119,7 +119,8 @@ def measure_frames(fits_files, target, ensemble, check=None,
                    gain=1.0, stack_mode='average', sky_noise_factor=1.0,
                    max_shift=4.0, initial_radius=15.0,
                    site_lat=0.0, site_long=0.0,
-                   cancel_event=None, update_progress=None, log=print):
+                   cancel_event=None, update_progress=None, log=print,
+                   neighbour_mode='none', field=None):
     """
     Forced photometry of `target` in every frame.
 
@@ -135,6 +136,8 @@ def measure_frames(fits_files, target, ensemble, check=None,
       file, jd, hjd, exptime, airmass, fwhm, dx, dy (ref offset px), n_off_refs,
       target {'flux','err',...} or None, refs {name: {...}}, check {...} or None
     info: {'r_ap','r_in','r_out','median_fwhm','n_files','n_used','offsets_rms'}
+    neighbour_mode (v5.21): 'catalogue' or 'psf' - light of neighbouring stars removed from the fluxes of
+    target, reference and check stars (python/neighbours.py; field = catalogue stars in the band).
     """
     from python.noise import effective_gain, stack_count
     from python.fastphot import track_centroid
@@ -216,9 +219,17 @@ def measure_frames(fits_files, target, ensemble, check=None,
                     offs.append((m['dx'], m['dy']))
                     wts.append(max(m['flux'] / max(m['err'], 1e-9), 0.0) ** 2)
             if offs:
-                w = np.asarray(wts) if np.sum(wts) > 0 else np.ones(len(offs))
-                dx = float(np.sum(w * np.array([o[0] for o in offs])) / np.sum(w))
-                dy = float(np.sum(w * np.array([o[1] for o in offs])) / np.sum(w))
+                # v5.21: robust - stars whose chart position is off (e.g. 3-4 px for two AAVSO comparison stars
+                # of V0464 Cep) must not pull the offset: median, then the weighted mean of the stars that agree
+                o_ = np.array(offs, float)
+                w = np.asarray(wts, float) if np.sum(wts) > 0 else np.ones(len(offs))
+                med_ = np.median(o_, axis=0)
+                agree = np.hypot(*(o_ - med_).T) <= max(1.0, 0.3 * 2.355 * sig_w)
+                if agree.sum() and w[agree].sum() > 0:
+                    dx = float(np.sum(w[agree] * o_[agree, 0]) / np.sum(w[agree]))
+                    dy = float(np.sum(w[agree] * o_[agree, 1]) / np.sum(w[agree]))
+                else:
+                    dx, dy = float(med_[0]), float(med_[1])
             else:
                 dx = dy = 0.0
             xt, yt = _pix(wcs, target['ra'], target['dec'])
@@ -230,6 +241,10 @@ def measure_frames(fits_files, target, ensemble, check=None,
             if check and check.get('ra') is not None:
                 xc_, yc_ = _pix(wcs, check['ra'], check['dec'])
                 cm = _forced_flux(data, xc_ + dx, yc_ + dy, r_ap, r_in, r_out, g_eff, sky_noise_factor)
+            if neighbour_mode in ('catalogue', 'psf'):
+                _neighbour_correct(neighbour_mode, data, hdr, wcs, f, ens, refs, tm, cm, field, r_ap,
+                                   fwhms.get(f) or med_fwhm or (frame_fwhm(data, wcs, ens) if ens else None),
+                                   (dx, dy), g_eff, log)
             lat = hdr.get('SITELAT', site_lat)
             lon = hdr.get('SITELONG', site_long)
             hjd = get_hjd(None, target['ra'], target['dec'], hdr, lat, lon) if np.isfinite(jd) else None
@@ -246,12 +261,47 @@ def measure_frames(fits_files, target, ensemble, check=None,
     if update_progress:
         update_progress(100)
     frames.sort(key=lambda fr: fr['hjd'])
+    if neighbour_mode in ('catalogue', 'psf'):
+        # summed over all frames: how much light of neighbours was removed from the target
+        f0 = sum(fr['target'].get('flux_ap0', fr['target']['flux']) for fr in frames)
+        f1 = sum(fr['target']['flux'] for fr in frames)
+        n_c = sum(1 for fr in frames if 'flux_ap0' in fr['target'])
+        if f0 > 0 and f1 > 0 and n_c:
+            log(f"Faint target: neighbour light ({neighbour_mode}) removed from the target in {n_c} of {len(frames)} "
+                f"frames: {-2.5 * np.log10(f1 / f0):+.3f} mag (all frames summed)")
     offs = np.array([[fr['dx'], fr['dy']] for fr in frames if fr['n_off_refs']]) if frames else np.zeros((0, 2))
     info = {'r_ap': r_ap, 'r_in': r_in, 'r_out': r_out, 'median_fwhm': med_fwhm, 'n_files': n,
             'n_used': len(frames),
             'offset_mean': tuple(np.mean(offs, axis=0)) if len(offs) else (np.nan, np.nan),
             'offset_scatter': tuple(np.std(offs, axis=0)) if len(offs) > 1 else (np.nan, np.nan)}
     return frames, info
+
+
+def _neighbour_correct(mode, data, hdr, wcs, fpath, ens, refs, tm, cm, field, r_ap, fwhm, offset, g_eff, log):
+    """v5.21: replace flux/err of target, reference and check stars of one frame by the neighbour-corrected
+    values (keeps the aperture values as flux_ap0/err_ap0; 'nb_sub' = subtracted light, 'contam' = PSF)."""
+    from python import neighbours as nb
+    names = [s['name'] for s in ens if s['name'] in refs]
+    mstd = {s['name']: s.get('mag_std') for s in ens}
+    items = [dict(refs[n], mag_std=mstd.get(n), fixed=False) for n in names]
+    items.append(dict(tm, fixed=True))
+    items.append(dict(cm, fixed=True) if cm else None)
+    try:
+        res, _info = nb.adjust(mode, data, wcs, items, list(range(len(names))), field or [], r_ap, fwhm,
+                               offset=offset, gain=g_eff, saturation=nb.saturation_level(data, hdr),
+                               key=(fpath, round(float(fwhm), 2)) if fwhm else None, log=log)
+    except Exception as e:
+        log(f"  - {os.path.basename(fpath)}: neighbour correction failed ({e}) - aperture values kept")
+        return
+    targets = [refs[n] for n in names] + [tm, cm]
+    for m, r in zip(targets, res):
+        if m is None or r is None:
+            continue
+        m['flux_ap0'], m['err_ap0'] = m['flux'], m['err']
+        m['flux'], m['err'] = r['flux'], r['err']
+        m['nb_sub'] = r.get('sub', m['flux_ap0'] - r['flux'])
+        if 'contam' in r:
+            m['contam'] = r['contam']
 
 
 # ------------------------------------------------------------------ grouping

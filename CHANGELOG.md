@@ -4,6 +4,28 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.21] — 2026-12-19 — Light Curves: neighbouring stars (catalogue subtraction, PSF photometry)
+
+Changed files: `python/neighbours.py` (new), `python/time_series.py`, `python/faint_target.py`, `python/psf_phot.py`, `gui.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- **Neighbouring stars** (box in the Light Curves tab; calibrated mode; normal and faint-target runs; target, comparison and check stars alike):
+  - *Subtract catalogue neighbours*: catalogue stars (reference catalogue, light-curve band) within r_ap + 4 FWHM. Their light inside the aperture is subtracted: flux from the magnitude and the frame zero point, part inside the aperture from a Moffat profile (β = 3, measured FWHM). Neighbours > 5 mag fainter are ignored; 20 % of the subtracted light is added to the error.
+  - *PSF photometry*: empirical PSF per frame (cached per frame and FWHM). Cutouts around each star are fitted with the detected stars plus the catalogue neighbours at their catalogue positions; neighbours < 2 FWHM keep their catalogue flux. The flux is the aperture flux with all other stars subtracted. Target and check star are fixed at the position predicted from the comparison stars.
+  - Catalogue stars within 1 FWHM count as part of the star. WARNING when the target's centroid is > 1 FWHM from its catalogue position. Log line with the median correction; CSV column `nb_corr_mag` (normal run).
+- `psf_phot.psf_photometry`: new options `fixed` (keep positions) and `fixed_flux` (keep fluxes).
+- Test `test_neighbour_correction_catalogue_and_psf` (synthetic frame: target plus a neighbour at 1.2 FWHM).
+
+### Fixed
+- Faint target: WCS offset from the median of the comparison stars, then the weighted mean of those that agree. Comparison stars with wrong chart positions (two of V0464 Cep, 3–4 px off) put the target and check star 1.3 px off. The check star came out 0.3 mag too faint at 1.0 × FWHM.
+
+### Checked (V0464 Cep, MWT 13 Dec 2026)
+- Neighbours: V = 15.3 at 8.9″ and V = 17.4 at 3.8″ (FWHM 3.2″). The centroided run measured the 8.9″ star in B, V and R.
+- V: aperture 16.48–16.60 (faint, 1.5 × FWHM); catalogue 16.90–17.07; PSF 16.84–17.03. Check star within 0.03 mag.
+- R: catalogue and PSF within 0.02 mag. I: correction 0.01–0.02 mag.
+
+---
+
 ## [5.20.1] — 2026-12-19 — Light Curves auto-fill: stars found after the reports were moved
 
 Changed files: `gui.py`, `python/lc_autofill.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

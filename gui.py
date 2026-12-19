@@ -4786,6 +4786,54 @@ def run_config_gui(pipeline_callback=None):
     tk.Label(lf_ts_faint, text="x median FWHM (0 = radius from Settings)").grid(row=1, column=2, columnspan=2, sticky=tk.W, padx=2)
     tk.Label(lf_ts_faint, text="Upper limit when S/N <").grid(row=1, column=4, sticky=tk.E, padx=(15, 2))
     ttk.Entry(lf_ts_faint, textvariable=ts_faint_snr_var, width=5).grid(row=1, column=5, sticky=tk.W)
+    # v5.21: light of neighbouring stars (target, comparison and check stars alike)
+    lf_ts_nb = tk.LabelFrame(ts_container, text="Neighbouring Stars  (their light in the aperture - target, comparison and check stars)")
+    lf_ts_nb.pack(fill="x", padx=10, pady=5)
+    ts_nb_mode_var = tk.StringVar(value="none")
+    vars_dict["ts_neighbour_mode"] = (ts_nb_mode_var, str)
+    for _c, (_v, _t) in enumerate((("none", "Aperture only"),
+                                   ("catalogue", "Subtract catalogue neighbours (reference catalogue, light-curve band)"),
+                                   ("psf", "PSF photometry (as in Cluster CMD)"))):
+        ttk.Radiobutton(lf_ts_nb, text=_t, variable=ts_nb_mode_var, value=_v).grid(
+            row=0, column=_c, sticky=tk.W, padx=(10 if _c == 0 else 6, 2), pady=(3, 1))
+    tk.Label(lf_ts_nb, justify=tk.LEFT, fg="#555", font=("Arial", 8), wraplength=950,
+             text="Catalogue: the light of catalogue stars near each star that falls into the aperture (their magnitude, "
+                  "the frame's zero point, measured FWHM) is subtracted; 20 % of it is added to the error. PSF: all stars "
+                  "around each star are fitted with the frame's PSF; the flux is the light in the same aperture with all "
+                  "other stars subtracted, target and check star at the position predicted from the comparison stars. "
+                  "Both work with and without 'Faint target' (calibrated mode); the image is read for every frame.").grid(
+        row=1, column=0, columnspan=8, sticky=tk.W, padx=10, pady=(0, 4))
+    _ts_nb_field_cache = {}
+
+    def _ts_neighbour_opts(ra0, dec0, stars):
+        """v5.21: (mode, field stars in the band) for the neighbour correction; field from the reference
+        catalogue around the target, covering all comparison and check stars."""
+        mode = ts_nb_mode_var.get()
+        if mode not in ("catalogue", "psf"):
+            return "none", None
+        try:
+            r_ = max([np.hypot((float(s_['ra']) - ra0) * np.cos(np.radians(dec0)), float(s_['dec']) - dec0) * 60.0
+                      for s_ in stars if s_ and s_.get('ra') is not None] or [0.0]) + 1.5
+            cat_ = vars_dict["reference_catalog"][0].get()
+            band_ = ts_filter_var.get().upper()
+            k_ = (round(ra0, 4), round(dec0, 4), round(r_, 1), cat_, band_)
+            if k_ not in _ts_nb_field_cache:
+                from python.calibration import fetch_online_catalog
+                from python.neighbours import field_from_catalogue
+                rows_ = fetch_online_catalog(ra0, dec0, radius_arcmin=r_, catalog_name=cat_, verbose=False)
+                _ts_nb_field_cache[k_] = field_from_catalogue(rows_, band_)
+            field_ = _ts_nb_field_cache[k_]
+            print(f"Light Curves: neighbour correction ({mode}) with {len(field_)} {cat_} stars ({band_}) "
+                  f"within {r_:.1f}' of the target")
+            if mode == "catalogue" and not field_:
+                print("Light Curves: no catalogue stars - neighbour correction skipped")
+                return "none", None
+            return mode, field_
+        except Exception as e_:
+            print(f"Light Curves: field stars for the neighbour correction not available ({e_})"
+                  + (" - PSF photometry without catalogue neighbours" if mode == "psf" else " - correction skipped"))
+            return (mode, []) if mode == "psf" else ("none", None)
+
     # v5.6: combining frames is no longer tied to the faint-target option (own box below)
     lf_ts_comb = tk.LabelFrame(ts_container, text="Combine Frames  (fewer points with better accuracy - any run)")
     lf_ts_comb.pack(fill="x", padx=10, pady=5)
@@ -6200,8 +6248,10 @@ def run_config_gui(pipeline_callback=None):
         """v5.6: forced photometry (fixed position) of the given frames - faint-target method."""
         from python.faint_target import measure_frames
         prm = _faint_params()
+        nb_mode_, nb_field_ = _ts_neighbour_opts(ra_deg, dec_deg, list(resolved_ensemble) + [check_star_data])
         return measure_frames(
             files, {'ra': ra_deg, 'dec': dec_deg}, resolved_ensemble, check_star_data,
+            neighbour_mode=nb_mode_, field=nb_field_,
             aperture_radius=float(vars_dict["aperture_radius"][0].get()),
             annulus_inner=float(vars_dict["annulus_inner"][0].get()),
             annulus_outer=float(vars_dict["annulus_outer"][0].get()),
@@ -6218,8 +6268,10 @@ def run_config_gui(pipeline_callback=None):
                          stack_mode, sky_factor, update_prog):
         from python.faint_target import measure_frames, groups_consecutive
         prm = _faint_params()
+        nb_mode_, nb_field_ = _ts_neighbour_opts(tar_c.ra.deg, tar_c.dec.deg, list(resolved_ensemble) + [check_star_data])
         frames, info = measure_frames(
             files, {'ra': tar_c.ra.deg, 'dec': tar_c.dec.deg}, resolved_ensemble, check_star_data,
+            neighbour_mode=nb_mode_, field=nb_field_,
             aperture_radius=float(vars_dict["aperture_radius"][0].get()),
             annulus_inner=float(vars_dict["annulus_inner"][0].get()),
             annulus_outer=float(vars_dict["annulus_outer"][0].get()),
@@ -6824,8 +6876,12 @@ def run_config_gui(pipeline_callback=None):
                     ts_status_var.set(f"Failed: {msg}")
                 return
 
+            nb_mode_, nb_field_ = (_ts_neighbour_opts(tar_c.ra.deg, tar_c.dec.deg,
+                                                      list(resolved_ensemble) + [check_star_data])
+                                   if lc_mode == "calibrated" else ("none", None))
             results, msg = run_time_series_photometry(
                 files, target_ra=tar_c.ra.deg, target_dec=tar_c.dec.deg,
+                neighbour_mode=nb_mode_, field=nb_field_,
                 ensemble_stars=resolved_ensemble,
                 check_star=check_star_data,
                 target_bv=ts_target_bv_var.get(),

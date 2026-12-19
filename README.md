@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.20.1 — 2026-12-19  
+**Version:** 5.21 — 2026-12-19  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,11 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.21 (2026-12-19)
+
+- Light Curves, **neighbouring stars**: a star next to the target no longer adds its light. Choose *Subtract catalogue neighbours* (their catalogue light inside the aperture is removed) or *PSF photometry* (all stars fitted together, as in Cluster CMD), for target, comparison and check stars alike. V0464 Cep: V 17.0 instead of 16.5 (faint target) or 15.3 (centroid on the neighbour).
+- Faint target: the position no longer follows comparison stars with wrong chart positions (check star 0.3 mag too faint at a small aperture before).
 
 ## What's new in v5.20 (2026-12-19)
 

@@ -199,7 +199,7 @@ def _fit_star(st, D, W, xg, yg, x0, y0, flux, fixed=False, iters=4):
 
 
 def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detect_sigma=5.0,
-                   iterate=True, passes=3, epsf=None, phot_radius=None, refine_bkg=True, forced=False, log=print):
+                   iterate=True, passes=3, epsf=None, phot_radius=None, refine_bkg=True, forced=False, fixed=None, fixed_flux=None, log=print):
     """PSF photometry of the stars at (xs, ys) (0-based) in `data` (DAOPHOT/ALLSTAR-like):
     each star is fitted (flux, x, y) in a small box after the current models of all other stars are
     subtracted; `passes` passes over all stars (brightest first). With `iterate`, stars detected in the
@@ -212,7 +212,11 @@ def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detec
     refine_bkg (v5.19): after the first passes the background is corrected from the residual image on a fine
     mesh where that is significant (cluster cores, see refine_background), then all stars are fitted again.
     forced (v5.19): the input positions come from a stack (cosmics rejected there): stars found in the
-    residual image of this frame are added only in the crowded centre (where the background was corrected)."""
+    residual image of this frame are added only in the crowded centre (where the background was corrected).
+    fixed (v5.21): optional boolean array (one per input star) - these stars keep their input position, only
+    their flux is fitted (catalogue neighbours, a faint target at its predicted position).
+    fixed_flux (v5.21): optional array, finite values = flux kept fixed (not fitted; e.g. a close, faint catalogue
+    neighbour whose flux is known from its magnitude - a free fit would trade light with the star)."""
     t0 = time.time()
     data = np.asarray(data, dtype=float)
     ny, nx = data.shape
@@ -261,12 +265,17 @@ def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detec
     FM = np.zeros(len(X)); XM, YM = X.copy(), Y.copy()
     E = np.full(len(X), np.nan); Q = np.full(len(X), np.nan); NEW = np.zeros(len(X), bool)
     SATP = np.zeros(len(X), bool)
+    FIX = np.zeros(len(X), bool) if fixed is None else np.asarray(fixed, dtype=bool).copy()
+    FF = np.full(len(X), np.nan) if fixed_flux is None else np.asarray(fixed_flux, dtype=float).copy()
+    F = np.where(np.isfinite(FF), FF, F)
     for k in range(len(X)):
         add(k, +1)
 
     def run_passes(idx, npass):
         for p in range(npass):
             for k in idx[np.argsort(-F[idx])]:
+                if np.isfinite(FF[k]):
+                    continue                             # known flux: stays in the model as it is
                 x0_, x1_, y0_, y1_ = box(X[k], Y[k], hf)
                 if x1_ - x0_ < 3 or y1_ - y0_ < 3:
                     F[k] = np.nan
@@ -281,7 +290,7 @@ def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detec
                     F[k] = np.nan                                         # nothing left to fit
                     continue
                 xn, yn, fl, fe, q = _fit_star(st, D, W, xg, yg, X[k], Y[k], F[k] if np.isfinite(F[k]) else 1.0,
-                                              fixed=(p == 0 and npass > 1))
+                                              fixed=(p == 0 and npass > 1) or bool(FIX[k]))
                 if np.hypot(xn - xs_init[k], yn - ys_init[k]) > fwhm:   # ran away: keep start position
                     xn, yn, fl, fe, q = _fit_star(st, D, W, xg, yg, xs_init[k], ys_init[k], F[k], fixed=True)
                 X[k], Y[k], F[k], E[k], Q[k] = xn, yn, fl, fe, q
@@ -368,6 +377,7 @@ def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detec
                 F = np.concatenate((F, npk * 2 * np.pi * (fwhm / 2.355) ** 2))
                 E = np.concatenate((E, np.full(n_new, np.nan))); Q = np.concatenate((Q, np.full(n_new, np.nan)))
                 NEW = np.concatenate((NEW, np.ones(n_new, bool))); SATP = np.concatenate((SATP, np.zeros(n_new, bool)))
+                FIX = np.concatenate((FIX, np.zeros(n_new, bool))); FF = np.concatenate((FF, np.full(n_new, np.nan)))
                 FM = np.concatenate((FM, np.zeros(n_new))); XM = np.concatenate((XM, nxs)); YM = np.concatenate((YM, nys))
                 xs_init, ys_init = X.copy(), Y.copy()
                 for k in range(k0, len(X)):
