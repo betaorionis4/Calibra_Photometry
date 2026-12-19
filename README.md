@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.16 — 2026-12-13  
+**Version:** 5.20.1 — 2026-12-19  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,27 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.20 (2026-12-19)
+
+- v5.20.1: the stars are also found when the AAVSO files were moved out of the output folder. Calibra keeps its own record of the stars used and asks once for your reports folder. Rows of a previous variable are cleared.
+- Light Curves: when frames are loaded, the variable's name (FITS header or file name) and the comparison and check stars of its latest AAVSO submission are filled in (option in the *Target Star* box; extra folders to search, e.g. the AAVSO reports folder).
+- Multiband Analysis: the intermediate files go to `output/temp`; the output folder keeps only the submission file, the summary and the multiband plot.
+- [CMD handbook](docs/CMD_handbook.html): Figure 1 corrected - B−V = 0 is defined by Vega (an A0 star near 9 700 K), not by a spectrum with equal B and V flux.
+
+## What's new in v5.19 (2026-12-16)
+
+- Cluster CMD, **globular clusters**: new fit type *globular cluster*. It gives the **distance from the horizontal branch**, the **metallicity** (or the reddening) from the giant branch, and the **age** by the vertical method if the turn-off is reached. If it is not, the fit tells you how much longer to expose. M 15 from 4 × 60 s in B and V: 10.6 kpc (Gaia-based 10.7), [Fe/H] −2.40 (spectroscopic −2.37).
+- Crowded cores: PSF photometry refines the background from the residual image. Both bands are measured on one joint star list, with fainter stars confirmed in both stacks. M 2: core magnitudes now within 0.07 mag of ATLAS (before up to 0.97 mag too bright).
+- [CMD handbook](docs/CMD_handbook.html): new parts on globular clusters (how to measure distance, metallicity and age) and a walkthrough with M 15, including an annotated CMD.
+
+## What's new in v5.18 (2026-12-15)
+
+- Cluster CMD, **globular clusters**:
+  - The calibration can leave out the catalogue stars of the crowded core (*only beyond … arcmin*). A note says when the core stars deviate and from which radius the calibration is clean; before, they shifted the zero points of M 2 by 0.16 (V) and 0.25 mag (B).
+  - The selection has a minimum distance from the centre.
+- **Metal-poor isochrones** built in: PARSEC [M/H] −0.4 to −2.2, up to 12.6 Gyr, chosen next to the isochrone file.
+- MWT test, 4 × 60 s in B and V: M 2 and M 15 give clean giant branches and horizontal branches, and distances from the horizontal branch within 3 % of Gaia (12.0 and 11.0 kpc).
 
 ## What's new in v5.17.2 (2026-12-14)
 

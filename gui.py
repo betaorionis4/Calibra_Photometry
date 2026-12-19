@@ -2369,6 +2369,11 @@ def run_config_gui(pipeline_callback=None):
                 vars_dict['instrument_check'](list(files))      # v4.36
             except Exception:
                 pass
+            try:                                         # v5.20: target and comparison stars
+                fs_ = set(files)
+                vars_dict['ts_autofill_func']([f_ for f_ in loaded_files if f_['path'] in fs_])
+            except Exception as e_:
+                print(f"Light Curves: automatic target/comparison stars failed: {e_}")
 
     def on_load_dir():
         from tkinter import filedialog
@@ -2386,6 +2391,11 @@ def run_config_gui(pipeline_callback=None):
                 vars_dict['instrument_check'](list(files))      # v4.36
             except Exception:
                 pass
+            try:                                         # v5.20: target and comparison stars
+                fs_ = set(files)
+                vars_dict['ts_autofill_func']([f_ for f_ in loaded_files if f_['path'] in fs_])
+            except Exception as e_:
+                print(f"Light Curves: automatic target/comparison stars failed: {e_}")
 
     def on_remove_selected():
         # v4.15: remove the HIGHLIGHTED rows. Only if nothing is highlighted are the
@@ -5842,6 +5852,168 @@ def run_config_gui(pipeline_callback=None):
     ttk.Button(lf_ts_target, text="APASS DR10...", command=lambda: vars_dict['apass_dr10_dialog']()).grid(
         row=0, column=6, sticky=tk.W, padx=2)
     vars_dict['ts_target_fetch_func'] = on_fetch_target_ts
+
+    # v5.20: target and comparison stars from the loaded frames (last AAVSO submission of the variable)
+    ts_autofill_var = tk.BooleanVar(value=True)
+    vars_dict["ts_autofill"] = (ts_autofill_var, bool)
+    ts_autofill_dir_var = tk.StringVar(value="")
+    vars_dict["ts_autofill_dirs"] = (ts_autofill_dir_var, str)
+    ts_autofill_asked = {'done': False}            # v5.20.1: ask for the reports folder once per session
+    _af_row = ttk.Frame(lf_ts_target)
+    _af_row.grid(row=3, column=0, columnspan=8, sticky=tk.W, padx=10, pady=(2, 4))
+    ttk.Checkbutton(_af_row, text="When frames are loaded: variable from the header / file name, comparison and check "
+                                  "stars of its last AAVSO submission;  also search:", variable=ts_autofill_var).pack(side=tk.LEFT)
+    ttk.Entry(_af_row, textvariable=ts_autofill_dir_var, width=34).pack(side=tk.LEFT, padx=2)
+
+    def _af_browse():
+        from tkinter import filedialog
+        d_ = filedialog.askdirectory(title="Folder with your AAVSO submission files (searched with its subfolders)")
+        if d_:
+            old_ = [x for x in ts_autofill_dir_var.get().split(';') if x.strip()]
+            ts_autofill_dir_var.set(';'.join(old_ + [os.path.normpath(d_)]))
+    ttk.Button(_af_row, text="...", width=3, command=_af_browse).pack(side=tk.LEFT)
+    tk.Label(_af_row, text="(the output folder is always searched)", fg="#666",
+             font=("Arial", 8, "italic")).pack(side=tk.LEFT, padx=4)
+
+    def ts_autofill_from_files(files):
+        """v5.20: called after frames are loaded. If the frames belong to a variable observed before (an
+        AAVSO submission file or a stored AAVSO sequence exists), set it as target and fill the comparison
+        and check stars of its last submission from the stored sequence (no query to AAVSO)."""
+        if not ts_autofill_var.get() or not files:
+            return
+        import time as _time
+        from python import lc_autofill as la
+        from python import aavso_sequences as _aseq
+        name = la.target_from_files(files)
+        if not name:
+            return
+        cur = ts_target_name_var.get().strip()
+        if la.var_key(cur) == la.var_key(name) and any(ts_ref_filled(i) for i in range(TS_MAX_REFS)):
+            # same variable, rows already filled: keep them - unless they are stars of another field
+            # (v5.20.1: none of the row names in the stored AAVSO sequence of this variable)
+            st0_ = _aseq.load(name) or _aseq.load(cur)
+            rows_ = {vars_dict[f"ts_ref_{i}_name"][0].get().strip() for i in range(TS_MAX_REFS) if ts_ref_filled(i)}
+            if not st0_ or rows_ & {s_.get('auid') for s_ in st0_.get('stars', [])}:
+                return
+        def _search():
+            folders_ = [paths.OUTPUT_DIR] + [x.strip() for x in ts_autofill_dir_var.get().split(';') if x.strip()]
+            try:
+                s_ = la.find_last_submission(name, folders_)
+            except Exception as e_:
+                print(f"Light Curves: search for earlier AAVSO submissions failed: {e_}")
+                s_ = None
+            # v5.20.1: Calibra's own record of the stars used (survives moving the report files)
+            r_ = la.last_use(os.path.join(paths.CACHE_DIR, "lc_star_history.json"), name)
+            return max((x for x in (s_, r_) if x), key=lambda x: x['mtime'], default=None)
+        sub = _search()
+        names_ = [n_ for n_ in ((sub or {}).get('name'), name) if n_]
+        stored = next((d_ for d_ in (_aseq.load(n_) for n_ in names_) if d_), None)
+        if not sub and not stored:
+            return                                   # not observed before: leave the tab as it is
+        if not sub and not ts_autofill_dir_var.get().strip() and not ts_autofill_asked['done']:
+            # v5.20.1: reports moved out of the output folder - ask once for the folder that holds them
+            ts_autofill_asked['done'] = True
+            if messagebox.askyesno(
+                    "Earlier AAVSO submissions",
+                    f"{name} has a stored AAVSO sequence, but no earlier AAVSO submission file of it was found "
+                    f"in the output folder.\n\nDo you keep your AAVSO reports in another folder? Choose it now "
+                    f"(it is searched with its subfolders and saved in the box 'Target Star', 'also search:')."):
+                from tkinter import filedialog
+                d_ = filedialog.askdirectory(title="Folder with your AAVSO submission files (searched with its subfolders)")
+                if d_:
+                    ts_autofill_dir_var.set(os.path.normpath(d_))
+                    sub = _search()
+        tname = (sub or {}).get('name') or (stored or {}).get('target') or name
+        changed = la.var_key(cur) != la.var_key(tname)
+        ts_target_name_var.set(tname)
+        ts_target_mode_var.set("name")
+        try:
+            on_fetch_target_ts()
+        except Exception as e_:
+            print(f"Light Curves: target {tname} not resolved: {e_}")
+
+        def _clear_rows():                           # the stars of the previous variable must not stay
+            ts_check_star_idx_var.set(-1)
+            for i in range(TS_MAX_REFS):
+                ts_ref_set(i, _TS_REF_EMPTY)
+            ts_ref_count_var.set(TS_DEFAULT_REFS)
+        if not sub:
+            if changed:
+                _clear_rows()
+            msg = (f"Frames of {tname}: target set" + (", rows of the previous star cleared" if changed else "")
+                   + ". No earlier AAVSO submission found (output folder"
+                   + (f", {ts_autofill_dir_var.get()}" if ts_autofill_dir_var.get().strip() else "")
+                   + "); a stored AAVSO sequence exists - 'Get AAVSO Ref Stars' picks the stars without a query to AAVSO.")
+            ts_status_var.set(msg)
+            print("Light Curves: " + msg)
+            return
+        band = ts_filter_var.get().upper()
+        ens, chk = la.comparison_stars(sub, band)
+        when_ = _time.strftime('%Y-%m-%d', _time.localtime(sub['mtime']))
+        if not stored:
+            if changed:
+                _clear_rows()
+            msg = (f"Frames of {tname}: target set. Last submission {os.path.basename(sub['path'])} ({when_}) "
+                   f"used {len(ens)} comparison stars and check {chk or '-'}, but the AAVSO sequence is not "
+                   f"stored - press 'Get AAVSO Ref Stars' and select {', '.join(ens + ([chk] if chk else []))}.")
+            ts_status_var.set(msg)
+            print("Light Curves: " + msg)
+            return
+        cat_name = vars_dict["reference_catalog"][0].get()
+        src_ = vars_dict.get("aavso_import_source")
+        use_catalog = bool(src_) and src_[0].get() == "catalog"
+        stars = stored['stars']
+        if use_catalog and (stored.get('catalog') != cat_name or not all('cat_match' in s_ for s_ in stars)):
+            try:
+                aavso_crossmatch(stars, cat_name, float(stored.get('fov_arcmin', 45.0)))
+                _aseq.update_crossmatch(stored['target'], stars, cat_name)
+            except Exception as e_:
+                print(f"Light Curves: cross-match of the stored sequence failed: {e_}")
+        by_ = {s_['auid']: s_ for s_ in stars}
+        from astropy.coordinates import SkyCoord
+        import astropy.units as u
+
+        def fill(i, st_):
+            bv_ = aavso_band_values(st_, band, use_catalog, cat_name)
+            if bv_ is None:
+                return False
+            m_, col_, lab_ = bv_
+            c_ = SkyCoord(ra=st_['ra'] * u.deg, dec=st_['dec'] * u.deg)
+            ts_ref_set(i, {'name': st_['auid'], 'mag': m_, 'bv': col_, 'ra': st_['ra'], 'dec': st_['dec'],
+                           'has_manual': True, 'use': True,
+                           'coord_label': f"({c_.ra.to_string(unit='hour', sep=':', precision=1)}, "
+                                          f"{c_.dec.to_string(unit='degree', sep=':', precision=1, alwayssign=True)}) [{lab_}]"})
+            return True
+        ts_check_star_idx_var.set(-1)
+        for i in range(TS_MAX_REFS):
+            ts_ref_set(i, _TS_REF_EMPTY)
+        n, missing = 0, []
+        for a_ in ens:
+            if n >= TS_MAX_REFS - (1 if chk else 0):
+                break
+            if a_ in by_ and fill(n, by_[a_]):
+                n += 1
+            else:
+                missing.append(a_)
+        chk_ok = False
+        if chk and chk in by_ and n < TS_MAX_REFS and fill(n, by_[chk]):
+            vars_dict[f"ts_ref_{n}_use"][0].set(False)
+            ts_check_star_idx_var.set(n)
+            chk_ok = True
+            n += 1
+        elif chk:
+            missing.append(chk)
+        ts_ref_count_var.set(max(TS_DEFAULT_REFS, n))
+        ts_ref_show_at_least(n)
+        ts_refs_band_var.set(band)
+        tidy_numbers()
+        msg = (f"Frames of {tname}" + (" (new target)" if changed else "") + f": {n - chk_ok} comparison stars"
+               + (f" and check star {chk}" if chk_ok else "") + f" of the last AAVSO submission "
+               f"{os.path.basename(sub['path'])} ({when_}), {band} values from the stored sequence"
+               + (f"; not in the stored sequence or without a {band} value: {', '.join(missing)}" if missing else "") + ".")
+        ts_status_var.set(msg)
+        print("Light Curves: " + msg)
+    vars_dict['ts_autofill_func'] = ts_autofill_from_files
     
     ttk.Radiobutton(lf_ts_target, text="Manual RA/Dec", variable=ts_target_mode_var, value="manual").grid(row=1, column=0, sticky=tk.W, padx=10, pady=5)
     ts_target_ra_var = tk.StringVar(value="14:34:00")
@@ -6227,6 +6399,11 @@ def run_config_gui(pipeline_callback=None):
         st['groups'] = sorted(out, key=lambda g: g['idx'][0])
         comb_publish(st)
 
+    ts_out_dir = {'dir': None}          # v5.20: a multiband run writes its intermediate files to output/temp
+
+    def _ts_outdir():
+        return ts_out_dir['dir'] or paths.OUTPUT_DIR
+
     def ts_publish(results, lc_mode, resolved_ensemble, check_star_data, faint=None):
         """v4.44: write CSV / AAVSO report / plot and fill table + summary for a finished light curve
         (normal run, or faint-target run / re-combination; `faint` = dict with info for the summary)."""
@@ -6249,9 +6426,9 @@ def run_config_gui(pipeline_callback=None):
             night = date_label([r['jd'] for r in results])
         except Exception:
             night = "nodate"
-        out_csv = os.path.join(paths.OUTPUT_DIR, f"light_curve_{base_name}{suffix}_{night}.csv")
-        out_aavso = os.path.join(paths.OUTPUT_DIR, f"aavso_{base_name}{faint.get('suffix', '_faint') if faint else ''}_{night}.txt")
-        out_plot = os.path.join(paths.OUTPUT_DIR, f"plot_{base_name}{suffix}_{night}.png")
+        out_csv = os.path.join(_ts_outdir(), f"light_curve_{base_name}{suffix}_{night}.csv")
+        out_aavso = os.path.join(_ts_outdir(), f"aavso_{base_name}{faint.get('suffix', '_faint') if faint else ''}_{night}.txt")
+        out_plot = os.path.join(_ts_outdir(), f"plot_{base_name}{suffix}_{night}.png")
         vars_dict["ts_last_csv_path"] = os.path.abspath(out_csv)   # v4.21: for Period Analysis
         if lc_mode == "calibrated":
             vars_dict["ts_last_report_path"] = os.path.abspath(out_aavso)
@@ -6326,6 +6503,13 @@ def run_config_gui(pipeline_callback=None):
                               comments=report_comments,
                               notes=report_notes,
                               chart=ts_chart_var.get())
+            try:                                         # v5.20.1: own record of the stars used
+                from python import lc_autofill as _la
+                _la.record_use(os.path.join(paths.CACHE_DIR, "lc_star_history.json"), ts_target_name_var.get(),
+                               ts_filter_var.get(), [s_['name'] for s_ in resolved_ensemble],
+                               check_star_data['name'] if check_star_data else '', os.path.abspath(out_aavso))
+            except Exception as e_:
+                print(f"Light Curves: stars used not recorded ({e_})")
 
             # Calculate Stats for Check Star & Reference Stars
             check_mags = [r['check_mag'] for r in results if isinstance(r.get('check_mag'), (int, float)) and not np.isnan(r['check_mag'])]
@@ -6457,6 +6641,8 @@ def run_config_gui(pipeline_callback=None):
 
     def on_run_ts(on_done=None):
         '''v5.9: on_done(ok) is called (in the Tk thread) when the run has finished or could not start.'''
+        if on_done is None:                  # v5.20: a normal run writes to the output folder (not output/temp)
+            ts_out_dir['dir'] = None
         started = _on_run_ts_impl(on_done)
         if not started and on_done:
             on_done(False)
@@ -6748,6 +6934,10 @@ def run_config_gui(pipeline_callback=None):
                  'group': group, 'pairs': pairs, 'counts': counts, 'faint': {}, 'faint_redo': None,
                  'faint_was': bool(ts_faint_var.get())}
         cancel_event.clear()
+        # v5.20: everything except the three multiband files (submission, plot, summary) goes to output/temp
+        tmp_dir = paths.output('temp')
+        os.makedirs(tmp_dir, exist_ok=True)
+        ts_out_dir['dir'] = tmp_dir
 
         def next_band():
             if state['i'] >= len(bands) or cancel_event.is_set():
@@ -6806,13 +6996,15 @@ def run_config_gui(pipeline_callback=None):
         def finish():
             import re
             from python import two_band as tb
+            ts_out_dir['dir'] = None
             try:
                 ts_filter_var.set(state['orig'])
             except tk.TclError:
                 pass
             target = ts_target_name_var.get().strip() or 'target'
             setup_ = vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else ""
-            lines = [f"Multiband analysis of {target} - Calibra {APP_VERSION}", ""]
+            lines = [f"Multiband analysis of {target} - Calibra {APP_VERSION}",
+                     f"Single-band light curves and two-band files: {tmp_dir}", ""]
             for b in bands:
                 if b in state['csv']:
                     try:
@@ -6843,12 +7035,12 @@ def run_config_gui(pipeline_callback=None):
                 lines.append("")
                 try:
                     res = tb.solve(tb.read_lc(state['csv'][a_]), tb.read_lc(state['csv'][b_]), setup=setup_, window=0.5)
-                    files_ = tb.write(res, paths.OUTPUT_DIR, target)
-                    rep_ = tb.aavso_reports(res, paths.OUTPUT_DIR, target, ts_obs_var.get(), APP_VERSION)
-                    png_ = tb.save_plot(res, target, paths.OUTPUT_DIR)
+                    files_ = tb.write(res, tmp_dir, target)
+                    rep_ = tb.aavso_reports(res, tmp_dir, target, ts_obs_var.get(), APP_VERSION)
+                    png_ = tb.save_plot(res, target, tmp_dir)
                     results[(a_, b_)] = res
                     lines += tb.summary_lines(res)
-                    lines += [f"  files: " + ", ".join(os.path.basename(x) for x in list(files_.values()) + list(rep_.values()) + [png_])]
+                    lines += [f"  files (in output/temp): " + ", ".join(os.path.basename(x) for x in list(files_.values()) + list(rep_.values()) + [png_])]
                 except Exception as e_:
                     lines.append(f"Two-band {a_}+{b_} not possible: {e_}")
             # recommended version per band: the pair with the smallest colour error

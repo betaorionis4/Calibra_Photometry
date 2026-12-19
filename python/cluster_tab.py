@@ -63,10 +63,14 @@ def build(parent, root, vars_dict, hooks):
     smallap_var = V("cmd_small_aperture", True, bool); smallfac_var = V("cmd_small_aperture_factor", "1.2")
     method_var = V("cmd_phot_method", "aperture")
     stackeq_var = V("cmd_stack_equal", True, bool)
+    joint_var = V("cmd_joint_list", True, bool)          # v5.19: one star list for both bands
+    conf_var = V("cmd_confirm_sigma", "")                # v5.19: fainter detections confirmed in both bands
     magband_var = V("cmd_mag_band", "red")
     mmin_var = V("cmd_mag_min", ""); mmax_var = V("cmd_mag_max", "")
     cmin_var = V("cmd_col_min", ""); cmax_var = V("cmd_col_max", "")
     emax_var = V("cmd_err_max", "0.10"); rmax_var = V("cmd_r_max", "")
+    rmin_var = V("cmd_r_min", "")                        # v5.18: leave the core out of the diagram
+    calr_var = V("cmd_cal_r_min", "")                    # v5.18: calibration stars only beyond this radius
     nosat_var = V("cmd_no_sat", True, bool); noblend_var = V("cmd_no_blend", True, bool)
     memonly_var = V("cmd_members_only", False, bool); pmin_var = V("cmd_prob_min", "0.5")
     showrem_var = V("cmd_show_removed", True, bool); err_bars_var = V("cmd_error_bars", False, bool)
@@ -80,6 +84,9 @@ def build(parent, root, vars_dict, hooks):
     iso_on_var = V("cmd_iso_on", False, bool)           # v5.16: isochrone overlay and age
     iso_fit_var = V("cmd_iso_fit", True, bool); iso_age_var = V("cmd_iso_age", "")
     iso_file_var = V("cmd_iso_file", "")
+    iso_mh_var = V("cmd_iso_mh", "0.0 (solar)")
+    fitkind_var = V("cmd_fit_kind", "ms")                # v5.19: 'ms' main sequence, 'gc' globular cluster
+    gcfeh_var = V("cmd_gc_feh", ""); gcvhb_var = V("cmd_gc_vhb", "")          # v5.19: fixed [Fe/H], HB level
     status_var = tk.StringVar(value="Add frames (two bands), set the area and press 'Measure and plot'.")
 
     def log(msg):
@@ -199,7 +206,11 @@ def build(parent, root, vars_dict, hooks):
     lab(3, 4, "Detection (sigma):")
     ttk.Entry(g, textvariable=sig_var, width=6).grid(row=3, column=5, sticky="w")
     lab(3, 6, "Calib. stars max error:")
-    ttk.Entry(g, textvariable=calerr_var, width=6).grid(row=3, column=7, sticky="w")
+    ce = tk.Frame(g, bg=BG); ce.grid(row=3, column=7, columnspan=3, sticky="w")
+    ttk.Entry(ce, textvariable=calerr_var, width=6).pack(side="left")
+    tk.Label(ce, text="  only beyond (arcmin):", bg=BG).pack(side="left")      # v5.18
+    ttk.Entry(ce, textvariable=calr_var, width=5).pack(side="left", padx=2)
+    tk.Label(ce, text="(globular clusters: core out)", bg=BG, fg="#666").pack(side="left")
     lab(4, 0, "Photometry:")
     sa = tk.Frame(g, bg=BG); sa.grid(row=4, column=1, columnspan=7, sticky="w", pady=(2, 0))
     ttk.Radiobutton(sa, text="aperture", value="aperture", variable=method_var).pack(side="left")
@@ -211,9 +222,15 @@ def build(parent, root, vars_dict, hooks):
     ttk.Checkbutton(g, text="series: frames with the same exposure time are summed (stars detected on the stack, "
                             "signal of all frames weighted)", variable=stackeq_var).grid(
         row=5, column=1, columnspan=7, sticky="w")
+    jl = tk.Frame(g, bg=BG); jl.grid(row=6, column=1, columnspan=8, sticky="w")
+    ttk.Checkbutton(jl, text="one star list for both bands (every star found in one stack is measured in both)",
+                    variable=joint_var).pack(side="left")
+    tk.Label(jl, text="   fainter, if found in both stacks, down to (sigma):", bg=BG).pack(side="left")
+    ttk.Entry(jl, textvariable=conf_var, width=5).pack(side="left", padx=2)
+    tk.Label(jl, text="(e.g. 3; empty = off)", bg=BG, fg="#666").pack(side="left")
     tk.Label(f2, bg=BG, fg="#666", font=("Segoe UI", 8), justify="left", wraplength=980,
              text="PSF: an empirical PSF from isolated stars of each frame is fitted to every star with all "
-                  "neighbours subtracted, on a smooth background map (for globular clusters and dense cores; "
+                  "neighbours subtracted, on a smooth background map, refined from the residual image where the unresolved light of a cluster core rises (v5.19; for globular clusters and dense cores; "
                   "slower, needs >= 5 isolated bright stars per frame, falls back to the aperture otherwise). "
                   "Aperture = 'FWHM factor' x FWHM of each frame (Settings, Camera & Photometry), gain and "
                   "saturation from Settings; the small aperture (1-1.5 FWHM) takes less light from neighbours and "
@@ -222,8 +239,12 @@ def build(parent, root, vars_dict, hooks):
                   "'close pair' (not used for the calibration). "
                   "Series: frames of one band with the same exposure time are stacked (WCS-aligned) for the "
                   "detection, every frame is measured at the stack positions and the signal is summed with "
-                  "inverse-variance weights (transparency changes corrected), so stars below the single-frame "
+                  "frame weights (noise level; transparency changes corrected), so stars below the single-frame "
                   "limit are measured too. "
+                  "One star list (v5.19, with series): the detections of the stacks of both bands are merged and "
+                  "every star is measured in both bands - a faint red giant found only in V gets its B magnitude "
+                  "(M 2: 30-40 % more stars with B-V errors < 0.2). Fainter detections down to the given sigma are "
+                  "added only if both stacks show them (noise rarely coincides; 3 sigma alone gives mostly noise). "
                   "Groups of different exposure times are combined (offset to the deepest, weighted mean). The circle "
                   "should contain enough catalogue stars for the zero points.").pack(
         anchor="w", padx=8)
@@ -354,6 +375,10 @@ def build(parent, root, vars_dict, hooks):
             calerr = float(calerr_var.get())
         except ValueError:
             calerr = 0.05
+        try:
+            cal_rmin = float(calr_var.get().replace(',', '.')) if calr_var.get().strip() else None
+        except ValueError:
+            cal_rmin = None
         setup = ''
         try:
             setup = hooks['setup']() or ''
@@ -372,8 +397,13 @@ def build(parent, root, vars_dict, hooks):
                 for p in files:
                     groups.setdefault((st['bands'].get(p), round(cc.frame_exptime(p), 3)), []).append(p)
                 done_n = 0
+                try:
+                    conf_sig = float(conf_var.get().replace(',', '.')) if conf_var.get().strip() else None
+                except ValueError:
+                    conf_sig = None
+                # detection on the stacks first (all groups), then optionally one joint list (v5.19)
+                dets = {}
                 for (gb, gt), grp in groups.items():
-                    pos = None
                     if stackeq_var.get() and len(grp) >= 2:
                         ui(status_var.set, f"Stacking {len(grp)} x {gt:g} s {gb} for the detection...")
                         try:
@@ -383,8 +413,40 @@ def build(parent, root, vars_dict, hooks):
                             det = None
                             log(f"  stack of {len(grp)} x {gt:g} s {gb} not possible ({e}) - frames one by one")
                         if det is not None and len(det[0]):
-                            pos = (det[0], det[1])
+                            dets[(gb, gt)] = det
                             log(f"  {len(grp)} x {gt:g} s {gb}: {det[2]['n_stars']} stars detected on the stack")
+                joint = None
+                if joint_var.get() and len({k[0] for k in dets}) == 2:
+                    order = sorted(dets, key=lambda k: (k[0] != b2, -k[1]))      # magnitude band, longest first
+                    confirm, sep = None, 6.0
+                    if conf_sig and conf_sig < prm['detect_sigma']:
+                        ui(status_var.set, f"Detections down to {conf_sig:g} sigma in both bands...")
+                        best = {}
+                        for k in order:
+                            best.setdefault(k[0], k)
+                        lo = {}
+                        for b_, k in best.items():
+                            try:
+                                lo[b_] = cc.stack_detect(groups[k], ra0, dec0, R, detect_sigma=conf_sig,
+                                                         detect_fwhm=prm['detect_fwhm'], log=log)
+                            except Exception:
+                                lo[b_] = None
+                        if all(lo.get(b_) is not None for b_ in (b1, b2)):
+                            confirm = [(lo[b1][0], lo[b1][1]), (lo[b2][0], lo[b2][1])]
+                            i2 = lo[b2][2]
+                            if i2.get('fwhm') and i2.get('scale'):
+                                sep = 2.0 * i2['fwhm'] * i2['scale']
+                    jra, jde, jinfo = cc.joint_positions([(dets[k][0], dets[k][1]) for k in order], ra0, dec0,
+                                                         confirm=confirm, sep_arcsec=sep)
+                    joint = (jra, jde)
+                    log(f"  one star list for both bands: {jinfo['n_union']} stars (stacks: "
+                        + ", ".join(f"{k[0]} {n}" for k, n in zip(order, jinfo['n_in'])) + ")"
+                        + (f" + {jinfo['n_confirmed']} fainter ones found in both stacks down to {conf_sig:g} sigma"
+                           if confirm is not None else ""))
+                for (gb, gt), grp in groups.items():
+                    pos = None
+                    if (gb, gt) in dets:
+                        pos = joint if joint is not None else (dets[(gb, gt)][0], dets[(gb, gt)][1])
                     ms = []
                     for p in grp:
                         done_n += 1
@@ -419,7 +481,7 @@ def build(parent, root, vars_dict, hooks):
                         coeffs = (t1, t2)
                         if note:
                             notes.append(note)
-                info = cc.calibrate(stars, b1, b2, mode=mode, coeffs=coeffs, err_max=calerr, log=log)
+                info = cc.calibrate(stars, b1, b2, mode=mode, coeffs=coeffs, err_max=calerr, r_min=cal_rmin, log=log)
                 info['notes'] = notes + info['notes']
                 info.update(catalogue=cat or 'none', setup=setup if info['mode'] == 'setup' else '',
                             ra0=ra0, dec0=dec0, radius=R, n_frames={b: sum(f.get('n_frames', 1) for f in frames[b]) for b in (b1, b2)},
@@ -428,7 +490,7 @@ def build(parent, root, vars_dict, hooks):
                             apcorr={b: [round(f['apcorr'], 3) for f in frames[b] if f.get('n_apcorr')]
                                     for b in (b1, b2)},
                             n_close=sum(1 for s_ in stars if s_['blend']),
-                            n_psf=sum(1 for b in (b1, b2) for f in frames[b] if f.get('method') == 'psf'),
+                            n_psf=sum(f.get('n_frames', 1) for b in (b1, b2) for f in frames[b] if f.get('method') == 'psf'),
                             nn_px={b: round(float(np.median([f['nn_median_px'] for f in frames[b]])), 1)
                                    for b in (b1, b2)})
                 if st['members']:
@@ -466,8 +528,11 @@ def build(parent, root, vars_dict, hooks):
     cl(0, 4, "Colour from:"); ttk.Entry(c3, textvariable=cmin_var, width=7).grid(row=0, column=5, sticky="w")
     cl(0, 6, "to:"); ttk.Entry(c3, textvariable=cmax_var, width=7).grid(row=0, column=7, sticky="w")
     cl(1, 0, "Max colour error:"); ttk.Entry(c3, textvariable=emax_var, width=7).grid(row=1, column=1, sticky="w")
-    cl(1, 2, "Max distance (arcmin):"); ttk.Entry(c3, textvariable=rmax_var, width=7).grid(row=1, column=3,
-                                                                                          sticky="w")
+    cl(1, 2, "Distance (arcmin) from:")                 # v5.18: min distance leaves a crowded core out
+    dr = tk.Frame(c3, bg=BG); dr.grid(row=1, column=3, sticky="w")
+    ttk.Entry(dr, textvariable=rmin_var, width=5).pack(side="left")
+    tk.Label(dr, text=" to ", bg=BG).pack(side="left")
+    ttk.Entry(dr, textvariable=rmax_var, width=5).pack(side="left")
     ttk.Checkbutton(c3, text="without saturated", variable=nosat_var).grid(row=1, column=4, columnspan=2, sticky="w",
                                                                           padx=8)
     ttk.Checkbutton(c3, text="without close pairs", variable=noblend_var).grid(row=1, column=6, columnspan=2, sticky="w")
@@ -556,9 +621,19 @@ def build(parent, root, vars_dict, hooks):
     mcl_cb.bind("<Return>", lambda e: remark())
 
     # ------------------------------------------------------------------ 5. main-sequence fit (v5.11)
-    f5 = tk.LabelFrame(box, text="4. Main-sequence fit: reddening, distance, absolute magnitudes, spectral classes",
-                       bg=BG, font=HEAD, fg="#1a3a5f")
+    f5 = tk.LabelFrame(box, text="4. Fit: main sequence (open clusters) or horizontal + giant branch (globular "
+                                 "clusters) - reddening, distance, age", bg=BG, font=HEAD, fg="#1a3a5f")
     f5.pack(fill="x", pady=4)
+    gk = tk.Frame(f5, bg=BG); gk.pack(fill="x", padx=8, pady=(4, 0))
+    tk.Label(gk, text="Fit type:", bg=BG).pack(side="left", padx=(0, 4))
+    ttk.Radiobutton(gk, text="main sequence", value="ms", variable=fitkind_var).pack(side="left")
+    ttk.Radiobutton(gk, text="globular cluster (HB + giant branch, B-V):", value="gc",
+                    variable=fitkind_var).pack(side="left", padx=(10, 2))
+    tk.Label(gk, text="[Fe/H] fixed =", bg=BG).pack(side="left")
+    ttk.Entry(gk, textvariable=gcfeh_var, width=6).pack(side="left", padx=2)
+    tk.Label(gk, text=" HB level V =", bg=BG).pack(side="left")
+    ttk.Entry(gk, textvariable=gcvhb_var, width=6).pack(side="left", padx=2)
+    tk.Label(gk, text="(empty: from the giant branch / automatic)", bg=BG, fg="#666").pack(side="left")
     g5 = tk.Frame(f5, bg=BG); g5.pack(fill="x", padx=8, pady=4)
     tk.Label(g5, text="Reddening:", bg=BG).grid(row=0, column=0, sticky="e", padx=(0, 4))
     ttk.Radiobutton(g5, text="fit E(B-V)", variable=efit_var, value=True).grid(row=0, column=1, sticky="w")
@@ -595,7 +670,10 @@ def build(parent, root, vars_dict, hooks):
     ttk.Radiobutton(ir, text="fit age", variable=iso_fit_var, value=True).pack(side="left", padx=(10, 0))
     ttk.Radiobutton(ir, text="fixed age (Myr) =", variable=iso_fit_var, value=False).pack(side="left", padx=(8, 2))
     ttk.Entry(ir, textvariable=iso_age_var, width=7).pack(side="left")
-    tk.Label(ir, text="  isochrones: PARSEC solar, or file:", bg=BG).pack(side="left")
+    tk.Label(ir, text="  PARSEC [M/H]:", bg=BG).pack(side="left")                 # v5.18
+    ttk.Combobox(ir, textvariable=iso_mh_var, width=10, state="readonly",
+                 values=[("0.0 (solar)" if m == 0 else f"{m:+.1f}") for m in cc.builtin_metallicities()]).pack(side="left")
+    tk.Label(ir, text=" or file:", bg=BG).pack(side="left")
     ttk.Entry(ir, textvariable=iso_file_var, width=26).pack(side="left", padx=2)
 
     def browse_iso():
@@ -625,8 +703,14 @@ def build(parent, root, vars_dict, hooks):
                   "with PARSEC isochrones of 1 Myr - 11 Gyr; the age with the smallest summed distance (outliers "
                   "capped) is the cluster age, shown as green line (dotted: +-0.1 dex) with its turn-off. Include the "
                   "turn-off and the giants (members only, no magnitude cut at the top). The age is also given for "
-                  "E(B-V) +- its error - reddening and age are coupled. Built-in isochrones are solar; for other "
-                  "metallicities load a CMD 3.x table (stev.oapd.inaf.it/cmd, UBVRI).").pack(anchor="w", padx=8)
+                  "E(B-V) +- its error - reddening and age are coupled. Built-in isochrones (v5.18): solar (1 Myr - 11 Gyr) "
+                  "and [M/H] -0.4 to -2.2 (1 - 12.6 Gyr, scaled-solar; for alpha-enhanced globular clusters take "
+                  "[M/H] ~ [Fe/H] + 0.2); other sets: a CMD 3.x table (stev.oapd.inaf.it/cmd, UBVRI) as file. "
+                  "Globular cluster (v5.19): the horizontal branch gives the distance (M_V(HB) = 0.16 [Fe/H] + 0.84), "
+                  "the red-giant branch compared with the built-in metal-poor isochrones gives [Fe/H] (with E(B-V) "
+                  "fixed) or E(B-V) (with [Fe/H] fixed); with both free the slope of the giant branch decides (weak). "
+                  "The age needs the turn-off (~3.5 mag below the HB); if it is not reached, the expected turn-off "
+                  "and the exposure needed are given. Select the stars outside the core (Distance from).").pack(anchor="w", padx=8)
     fit_txt.pack(fill="x", padx=8, pady=(2, 8))
 
     def do_fit(show_errors=True):
@@ -639,6 +723,35 @@ def build(parent, root, vars_dict, hooks):
             fit_txt.delete('1.0', 'end')
             fit_txt.insert('end', "Not calibrated (instrumental magnitudes) - a main-sequence fit needs a catalogue.")
             return None
+        if fitkind_var.get() == 'gc':                   # v5.19: globular-cluster fit
+            try:
+                ef = None if efit_var.get() else float(efix_var.get().replace(',', '.'))
+                fe = float(gcfeh_var.get().replace(',', '.').replace('\u2212', '-')) if gcfeh_var.get().strip() else None
+                vh = float(gcvhb_var.get().replace(',', '.')) if gcvhb_var.get().strip() else None
+                key = ('gc', id(st['stars']), np.asarray(st['mask'], bool).tobytes(), ef, fe, vh)
+                cache = st.setdefault('fit_cache', {})
+                if cache.get('_stars') is not st['stars']:
+                    cache.clear(); cache['_stars'] = st['stars']
+                fields = ('C0', 'M_abs', 'eM_abs', 'spt', 'ms_res', 'fit_used', 'hb')
+                if key in cache:
+                    fit, vals = cache[key]
+                    for s_, v_ in zip(st['stars'], vals):
+                        s_.update(v_)
+                else:
+                    from python import globular_fit as gf
+                    fit = gf.fit_globular(st['stars'], st['mask'], i['band1'], i['band2'],
+                                          i['band1'] if magband_var.get() == 'blue' else i['band2'],
+                                          E_fixed=ef, feh_fixed=fe, v_hb=vh)
+                    cache[key] = (fit, [{k: s_.get(k) for k in fields if k in s_} for s_ in st['stars']])
+            except Exception as e:
+                fit_txt.delete('1.0', 'end')
+                fit_txt.insert('end', f"Globular-cluster fit not possible: {e}")
+                return None
+            st['fit'] = fit
+            st['plx'] = None
+            fit_txt.delete('1.0', 'end')
+            fit_txt.insert('end', "\n".join(cc.fit_lines(fit, st['stars'], st['mask'], None, name_var.get().strip())))
+            return fit
         try:
             ef = None
             if not efit_var.get():
@@ -673,9 +786,10 @@ def build(parent, root, vars_dict, hooks):
             try:
                 age_fixed = None if iso_fit_var.get() else float(iso_age_var.get().replace(',', '.'))
                 ifile = iso_file_var.get().strip() or None
-                ikey = key + (age_fixed, ifile)
+                imh = None if ifile else cc.parse_mh(iso_mh_var.get())
+                ikey = key + (age_fixed, ifile, imh)
                 if ikey not in cache:
-                    isos = cc.read_isochrones(ifile)
+                    isos = cc.read_isochrones(ifile, mh=imh)
                     alts = []
                     if age_fixed is None and ef is None and fit.get('eE_BV', 0) > 0:
                         for e_ in (fit['E_BV'] - fit['eE_BV'], fit['E_BV'] + fit['eE_BV']):
@@ -714,9 +828,10 @@ def build(parent, root, vars_dict, hooks):
 
     def save_fit_csv():
         if not st.get('fit'):
-            messagebox.showinfo("Cluster CMD", "Fit the main sequence first.")
+            messagebox.showinfo("Cluster CMD", "Fit first.")
             return
-        p = filedialog.asksaveasfilename(parent=root, initialfile=os.path.basename(out_base()) + "_msfit.csv",
+        p = filedialog.asksaveasfilename(parent=root, initialfile=os.path.basename(out_base()) + ("_gcfit.csv" if st['fit'].get('kind') == 'gc'
+                                                                              else "_msfit.csv"),
                                          initialdir=os.path.dirname(out_base()), defaultextension=".csv",
                                          filetypes=[("CSV", "*.csv")])
         if not p:
@@ -725,7 +840,7 @@ def build(parent, root, vars_dict, hooks):
         n = cc.write_fit_csv(p, st['stars'], st['mask'], st['fit'], meta, name_var.get().strip())
         status_var.set(f"{n} stars saved: {p}")
 
-    ttk.Button(b5, text="Fit main sequence", command=fit_button).pack(side="left", padx=(0, 6))
+    ttk.Button(b5, text="Fit", command=fit_button).pack(side="left", padx=(0, 6))
     ttk.Button(b5, text="Remove fit", command=fit_off).pack(side="left", padx=(0, 6))
     ttk.Button(b5, text="Save included stars with absolute magnitudes (CSV)...", command=save_fit_csv).pack(
         side="left", padx=(0, 6))
@@ -745,7 +860,7 @@ def build(parent, root, vars_dict, hooks):
     def cuts():
         r = rmax_var.get().strip()
         return {'mag_min': mmin_var.get(), 'mag_max': mmax_var.get(), 'col_min': cmin_var.get(),
-                'col_max': cmax_var.get(), 'err_max': emax_var.get(), 'r_max': r,
+                'col_max': cmax_var.get(), 'err_max': emax_var.get(), 'r_max': r, 'r_min': rmin_var.get().strip(),
                 'no_sat': nosat_var.get(), 'no_blend': noblend_var.get(),
                 'members_only': memonly_var.get(), 'prob_min': pmin_var.get(),
                 'mag_band': 1 if magband_var.get() == 'blue' else 2}
@@ -788,7 +903,11 @@ def build(parent, root, vars_dict, hooks):
             rmax = float(c['r_max']) if c['r_max'] else None
         except ValueError:
             rmax = None
-        meta = dict(i, mag_band=c['mag_band'], r_max=rmax)
+        try:
+            rmin = float(c['r_min'].replace(',', '.')) if c['r_min'] else None
+        except ValueError:
+            rmin = None
+        meta = dict(i, mag_band=c['mag_band'], r_max=rmax, r_min=rmin)
         st['meta'] = meta
         fit = do_fit() if st['fit_on'] else None
         h = 11.0 if fit else 6.2
@@ -819,11 +938,12 @@ def build(parent, root, vars_dict, hooks):
 
     for v in (mmin_var, mmax_var, cmin_var, cmax_var, emax_var, rmax_var, nosat_var, noblend_var, memonly_var,
               pmin_var, showrem_var, err_bars_var, magband_var, efit_var, efix_var, robust_var, sptlo_var,
-              spthi_var, seqkind_var, iso_on_var, iso_fit_var, iso_age_var, iso_file_var):
+              spthi_var, seqkind_var, iso_on_var, iso_fit_var, iso_age_var, iso_file_var, rmin_var, iso_mh_var,
+              fitkind_var, gcfeh_var, gcvhb_var):
         v.trace_add('write', schedule)
 
     def reset_cuts():
-        for v in (mmin_var, mmax_var, cmin_var, cmax_var, rmax_var):
+        for v in (mmin_var, mmax_var, cmin_var, cmax_var, rmax_var, rmin_var):
             v.set("")
         emax_var.set("0.10")
         nosat_var.set(True); noblend_var.set(True); memonly_var.set(False)

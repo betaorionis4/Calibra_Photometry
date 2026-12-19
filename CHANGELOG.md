@@ -4,6 +4,138 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.20.1] — 2026-12-19 — Light Curves auto-fill: stars found after the reports were moved
+
+Changed files: `gui.py`, `python/lc_autofill.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Fixed
+- Loading CM Cas frames set the name but not the stars: the AAVSO files had been moved from the output folder to another folder, and no extra folder was set. Calibra then left the rows of the previous variable (V0530 Cep) in place. On the next load it kept them, because the name was already right.
+  - Rows of another variable are now cleared when no stars are found.
+  - "Same variable, rows filled" counts only if a row star is in the variable's stored AAVSO sequence.
+
+### Added
+- Calibra's own record of the stars used (`cache/lc_star_history.json`: ensemble and check star per variable and band, written with every calibrated AAVSO report). It is used together with the submission files, and the newer one wins. Moving the reports no longer matters.
+- If nothing is found and no extra folder is set, Calibra asks once per session for the folder with the AAVSO reports, saves it in *also search:* and searches again.
+- Test `test_lc_autofill_own_record`.
+
+---
+
+## [5.20] — 2026-12-19 — Light Curves auto-fill, multiband temp folder, CMD handbook Figure 1
+
+Changed files: `gui.py`, `python/lc_autofill.py` (new), `python/cluster_tab.py` (comment), `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `docs/CMD_handbook.html`, `README.md`.
+
+### Added
+- **Light Curves auto-fill** (`python/lc_autofill.py`). When frames are loaded (File Manager, files or folder):
+  - the variable's name from `OBJECT` (trailing band removed) or the file name `RAW-<name>-<exp>-<date>@...`; GCVS zero padding ignored when names are compared (V530 Cep = V0530 Cep);
+  - the latest AAVSO submission file of that star (`aavso_*.txt`, output folder plus optional extra folders, recursive, cloud-only files skipped, submission files preferred) gives the ensemble (NOTES "Ensemble of n- ..." or CNAME) and the check star (KNAME);
+  - values from the stored AAVSO sequence in the light-curve band; coordinates fetched as with *Fetch*.
+  - Option in the *Target Star* box (on by default), with a field for extra folders.
+- Test `test_lc_autofill_target_and_last_submission`.
+
+### Changed
+- **Multiband Analysis** writes its intermediate files (single-band and grouped light curves, their AAVSO reports and plots, two-band CSVs, reports and plots) to `output/temp`. The output folder receives only the submission file, the summary and the multiband plot.
+
+### Fixed
+- CMD handbook, Figure 1: the black-body figure suggested that B−V = 0 belongs to a 5 800 K spectrum. New figure with two panels (black bodies; spectra relative to a 9 700 K black body, with their B−V from Bessell passbands) and a paragraph: B−V = 0 is set by Vega, a flat spectrum has B−V ≈ +0.5.
+
+### Checked
+- Multiband I of very red Miras (MWT, 13 Dec 2026, 9 Miras): Calibra's I is 0.11–0.46 mag brighter than an untransformed observer with one comparison star. The difference grows with the colour (−0.13 mag per mag V−I, r = −0.85). A transformed observer shows the same sign against that observer. The comparison values agree (check stars: median −0.02 mag in I), and the I transformation is small (Ti_vi ≈ 0). No code change.
+
+---
+
+## [5.19] — 2026-12-16 — Cluster CMD: globular-cluster fit (HB distance, RGB metallicity, age), crowded cores, joint star list
+
+Changed files: `python/psf_phot.py`, `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/globular_fit.py` (new), `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `docs/CMD_handbook.html`, `README.md`.
+
+### Added
+- **Globular-cluster fit** (`python/globular_fit.py`). GUI, section 4: *Fit type: main sequence / globular cluster (HB + giant branch, B-V)*, with *[Fe/H] fixed =* and *HB level V =*.
+  - **Distance from the horizontal branch.** The HB level is found automatically (densest horizontal band below the RGB tip, refined from the stars with (B−V)0 ≥ 0) or entered by hand. M_V(HB) = 0.16 [Fe/H] + 0.84 (Harris 2010).
+  - **Metallicity or reddening from the red giant branch.** The RGB ridge is compared with the built-in metal-poor PARSEC grid ([M/H] = [Fe/H] + 0.2, 12.6 Gyr):
+    - E(B−V) fixed → [Fe/H];
+    - [Fe/H] fixed → E(B−V);
+    - both free → [Fe/H] from the RGB slope, with a note on the degeneracy.
+    - Errors: statistical, plus systematic from ±0.03 mag colour calibration.
+  - **Age by the vertical method** ΔV(TO − HB), if the turn-off is measured. Otherwise the fit gives the expected V(TO) and the exposure factor needed, 10^(0.8 (V_TO + 0.5 − V_lim)).
+  - Annotated fit panel: HB stars, giants used, isochrone, HB level, (expected) turn-off, depth limit, M_V scale.
+  - CSV: the fit text in the header; new column `hb_star`. The default file name is `_gcfit.csv`.
+- **Crowded cores, PSF photometry** (`psf_phot.refine_background`):
+  - The coarse background map (10 FWHM, stars masked) misses the unresolved core light. It is refined on the residual image (frame minus all fitted stars) with a 2.5 FWHM mesh, only where a coarse check shows a significant excess (3–6 σ).
+  - The stars there are refitted; this is iterated twice after the first passes and twice after the residual-image detection.
+  - The log gives the corrected area and the maximum correction.
+  - Forced photometry (stack positions) now always iterates. New stars from the residual image are added only where the background was corrected.
+- **One star list for both bands** (`joint_positions`; GUI section 2, on by default): union of the B and V stack detections (merged within 1.5″).
+  - Optional *fainter, if found in both stacks, down to (sigma)*: lower-threshold detections are kept only if they appear in both stacks and lie more than 2 FWHM from listed stars.
+- Tests: `test_psf_core_background_refinement_and_negative_flux_model`, `test_combine_equal_frame_weights`, `test_joint_positions`, `test_globular_cluster_fit` (synthetic cluster from the [M/H] −1.6 isochrone).
+
+### Fixed
+- PSF photometry, model bookkeeping: a star whose fitted flux became ≤ 0 was subtracted with its negative flux, which added a bright artefact. Neighbouring fits then ran away (fluxes of −6·10^5 in M 2).
+- Summed exposures (`combine_equal`): weights per frame (noise ratio from stars with 3 < S/N < 30) instead of per star and frame. Per-star weights favoured low fluctuations and biased faint stars low (M 15 core: B 0.5 mag too faint).
+- CMD axis limits from the 0.5–99.5 percentiles plus the selected stars. Single junk measurements no longer stretch the colour axis to −6 … 8.
+- The info line counted combined frames for "PSF photometry in n of m frames" (M 15: "2 of 8" instead of "8 of 8").
+- Isochrone systematics line: points globular clusters to the new fit type.
+
+### Checked (MWT, 13 Dec 2026, 4 × 60 s in B and V)
+- Core, against ATLAS. M 2: V within −0.07 and B within +0.07 mag at all radii (before: −0.71 / −0.97 at the centre). HB level at 1.25–1.75′ is 16.00 (before 15.64; outer 16.15). The radial check suggests 2.0′ (before 2.6′).
+- M 15: V within 0.07 mag everywhere; B +0.27 only inside 0.75′. No radial note.
+- Joint list, M 2, ring 2.5–10′: stars with σ(B−V) < 0.2 rise from 521 to 747 (detection 4 σ, confirmation 4 σ).
+- Globular-cluster fit in the GUI, M 15, ring 2–10′, 635 stars (90 HB, 342 giants):
+
+  | Mode | [Fe/H] | E(B−V) | Distance |
+  |---|---|---|---|
+  | E(B−V) fixed 0.10 | −2.40 ± 0.06 ± 0.40 | 0.10 | 10.6 ± 0.5 kpc |
+  | [Fe/H] fixed −2.37 | −2.37 | 0.095 ± 0.004 | 10.7 kpc |
+  | both free | −2.40 | 0.097 | 10.7 kpc |
+  | Literature | −2.37 (Harris) | 0.10 | 10.71 ± 0.10 kpc (Baumgardt & Vasiliev 2021) |
+
+  - The turn-off is expected at V ≈ 19.3; σ(B−V) = 0.1 is reached at V ≈ 18.3, so about 16 × the exposure time would be needed.
+- M 2 (E fixed 0.06): 12.4 kpc (11.7), [Fe/H] −2.24 (−1.65; colour 0.03–0.05 mag too blue, within the ± 0.44 dex systematic error).
+- M 79 (E fixed 0.01, airmass 2.35): 14.5 kpc (13.1), [Fe/H] −1.95 (−1.60).
+- PSF time per frame 27 s instead of 16 s (M 15, 5 000 stars). Full test suite passed.
+
+### Documentation
+- CMD handbook:
+  - Part IV *Globular clusters*: what the CMD shows, HB distance, RGB metallicity/reddening, age by the vertical method and the depth needed, crowded cores;
+  - Part V *Walkthrough M 15*, with screenshots, outputs, the fit panel and an annotated CMD, plus M 2 and M 79 for comparison;
+  - Tables 9–13, new references.
+
+---
+
+## [5.18] — 2026-12-15 — Cluster CMD: globular-cluster cores, metal-poor isochrones
+
+Changed files: `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/data/isochrones/` (new, 10 files), `tools/make_isochrones.py` (new), `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Fixed
+- Globular clusters: the stars of the unresolved core pulled the zero points.
+  - In PSF mode only pairs closer than 1 FWHM count as blended, so the many bright core stars entered the calibration with small errors and dominated it.
+  - Both the own photometry and the catalogue are blended there.
+  - M 2 (MWT, 4 × 60 s B and V): V shifted by 0.16 mag and B by 0.25 mag, colours about 0.1 mag too red; M 15 by 0.05 mag.
+- Fit text: the systematics line no longer says the built-in isochrones are only solar. It names the [M/H] choice and says the main-sequence fit does not handle globular-cluster giant branches.
+
+### Added
+- `calibrate(..., r_min=None)`: calibration stars only beyond r_min (arcmin). GUI: *only beyond (arcmin)* next to *Calib. stars max error*.
+- `radial_check`: the residuals of the catalogue stars against the distance from the centre.
+  - If the inner third differs from the outer half by more than 0.05 mag, a note gives the offsets and the radius from which they agree.
+  - M 2: 2.7′, M 15: 3.2′ (by hand from the HB level: 2.5′ and 3′). M 38 (open cluster): 0.01 mag, no note.
+- Selection: *Distance (arcmin) from … to …*; `select(..., r_min)` leaves the core out of the diagram. The field panel shows the inner circle dotted.
+- Built-in **metal-poor PARSEC isochrones**:
+  - v1.2S, [M/H] −0.4 to −2.2 in steps of 0.2, log(age) 9.0–10.1 (1–12.6 Gyr), scaled-solar, UBVRI (YBC, Vega);
+  - reduced like the solar set: stages 1–7, points 0.01 mag apart along the curve; 10 files, 2.1 MB in `python/data/isochrones`;
+  - `builtin_metallicities()`, `read_isochrones(mh=...)`, `parse_mh`; GUI: *PARSEC [M/H]* choice next to the isochrone file;
+  - for α-enhanced globular clusters use [M/H] ≈ [Fe/H] + 0.2.
+  - Generated with `tools/make_isochrones.py` (CMD 3.9 web interface; download and reduction).
+- Test `test_cluster_cmd_core_calibration_and_metal_poor_isochrones`:
+  - a synthetic cluster with a core measured too bright: detected, suggested radius 1.5–3′, zero points correct within 0.01 mag with r_min; no note for a field without a core;
+  - the metal-poor sets read, and the giant branch of [M/H] −2.2 is 0.25 mag bluer than that of −0.4.
+
+### Checked
+- M 2 and M 15 (MWT 2026-12-13, PSF photometry; analysis with scripts outside Calibra). Calibrated beyond 3′, then compared with ATLAS stars beyond 3′: offsets within 0.02 mag, per star rms 0.025 (V) and 0.04 (B−V).
+- From the HB level and the giant branch:
+
+  | | V(HB) | Distance | [M/H] at the literature E(B−V) |
+  |---|---|---|---|
+  | M 2 | 16.15 (Harris 16.05) | 12.0 kpc (Baumgardt & Vasiliev 11.7) | −1.7 |
+  | M 15 | 15.97 (15.83) | 11.0 kpc (10.7) | −2.2 |
+
 ## [5.17.2] — 2026-12-14 — Grating Classify: per-star fit mask
 
 Changed files: `python/spectral_class.py`, `python/spectrum_window.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

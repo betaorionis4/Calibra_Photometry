@@ -59,6 +59,46 @@ def background_map(data, xs, ys, fwhm, box=None, mask_radius=None):
     return np.full(data.shape, med), np.full(data.shape, std), float(mask.mean())
 
 
+def refine_background(starless, bkg, rms, fwhm, nsig_lo=3.0, nsig_hi=6.0, box_fwhm=2.5, coarse_fwhm=8.0,
+                      estimator='sextractor'):
+    """v5.19: background correction from the residual image (all fitted stars subtracted). In a
+    globular-cluster core the unresolved starlight rises over a few arcsec; the coarse map (10 FWHM boxes,
+    stars masked) cannot follow it and the stars come out too bright (M 2: 0.5 mag at 1-1.5').
+    The correction itself comes from a fine mesh (box_fwhm x FWHM boxes, SExtractor mode estimator - least
+    biased by the faint unresolved stars). It is applied only where a coarse mesh (coarse_fwhm x FWHM) shows
+    a significant excess (fully above nsig_hi x its noise, not below nsig_lo): single faint stars that the
+    fit did not take up are not absorbed into the background, and sparse fields stay unchanged.
+    Returns (new background, correction)."""
+    from photutils.background import Background2D, MedianBackground, MeanBackground, SExtractorBackground
+    ny, nx = starless.shape
+    est = {'median': MedianBackground, 'mean': MeanBackground, 'sextractor': SExtractorBackground}[estimator]
+    box = int(max(6, round(box_fwhm * fwhm)))
+    boxc = int(max(2 * box, round(coarse_fwhm * fwhm)))
+    if min(nx, ny) < 3 * boxc:
+        return bkg, np.zeros_like(bkg)
+    d = np.nan_to_num(starless - bkg, nan=0.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        coarse = Background2D(d, boxc, filter_size=(3, 3), bkg_estimator=est()).background
+    sig = 1.2533 * np.maximum(rms, 1e-6) / boxc           # noise of one coarse box
+    w = np.clip((np.abs(coarse) / sig - nsig_lo) / (nsig_hi - nsig_lo), 0.0, 1.0)
+    corr = np.zeros_like(bkg)
+    yy, xx = np.nonzero(w)
+    if not len(yy):
+        return bkg, corr
+    # fine mesh only around the significant area (speed)
+    m_ = 3 * boxc
+    y0, y1 = max(0, yy.min() - m_), min(ny, yy.max() + m_ + 1)
+    x0, x1 = max(0, xx.min() - m_), min(nx, xx.max() + m_ + 1)
+    if min(y1 - y0, x1 - x0) < 4 * box:
+        return bkg, corr
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        fine = Background2D(d[y0:y1, x0:x1], box, filter_size=(3, 3), bkg_estimator=est()).background
+    corr[y0:y1, x0:x1] = w[y0:y1, x0:x1] * fine
+    return bkg + corr, corr
+
+
 def select_psf_stars(xs, ys, peaks, bkg_at, fwhm, saturation, shape, n_max=60, rms_at=None, snr_min=30.0):
     """Indices of isolated, bright, unsaturated stars away from the edges for the ePSF."""
     from scipy.spatial import cKDTree
@@ -159,7 +199,7 @@ def _fit_star(st, D, W, xg, yg, x0, y0, flux, fixed=False, iters=4):
 
 
 def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detect_sigma=5.0,
-                   iterate=True, passes=3, epsf=None, phot_radius=None, log=print):
+                   iterate=True, passes=3, epsf=None, phot_radius=None, refine_bkg=True, forced=False, log=print):
     """PSF photometry of the stars at (xs, ys) (0-based) in `data` (DAOPHOT/ALLSTAR-like):
     each star is fitted (flux, x, y) in a small box after the current models of all other stars are
     subtracted; `passes` passes over all stars (brightest first). With `iterate`, stars detected in the
@@ -168,7 +208,11 @@ def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detec
     with all other stars subtracted (no aperture correction applied); contam = light of the subtracted
     neighbours in that aperture / the star's own (model) light in it.
     Returns dict: x, y, flux, flux_err, flux_ap, flux_ap_err, qfit, new, sat_pix, plus info, epsf, residual,
-    background."""
+    background.
+    refine_bkg (v5.19): after the first passes the background is corrected from the residual image on a fine
+    mesh where that is significant (cluster cores, see refine_background), then all stars are fitted again.
+    forced (v5.19): the input positions come from a stack (cosmics rejected there): stars found in the
+    residual image of this frame are added only in the crowded centre (where the background was corrected)."""
     t0 = time.time()
     data = np.asarray(data, dtype=float)
     ny, nx = data.shape
@@ -196,14 +240,25 @@ def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detec
         return x0_, x1_, y0_, y1_
 
     def add(k, sign):
-        if not np.isfinite(F[k]) or F[k] == 0:
-            return
-        x0_, x1_, y0_, y1_ = box(X[k], Y[k], hm)
-        model[y0_:y1_, x0_:x1_] += sign * F[k] * st(X[k], Y[k], np.arange(x0_, x1_), np.arange(y0_, y1_))
+        # v5.19: the model holds exactly what was added (flux FM, position XM/YM): a star whose fit gave
+        # flux <= 0 is not in the model and must not be "removed" again (that added a bright negative-flux
+        # star with the opposite sign - neighbours then ran away to huge fluxes after a few passes)
+        if sign > 0:
+            if not np.isfinite(F[k]) or F[k] <= 0:
+                return
+            FM[k], XM[k], YM[k] = F[k], X[k], Y[k]
+        else:
+            if FM[k] == 0:
+                return
+        x0_, x1_, y0_, y1_ = box(XM[k], YM[k], hm)
+        model[y0_:y1_, x0_:x1_] += sign * FM[k] * st(XM[k], YM[k], np.arange(x0_, x1_), np.arange(y0_, y1_))
+        if sign < 0:
+            FM[k] = 0.0
 
     # initial fluxes: peak above background x PSF norm (2D Gaussian approximation)
     X, Y = xs.copy(), ys.copy()
     F = np.clip(peaks - bkg_at, 1.0, None) * 2 * np.pi * (fwhm / 2.355) ** 2
+    FM = np.zeros(len(X)); XM, YM = X.copy(), Y.copy()
     E = np.full(len(X), np.nan); Q = np.full(len(X), np.nan); NEW = np.zeros(len(X), bool)
     SATP = np.zeros(len(X), bool)
     for k in range(len(X)):
@@ -233,8 +288,32 @@ def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detec
                 if np.isfinite(fl) and fl > 0:
                     add(k, +1)
 
+    n_input = len(X)
     xs_init, ys_init = X.copy(), Y.copy()
     run_passes(np.arange(len(X)), passes)
+    bkg0 = bkg.copy()
+
+    def refine(n_iter):
+        # background from the residual image, refit, repeat (the first fits absorb part of the unresolved
+        # light, so the correction converges over a few iterations)
+        nonlocal bkg, sub, var, wmap
+        for _ in range(n_iter):
+            bkg, corr = refine_background(data - model, bkg, rms, fwhm)
+            if not np.any(corr):
+                break
+            sub = data - bkg
+            var = rms ** 2 + np.clip(sub, 0, None) / max(gain, 1e-6)
+            wmap = np.where(good, 1.0 / np.maximum(var, 1e-12), 0.0)
+            # refit only the stars in (or within a model stamp of) the corrected area and their neighbours
+            from scipy.ndimage import maximum_filter
+            area = maximum_filter((corr != 0).astype(np.uint8), size=4 * hm + 1) > 0
+            xi_ = np.clip(np.round(np.nan_to_num(X)).astype(int), 0, nx - 1)
+            yi_ = np.clip(np.round(np.nan_to_num(Y)).astype(int), 0, ny - 1)
+            idx = np.where(area[yi_, xi_])[0]
+            if len(idx):
+                run_passes(idx, 2)
+    if refine_bkg:
+        refine(2)
     # how good is the PSF? largest residual within 1.5 FWHM of the bright isolated PSF stars, relative to
     # their peak -> thresholds for stars found in the residual image next to a brighter star
     peak1 = float(st(0.0, 0.0, np.array([0.0]), np.array([0.0]))[0, 0])
@@ -262,6 +341,12 @@ def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detec
             okp = np.isfinite(X) & np.isfinite(Y)
             dist = cKDTree(np.column_stack((X[okp], Y[okp]))).query(np.column_stack((nxs, nys)))[0]
             keep = dist > 1.0 * fwhm
+            if forced:
+                # positions from a stack (cosmics already rejected there): new stars from a single frame only
+                # in the crowded centre (where the background was corrected), elsewhere they are mostly
+                # cosmics or noise that split the flux of a forced star
+                xi_ = np.clip(np.round(nxs).astype(int), 0, nx - 1); yi_ = np.clip(np.round(nys).astype(int), 0, ny - 1)
+                keep &= (bkg - bkg0)[yi_, xi_] != 0
             # residuals of an imperfect PSF scale with the star: a new detection must be brighter than
             # thr_far x the peak of every fitted neighbour within 3 FWHM and thr_near x within 1.5 FWHM
             # (both from the measured PSF residuals of this frame), else it is a residual of the brighter
@@ -283,10 +368,16 @@ def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detec
                 F = np.concatenate((F, npk * 2 * np.pi * (fwhm / 2.355) ** 2))
                 E = np.concatenate((E, np.full(n_new, np.nan))); Q = np.concatenate((Q, np.full(n_new, np.nan)))
                 NEW = np.concatenate((NEW, np.ones(n_new, bool))); SATP = np.concatenate((SATP, np.zeros(n_new, bool)))
+                FM = np.concatenate((FM, np.zeros(n_new))); XM = np.concatenate((XM, nxs)); YM = np.concatenate((YM, nys))
                 xs_init, ys_init = X.copy(), Y.copy()
                 for k in range(k0, len(X)):
                     add(k, +1)
                 run_passes(np.arange(len(X)), 2)
+    if refine_bkg:
+        refine(2)
+    corr_all = bkg - bkg0
+    corr_max = float(np.max(np.abs(corr_all))) if corr_all.size else 0.0
+    corr_frac = float(np.mean(corr_all != 0)) if corr_all.size else 0.0
     resid = sub - model
     # v5.13: flux in a small aperture on the image with all OTHER stars subtracted (DAOPHOT-like
     # neighbour subtraction) - crowding handled by the PSF model, the flux itself insensitive to small PSF
@@ -316,6 +407,6 @@ def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detec
             EA[k] = float(np.sqrt(np.sum(w ** 2 * var[big])))
     info = {'n_psf_stars': n_psf, 'oversampling': ov, 'fit_box': 2 * hf + 1, 'mask_frac': fmask,
             'time_s': time.time() - t0, 'n_in': len(xs), 'n_out': len(X), 'n_new': n_new,
-            'psf_resid': psf_resid}
+            'psf_resid': psf_resid, 'bkg_corr_max': corr_max, 'bkg_corr_frac': corr_frac}
     return {'x': X, 'y': Y, 'flux': F, 'flux_err': E, 'flux_ap': FA, 'flux_ap_err': EA, 'contam': CT, 'qfit': Q, 'new': NEW, 'sat_pix': SATP, 'info': info,
             'epsf': epsf, 'residual': resid, 'background': bkg}

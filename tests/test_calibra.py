@@ -2811,6 +2811,50 @@ def test_cluster_cmd_equal_exposure_series(tmp_path):
     assert eb < 0.8 * e1
 
 
+
+def test_cluster_cmd_core_calibration_and_metal_poor_isochrones():
+    """v5.18: catalogue stars in a crowded core (measured too bright) pull the zero points; they are detected
+    against the distance from the centre and left out with r_min; built-in metal-poor PARSEC isochrones."""
+    from python import cluster_cmd as cc
+    rng = np.random.default_rng(3)
+    T1, T2, Z1, Z2 = 0.09, 0.02, 21.1, 21.5
+    stars = []
+    for k in range(600):
+        r = 10 * np.sqrt(rng.random()) if k >= 200 else 2.0 * rng.random()        # a third in the core
+        V = 12 + 5 * rng.random(); C = 0.3 + 1.0 * rng.random(); B = V + C
+        bias = -0.5 * (1 - r / 2.0) if r < 2.0 else 0.0                           # core: blended, too bright
+        b1, b2 = B - Z1 - T1 * C + bias, V - Z2 - T2 * C + bias
+        stars.append({'ra': 0, 'dec': 0, 'r': r, 'x': 0, 'y': 0, 'b1': b1 + rng.normal(0, 0.01),
+                      'b2': b2 + rng.normal(0, 0.01), 'e1': 0.01, 'e2': 0.01, 'n1': 1, 'n2': 1, 'sat': False,
+                      'blend': False, 'edge': False, 'cat1': B, 'cat2': V})
+    log = lambda *a: None
+    info = cc.calibrate(stars, 'B', 'V', mode='setup', coeffs=(T1, T2), log=log)
+    assert info['radial']['offset'] > 0.1 and 1.5 < info['radial']['r_ok'] < 3.0
+    assert any('centre' in n and 'Distance from' in n for n in info['notes'])
+    assert info['Z2'] > Z2 - 0.06                       # pulled, but not by all of the core bias
+    info = cc.calibrate(stars, 'B', 'V', mode='setup', coeffs=(T1, T2), r_min=2.5, log=log)
+    assert abs(info['Z1'] - Z1) < 0.01 and abs(info['Z2'] - Z2) < 0.01 and info['r_min'] == 2.5
+    assert any("only beyond 2.5'" in n for n in info['notes'])
+    m = cc.select(stars, {'r_min': '2.5'})
+    assert m.sum() == sum(1 for s_ in stars if s_['r'] >= 2.5)
+    out = [dict(s_, r=5 + s_['r']) for s_ in stars[200:]]       # an open cluster: no core, no note
+    info = cc.calibrate(out, 'B', 'V', mode='setup', coeffs=(T1, T2), log=log)
+    assert info['radial']['offset'] < 0.02 and not any('centre' in n for n in info['notes'])
+    mhs = cc.builtin_metallicities()
+    assert mhs[0] == 0.0 and -2.2 in mhs and -0.4 in mhs and len(mhs) == 11
+    assert cc.parse_mh('\u22121,4') == -1.4 and cc.parse_mh('0.0 (solar)') == 0.0 and cc.parse_mh('') is None
+    iso = cc.read_isochrones(mh=-1.4)
+    assert '[M/H] -1.4' in iso['source'] and abs(iso['ages'].max() - 10.1) < 1e-6 and iso['ages'].min() <= 9.0
+    assert cc.read_isochrones(mh=0.0)['source'] == cc.ISO_SOURCE
+    rgb = {}
+    for mh in (-2.2, -0.4):                              # metal-poor giant branch is bluer
+        c0, mv, lab, mass = cc.isochrone_curve(cc.read_isochrones(mh=mh), 10.1, 'B', 'V', 'V')[:4]
+        g = lab == 3
+        rgb[mh] = float(np.interp(0.0, mv[g][::-1], c0[g][::-1]) if mv[g][0] > mv[g][-1] else np.interp(0.0, mv[g], c0[g]))
+    assert rgb[-0.4] - rgb[-2.2] > 0.25, rgb
+    with pytest.raises(ValueError):
+        cc.read_isochrones(mh=-3.0)
+
 def test_cluster_cmd_messier_names(tmp_path, monkeypatch):
     """v5.16: Messier and common names are translated to the Hunt & Reffert names (M 37 -> NGC 2099)."""
     from python import cluster_cmd as cc
@@ -2874,3 +2918,207 @@ def test_cluster_cmd_isochrone_age(tmp_path):
     cc.plot(fig, stars, mask, {'band1': 'B', 'band2': 'V', 'mag_band': 2}, fit=dict(fit, iso=res))
     labels = [t.get_text() for ax in fig.axes if ax.get_legend() for t in ax.get_legend().get_texts()]
     assert any(l.startswith('isochrone') for l in labels) and any(l.startswith('turn-off') for l in labels)
+
+
+def test_psf_core_background_refinement_and_negative_flux_model():
+    """v5.19: a star cluster core with steep unresolved light: the coarse background map leaves the stars
+    near the centre too bright; the background refined from the residual image recovers them, stars outside
+    the core are unchanged. Blank forced positions next to stars (negative fits) no longer make the
+    neighbours run away with more passes (model bookkeeping)."""
+    from python import psf_phot
+    rng = np.random.default_rng(5)
+    n = 420
+    yy, xx = np.mgrid[0:n, 0:n]
+    sig = 2.0                                                              # FWHM 4.7 px
+    core = 600.0 * np.exp(-((xx - 210) ** 2 + (yy - 210) ** 2) / (2 * 25.0 ** 2))
+    img = np.full((n, n), 1000.0) + core
+    truth = []
+    for gx in range(20, 410, 30):
+        for gy in range(20, 410, 30):
+            x, y = gx + rng.uniform(-2, 2), gy + rng.uniform(-2, 2)
+            f = 10 ** rng.uniform(4.3, 5.1)
+            img += f / (2 * np.pi * sig ** 2) * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * sig ** 2))
+            truth.append((x, y, f))
+    img = rng.poisson(img).astype(float)
+    T = np.array(truth)
+    xs, ys = T[:, 0], T[:, 1]
+    pk = img[np.round(ys).astype(int), np.round(xs).astype(int)]
+    rr = np.hypot(xs - 210, ys - 210)
+    inner, outer = rr < 30, rr > 120
+    res = {}
+    for ref in (False, True):
+        p = psf_phot.psf_photometry(img, xs, ys, pk, 2.355 * sig, iterate=False, refine_bkg=ref,
+                                    phot_radius=1.2 * 2.355 * sig, log=lambda *a: None)
+        res[ref] = p['flux'] / T[:, 2]
+    assert np.median(res[False][inner]) > 1.10                 # coarse map: core stars too bright
+    assert abs(np.median(res[True][inner]) - 1) < 0.04         # refined
+    assert abs(np.median(res[True][outer]) - np.median(res[False][outer])) < 0.005
+    # blank forced positions 2 FWHM from real stars: fluxes stay sane with many passes
+    bx = xs[outer][:20] + 9.0; by = ys[outer][:20]
+    X = np.concatenate((xs, bx)); Y = np.concatenate((ys, by))
+    P = np.concatenate((pk, img[np.round(by).astype(int), np.round(bx).astype(int)]))
+    p7 = psf_phot.psf_photometry(img, X, Y, P, 2.355 * sig, iterate=False, passes=7, phot_radius=1.2 * 2.355 * sig,
+                                 log=lambda *a: None)
+    r7 = p7['flux'][:len(xs)] / T[:, 2]
+    assert np.all(np.abs(r7[outer] - 1) < 0.15) and abs(np.median(r7[outer]) - 1) < 0.03
+    assert np.all(np.abs(p7['flux'][len(xs):]) < 0.1 * np.median(T[:, 2]))
+
+
+def test_combine_equal_frame_weights():
+    """v5.19: a star whose flux drops in one frame (light taken by a close neighbour; low flux = small
+    error) no longer pulls the combined flux low - weights per frame, not per star and frame."""
+    from python import cluster_cmd as cc
+
+    def frame(fl):
+        stars = []
+        for i, (f, e) in enumerate(fl):
+            stars.append({'idx': i, 'flux': f, 'flux_err': e, 'snr': f / e, 'sat': False, 'near_sat': False,
+                          'blend': False, 'edge': False, 'ra': 10.0, 'dec': 20.0 + i / 3600, 'x': 1.0, 'y': 1.0 + i,
+                          'r': 1.0, 'peak': 100.0, 'qfit': np.nan})
+        return {'exptime': 60.0, 'apcorr': 0.0, 'stars': stars, 'band': 'V', 'file': 'f', 'airmass': 1.2, 'fwhm': 4.0}
+    base = [(20000.0, 150.0)] * 5 + [(1000.0 + 50 * k, 50.0) for k in range(15)]
+    frames = []
+    for j in range(4):
+        fl = list(base)
+        fl.append((1000.0, 50.0) if j != 1 else (100.0, 15.0))         # star 20: one frame with stolen light
+        frames.append(frame(fl))
+    c = cc.combine_equal(frames, log=lambda *a: None)
+    s = {q['idx']: q for q in c['stars']}
+    assert abs(60 * s[20]['flux'] - 775.0) < 30             # ~ mean of 1000, 100, 1000, 1000 (old: ~420); per second
+    assert abs(60 * s[7]['flux'] - 1100.0) < 1 and abs(60 * s[7]['flux_err'] - 25.0) < 1
+
+
+def test_joint_positions():
+    """v5.19: one star list for both bands: union of the stack detections; fainter detections only if both
+    bands show them and they are not next to a listed star."""
+    from python import cluster_cmd as cc
+    ra0, dec0 = 100.0, -20.0
+    a = 1 / 3600 / np.cos(np.radians(dec0))
+    V = (np.array([ra0, ra0 + 20 * a, ra0 + 40 * a]), np.array([dec0, dec0, dec0]))
+    B = (np.array([ra0 + 0.5 * a, ra0 + 60 * a]), np.array([dec0, dec0]))              # 1st same as V's 1st
+    lo_B = (np.array([ra0 + 100 * a, ra0 + 120 * a, ra0 + 23 * a]), np.array([dec0, dec0, dec0]))
+    lo_V = (np.array([ra0 + 100.4 * a, ra0 + 140 * a, ra0 + 23 * a]), np.array([dec0, dec0, dec0]))
+    ra, de, info = cc.joint_positions([V, B], ra0, dec0, confirm=[lo_B, lo_V], sep_arcsec=6.0)
+    assert info['n_union'] == 4 and info['n_confirmed'] == 1           # 100": both bands; 23": next to 20"
+    assert len(ra) == 5
+
+
+def _synthetic_gc(feh=-1.8, E=0.08, dm0=15.0, n_rgb=300, n_hb=60, to=False, seed=4):
+    from python import cluster_cmd as cc, globular_fit as gf
+    rng = np.random.default_rng(seed)
+    isos = cc.read_isochrones(None, mh=feh + gf.ALPHA_MH)
+    c, m, lab, _, _ = cc.isochrone_curve(isos, 10.1, 'B', 'V', 'V')
+    dmV = dm0 + cc.EXTINCTION['V'] * E
+    stars = []
+
+    def add(c0, M, e=0.02):
+        V_ = M + dmV + rng.normal(0, e); C_ = c0 + E + rng.normal(0, e)
+        stars.append({'X2': V_, 'X1': V_ + C_, 'C': C_, 'eC': e * 1.4, 'eX2': e, 'eX1': e, 'r': 5.0,
+                      'ra': 0.0, 'dec': 0.0, 'sat': False, 'blend': False})
+    g = np.where(lab == 3)[0]
+    g = g[(m[g] < 2.5) & (m[g] > -2.8)]
+    for k in rng.choice(g, n_rgb):
+        add(c[k], m[k])
+    for _ in range(n_hb):
+        add(rng.uniform(-0.05, 0.4), gf.mv_hb(feh) + rng.normal(0, 0.04))
+    if to:
+        g = np.where(np.isin(lab, [1, 2]))[0]
+        g = g[m[g] < 6.0]
+        for k in rng.choice(g, 900):
+            add(c[k], m[k], 0.015)
+    for _ in range(60):                                          # field stars
+        add(rng.uniform(0.3, 1.4), rng.uniform(-1, 4))
+    return stars, dmV
+
+
+def test_globular_cluster_fit(tmp_path):
+    """v5.19: synthetic globular cluster from the PARSEC [M/H] -1.6 isochrone (12.6 Gyr) with a blue HB
+    at M_V(HB) = 0.16 [Fe/H] + 0.84: HB level, [Fe/H] with E(B-V) fixed, E(B-V) with [Fe/H] fixed, the
+    distance; no turn-off -> expected turn-off and exposure factor; with turn-off stars -> age."""
+    from python import globular_fit as gf
+    stars, dmV = _synthetic_gc()
+    mask = np.ones(len(stars), bool)
+    g = gf.fit_globular(stars, mask, E_fixed=0.08)
+    assert g['kind'] == 'gc' and abs(g['V_HB'] - (gf.mv_hb(-1.8) + dmV)) < 0.04
+    assert abs(g['feh'] + 1.8) < 0.15
+    assert abs(g['dist_pc'] / 10000.0 - 1) < 0.04
+    g2 = gf.fit_globular(stars, mask, feh_fixed=-1.8)
+    assert abs(g2['E_BV'] - 0.08) < 0.015
+    a = g['age']
+    assert not a['reached'] and abs(a['V_TO_expected'] - (dmV + 3.5)) < 0.6 and a['factor'] > 1
+    txt = "\n".join(gf.gc_lines(g, 'test'))
+    assert 'DISTANCE' in txt and 'turn-off is expected' in txt
+    from python import cluster_cmd as cc                    # CSV: hb_star column, globular-cluster header
+    for s_ in stars:
+        s_.update(x=0.0, y=0.0, b1=0.0, b2=0.0, n1=1, n2=1)
+    cc.write_csv(str(tmp_path / 'all.csv'), stars, mask, {'band1': 'B', 'band2': 'V'}, fit=g)
+    t = (tmp_path / 'all.csv').read_text(encoding='utf-8')
+    assert '# globular-cluster fit' in t and ',hb_star' in t
+    assert cc.write_fit_csv(str(tmp_path / 'fit.csv'), stars, mask, g, {'band1': 'B', 'band2': 'V'}) == len(stars)
+    t = (tmp_path / 'fit.csv').read_text(encoding='utf-8')
+    rows = [l for l in t.splitlines() if not l.startswith('#')]
+    assert rows[0].endswith('hb_star') and sum(r.endswith(',1') for r in rows[1:]) == sum(bool(s_.get('hb')) for s_ in stars)
+    g3 = gf.fit_globular(stars, mask)                       # both free: runs, with the degeneracy note
+    assert any('degenerate' in n for n in g3['notes'])
+    stars, dmV = _synthetic_gc(to=True, seed=6)
+    g4 = gf.fit_globular(stars, np.ones(len(stars), bool), E_fixed=0.08)
+    assert g4['age']['reached'] and 9.5 < g4['age']['age_gyr'] < 16.5
+    import matplotlib
+    matplotlib.use('Agg')
+    from matplotlib.figure import Figure
+    gf.plot_gc(Figure().add_subplot(111), stars, np.ones(len(stars), bool), g4, {})
+    try:
+        gf.fit_globular(stars, np.ones(len(stars), bool), band1='V', band2='R', mag_band='R')
+        assert False
+    except ValueError:
+        pass
+
+
+def test_lc_autofill_target_and_last_submission(tmp_path):
+    """v5.20: variable name from OBJECT / file name; the newest AAVSO submission of the variable gives
+    the ensemble AUIDs and the check star (GCVS zero padding ignored, other stars' files ignored)."""
+    import os, time
+    from python import lc_autofill as la
+    assert la.name_from_object('AW Cep B', 'B') == 'AW Cep' and la.name_from_object('', 'B') == ''
+    assert la.name_from_filename('RAW-V0530 Cep-1402-20261127@195911-030S-B4-B.fts') == 'V0530 Cep'
+    assert la.name_from_filename('2026-04-13_22-03-17_Bmag_-10.00_120.00s_0006.fits') == ''
+    files = [{'path': 'x/V0530 Cep-1402-20261213@1-030S-B4-B.fts', 'object': ' B', 'filter': 'B'},
+             {'path': 'x/a.fts', 'object': 'V530 Cep V', 'filter': 'V'},
+             {'path': 'x/V0530 Cep-1402-20261213@2-030S-B4-I.fts', 'object': 'V0530 Cep I', 'filter': 'I'}]
+    assert la.var_key(la.target_from_files(files)) == la.var_key('V530 Cep') == 'v530cep'
+    head = "#TYPE=Extended\n#OBSCODE=X\n#DELIM=,\n#NAME,DATE,MAG,MERR,FILT,TRANS,MTYPE,CNAME,CMAG,KNAME,KMAG,AMASS,GROUP,CHART,NOTES\n"
+    def row(name, filt, notes, cname='ENSEMBLE', kname='000-AAA-009'):
+        return f"{name},2461388.3,12.0,0.01,{filt},YES,STD,{cname},na,{kname},11.0,1.3,1,na,{notes}\n"
+    old = tmp_path / 'aavso_V0530_Cep_2026-11-27.txt'
+    old.write_text(head + row('V0530 Cep', 'V', 'Ensemble of 2- 000-AAA-001 000-AAA-002'))
+    sub = tmp_path / 'sub' / 'aavso_V0530_Cep_multiband_submission_2026-12-13.txt'
+    sub.parent.mkdir()
+    sub.write_text(head + row('V0530 Cep', 'B', 'Ensemble of 3- 000-AAA-001 000-AAA-003 000-AAA-004 | two-band B-V')
+                   + row('V0530 Cep', 'V', 'Ensemble of 3- 000-AAA-001 000-AAA-003 000-AAA-004 | x'))
+    other = tmp_path / 'aavso_V0530_Cas_2026-12-14.txt'                 # another star, newer
+    other.write_text(head + row('V0530 Cas', 'V', 'Ensemble of 1- 000-ZZZ-001'))
+    t = time.time()
+    os.utime(old, (t - 1000, t - 1000)); os.utime(sub, (t - 10, t - 10)); os.utime(other, (t, t))
+    d = la.find_last_submission('V530 Cep', [str(tmp_path)])
+    assert d and d['path'] == str(sub) and d['name'] == 'V0530 Cep'
+    ens, chk = la.comparison_stars(d, 'V')
+    assert ens == ['000-AAA-001', '000-AAA-003', '000-AAA-004'] and chk == '000-AAA-009'
+    single = tmp_path / 'aavso_RY_Cep_2026-12-01.txt'                    # one comparison star (CNAME)
+    single.write_text(head + row('RY Cep', 'V', 'na', cname='000-BBB-001', kname='000-BBB-002'))
+    assert la.comparison_stars(la.find_last_submission('RY Cep', [str(tmp_path)]), 'V') == (['000-BBB-001'], '000-BBB-002')
+    assert la.find_last_submission('HU Aqr', [str(tmp_path)]) is None
+
+
+def test_lc_autofill_own_record(tmp_path):
+    """v5.20.1: Calibra's own record of the stars used, independent of where the reports are moved."""
+    from python import lc_autofill as la
+    h = str(tmp_path / 'cache' / 'lc_star_history.json')
+    assert la.last_use(h, 'CM Cas') is None
+    la.record_use(h, 'CM Cas', 'B', ['000-BLB-143', '000-BLB-144', '000-BLB-150'], '000-BLB-150', 'x.txt', when=100)
+    la.record_use(h, 'CM Cas', 'V', ['000-BLB-143'], '', 'y.txt', when=200)
+    r = la.last_use(h, 'cm cas')
+    assert r['mtime'] == 200 and r['path'] == 'y.txt' and r['name'] == 'CM Cas'
+    ens, chk = la.comparison_stars(r, 'B')
+    assert ens == ['000-BLB-143', '000-BLB-144'] and chk == '000-BLB-150'
+    assert la.comparison_stars(r, 'V') == (['000-BLB-143'], '')
+    assert la.last_use(h, 'V0530 Cep') is None
