@@ -44,6 +44,15 @@ Calibrating (Calibrator):
     are reported. Pixels saturated in the raw frame keep a value >= the saturation
     limit so that photometry still recognises them.
 
+Library and dates (v5.22):
+    A master LIBRARY folder (per instrument setup, searched to any depth) can hold the masters of all
+    nights, e.g. <library>/bin2_g100/flats/2026-11-05/master_flat_L_....fits. Masters get DATE-OBS
+    (mean of their input frames); without it the date is taken from the path (2026-11-05 / 20261105).
+    From all matching masters (size, binning, filter; gain/offset if possible) the one NEAREST IN TIME
+    to the light frame is chosen - flats more than FLAT_WARN_DAYS away and lights without any matching
+    bias/flat are reported (describe(), pop-up before light curves, line in the light-curve CSV).
+    'Build / Update Masters' copies the masters into the library (<library>/bin<b>_g<gain>/<type>/<date>/).
+
 On the fly (apply_on_the_fly): measuring functions (Light Curves, Field
 Variables, Data Mining, pipeline) call it after reading a frame; with the option
 switched on the frame is calibrated in memory (masters are loaded once and kept),
@@ -51,12 +60,14 @@ no calibrated files are written. Frames that were already calibrated (Calibra
 'cal_' files, BIASFILE/FLATFILE/CALSTAT keywords, HISTORY entries of calibration
 software) are left unchanged.
 """
+import datetime as _dt
 import glob
 import hashlib
 import json
 import os
 from python import paths
 import re
+import shutil
 import time
 import numpy as np
 from astropy.io import fits
@@ -65,11 +76,15 @@ FRAME_TYPES = ('BIAS', 'DARK', 'DARKFLAT', 'FLAT')
 FITS_EXT = ('.fits', '.fit', '.fts')
 
 _KEYS = ('on_the_fly', 'folder', 'bias_folder', 'flat_folder', 'dark_folder', 'mode', 'manual', 'flat_already_sub',
-         'sat_limit', 'write_files', 'use_darks')
+         'sat_limit', 'write_files', 'use_darks', 'library')
+FLAT_WARN_DAYS = 3.0          # v5.22: flats further away from the light frame are reported
+BIAS_WARN_DAYS = 365.0
+LIBRARY_DEPTH = 8
 _STATE = {'loaded': False, 'on_the_fly': False, 'folder': '', 'mode': 'auto',
           'bias_folder': '', 'flat_folder': '', 'dark_folder': '',
           'manual': {'bias': '', 'dark': '', 'flat_V': '', 'flat_B': '', 'flat_L': ''},
-          'flat_already_sub': True, 'sat_limit': 63000.0, 'write_files': False, 'use_darks': False}
+          'flat_already_sub': True, 'sat_limit': 63000.0, 'write_files': False, 'use_darks': False,
+          'library': ''}
 
 
 # ------------------------------------------------------------------ configuration
@@ -149,6 +164,44 @@ def _num(header, keys, default=None):
     return default
 
 
+_DATE_IN_PATH = re.compile(r'(?<!\d)(20\d\d)-?(0[1-9]|1[0-2])-?(0[1-9]|[12]\d|3[01])(?!\d)')
+
+
+def _jd_of(dt_):
+    return (dt_ - _dt.datetime(2000, 1, 1, 12)).total_seconds() / 86400.0 + 2451545.0
+
+
+def jd_to_date(jd):
+    """'YYYY-MM-DD' (UT) of a Julian date."""
+    return (_dt.datetime(2000, 1, 1, 12) + _dt.timedelta(days=float(jd) - 2451545.0)).strftime('%Y-%m-%d')
+
+
+def frame_jd(header, path=''):
+    """v5.22: (JD, source) of a frame - DATE-AVG / DATE-OBS / MJD-OBS / JD from the header, else a date
+    in the path (2026-11-05 or 20261105, taken at 12 UT); (None, '') if unknown."""
+    for k in ('DATE-AVG', 'DATE-OBS', 'DATE_OBS'):
+        v = str(header.get(k, '') or '').strip()
+        if len(v) >= 10:
+            try:
+                return _jd_of(_dt.datetime.fromisoformat(v.replace('Z', '')[:26])), 'header'
+            except ValueError:
+                pass
+    for k, off in (('MJD-OBS', 2400000.5), ('JD', 0.0), ('JD-OBS', 0.0)):
+        try:
+            v = float(header.get(k))
+            if v > 0:
+                return v + off, 'header'
+        except (TypeError, ValueError):
+            pass
+    if path:
+        for m in reversed(list(_DATE_IN_PATH.finditer(path))):        # the innermost date
+            try:
+                return _jd_of(_dt.datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), 12)), 'path'
+            except ValueError:
+                continue
+    return None, ''
+
+
 def frame_info(path, header=None):
     if header is None:
         header = fits.getheader(path)
@@ -167,6 +220,7 @@ def frame_info(path, header=None):
         'exptime': _num(header, ('EXPTIME', 'EXPOSURE'), 0.0), 'temp': _num(header, ('CCD-TEMP', 'SET-TEMP', 'CCDTEMP')),
         'filter': filt, 'band': classify_band(filt) or (filt.upper() if filt else ''),
         'mtime': os.path.getmtime(path), 'size': os.path.getsize(path),
+        'jd': frame_jd(header, path)[0],
     }
 
 
@@ -240,7 +294,8 @@ def group_key(fi):
         t = None if fi['temp'] is None else int(round(fi['temp'] / 2.0) * 2)
         return base + (round(fi['exptime'], 1), t)
     if fi['type'] == 'FLAT':
-        return base + (fi['band'] or fi['filter'],)
+        # v5.22.1: the filter NAME, not the band - 'B' (RGB) and 'Bmag' (Johnson) on one wheel are different filters
+        return base + ((fi['filter'] or '').strip() or fi['band'],)
     return base
 
 
@@ -348,6 +403,10 @@ def _write_master(path, data, key, frames, method, extra=None, calhash=None):
     if typ == 'FLAT':
         h['FILTER'] = frames[0]['filter'] or str(key[6])
         h['FLATNORM'] = (True, 'median 1, bias/flat-dark subtracted')
+    jds = [f.get('jd') for f in frames if f.get('jd')]
+    if jds:                                                  # v5.22: date of the master
+        d0 = _dt.datetime(2000, 1, 1, 12) + _dt.timedelta(days=float(np.mean(jds)) - 2451545.0)
+        h['DATE-OBS'] = (d0.strftime('%Y-%m-%dT%H:%M:%S'), 'mean time of the input frames (UT)')
     h['CALHASH'] = (calhash or _input_hash(frames), 'hash of the input frames')
     h['CREATOR'] = 'Calibra'
     for k, v in (extra or {}).items():
@@ -369,8 +428,49 @@ def _sources(folder=None, bias_folder=None, flat_folder=None, dark_folder=None):
     return out
 
 
+def library_path(library, master_path, header=None):
+    """v5.22: where a master belongs in the library: <library>/bin<b>_g<gain>/<bias|flats|darks>/<date>/<name>."""
+    h = header if header is not None else fits.getheader(master_path)
+    t = str(h.get('IMAGETYP', '')).upper() + ' ' + os.path.basename(master_path).upper()
+    sub = 'flats' if 'FLAT' in t and 'DARKFLAT' not in t.replace(' ', '') else ('darks' if 'DARK' in t else 'bias')
+    try:
+        b = int(float(h.get('XBINNING', 1) or 1))
+    except (TypeError, ValueError):
+        b = 1
+    g = h.get('GAIN')
+    gtxt = 'gx' if g is None else 'g' + _fmt(float(g))
+    jd, _ = frame_jd(h, master_path)
+    date = jd_to_date(jd) if jd else 'undated'
+    return os.path.join(library, f"bin{b}_{gtxt}", sub, date, os.path.basename(master_path))
+
+
+def copy_to_library(master_path, library, log=print):
+    """v5.22: copy a master into the library (never overwrites a different file of the same name; never deletes).
+    Returns the library path or None."""
+    if not (library and master_path and os.path.exists(master_path)):
+        return None
+    dst = library_path(library, master_path)
+    if os.path.abspath(dst) == os.path.abspath(master_path):
+        return dst
+    if os.path.exists(dst):
+        try:
+            same = fits.getheader(dst).get('CALHASH') == fits.getheader(master_path).get('CALHASH') and \
+                fits.getheader(dst).get('CALHASH') is not None
+        except Exception:
+            same = False
+        if same or os.path.getsize(dst) == os.path.getsize(master_path) and \
+                os.path.getmtime(dst) >= os.path.getmtime(master_path):
+            return dst
+        root, ext = os.path.splitext(dst)
+        dst = f"{root}_{time.strftime('%Y%m%d%H%M%S')}{ext}"
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(master_path, dst)
+    log(f"  copied to the library: {os.path.relpath(dst, library)}")
+    return dst
+
+
 def build_masters(folder=None, method='sigma', sigma=3.0, min_frames=3, progress=None, log=print, force=False,
-                  bias_folder=None, flat_folder=None, dark_folder=None):
+                  bias_folder=None, flat_folder=None, dark_folder=None, library=None):
     """
     Create (or reuse) master frames for all groups of raw calibration frames - in the bias / flat /
     dark folders (v4.29: every FITS file there is of that type) and/or in a mixed folder (type from
@@ -413,6 +513,14 @@ def build_masters(folder=None, method='sigma', sigma=3.0, min_frames=3, progress
                                  .encode()).hexdigest()[:16]
             except Exception:
                 pass
+        if typ == 'FLAT' and not os.path.exists(out) and fr[0].get('band') and fr[0]['band'] != key[6]:
+            legacy = os.path.join(out_dir, master_name(key[:6] + (fr[0]['band'],)))   # before v5.22.1: named by band
+            try:
+                if os.path.exists(legacy) and str(fits.getheader(legacy).get('FILTER', '')).strip() == key[6]:
+                    out, name = legacy, os.path.basename(legacy)
+                    res['path'] = out
+            except Exception:
+                pass
         if not force and os.path.exists(out):
             try:
                 if fits.getheader(out).get('CALHASH') == h:
@@ -446,6 +554,13 @@ def build_masters(folder=None, method='sigma', sigma=3.0, min_frames=3, progress
             built[key] = out
         log(f"{name}: written ({time.time() - t0:.1f} s){' - ' + res['note'] if res['note'] else ''}")
         results.append(res)
+    if library:                                   # v5.22: masters also into the library
+        for res in results:
+            if res.get('status') in ('built', 'reused'):
+                try:
+                    res['library'] = copy_to_library(res['path'], library, log=log)
+                except Exception as e:
+                    log(f"  {os.path.basename(res['path'])}: not copied to the library ({e})")
     if not raw:
         log("No raw bias/dark/flat frames found (bias/flat/dark folders: every FITS file; mixed folder: "
             "type from IMAGETYP or from file/folder names).")
@@ -472,18 +587,54 @@ def _find_for_flat(flat_key, flats, built, results):
 
 # ------------------------------------------------------------------ master library and selection
 def all_folders():
-    """Configured calibration folders (bias, flat, dark, mixed) - where masters are looked for."""
+    """Configured calibration folders (bias, flat, dark, mixed) - where masters are looked for
+    (v5.22: plus the library, see library_folder())."""
     _load()
     return tuple(d for d in (_STATE['bias_folder'], _STATE['flat_folder'], _STATE['dark_folder'], _STATE['folder']) if d)
 
 
-def find_masters(folder=None, *more):
-    """All master frames (Calibra's, or other software's with IMAGETYP 'Master ...' / name 'master*')."""
+def library_folder():
+    _load()
+    return (_STATE.get('library') or '').strip()
+
+
+_MASTER_SCAN = {}
+
+
+def _scan_masters_only(folder, max_depth):
+    """Like scan_folder, but only files that look like masters by name or IMAGETYP are opened fully
+    (a library may also hold raw frames); cached per folder and modification state."""
+    out = []
+    base = os.path.abspath(folder).rstrip(os.sep).count(os.sep)
+    for dp, dn, fn in os.walk(folder):
+        if dp.count(os.sep) - base >= max_depth:
+            dn[:] = []
+        dn[:] = [d for d in dn if not d.startswith('.') and d.lower() not in ('calibrated',)]
+        for f in sorted(fn):
+            if not f.lower().endswith(FITS_EXT):
+                continue
+            p = os.path.join(dp, f)
+            try:
+                st = os.stat(p)
+                key = (p, st.st_size, int(st.st_mtime))
+                if key not in _MASTER_SCAN:
+                    _MASTER_SCAN[key] = frame_info(p)
+                out.append(_MASTER_SCAN[key])
+            except Exception:
+                continue
+    return out
+
+
+def find_masters(folder=None, *more, library=None):
+    """All master frames (Calibra's, or other software's with IMAGETYP 'Master ...' / name 'master*').
+    v5.22: library = folder searched to LIBRARY_DEPTH levels (masters of many nights)."""
     out, seen = [], set()
     infos = []
     for d in (folder,) + more:
         if d and os.path.isdir(d):
             infos += scan_folder(d)
+    if library and os.path.isdir(library):
+        infos += _scan_masters_only(library, LIBRARY_DEPTH)
     for fi in infos:
         if fi['type'] != 'MASTER' or os.path.abspath(fi['path']) in seen:
             continue
@@ -518,13 +669,25 @@ def _matches(light, m, strict_go=False):
     return True
 
 
+def days_between(light, m):
+    """v5.22: master time - light time in days (None if a date is unknown)."""
+    a, b = (light or {}).get('jd'), (m or {}).get('jd')
+    return None if (a is None or b is None) else float(b) - float(a)
+
+
 def select_masters(light, masters):
-    """Choose (bias, dark, flat, notes) for a light frame (frame_info dict) from find_masters()."""
+    """Choose (bias, dark, flat, notes) for a light frame (frame_info dict) from find_masters().
+    v5.22: of the matching masters the one nearest in time (masters without a date come last);
+    a flat more than FLAT_WARN_DAYS away is noted."""
     notes = []
+    def _dist(m):
+        d = days_between(light, m)
+        return (1e9 if d is None else abs(d), 0 if (d is not None and d <= 0) else 1, m['path'])
     def pick(mtype, extra=None):
         cands = [m for m in masters if m['mtype'] == mtype and _matches(light, m)]
         if extra:
             cands = [m for m in cands if extra(m)]
+        cands = sorted(cands, key=_dist)
         strict = [m for m in cands if _matches(light, m, strict_go=True)]
         if cands and not strict:
             notes.append(f"{mtype.lower()}: no master with the light's gain/offset - using {os.path.basename(cands[0]['path'])}")
@@ -549,9 +712,26 @@ def select_masters(light, masters):
                 dark = dict(dark, scaled=True)
                 notes.append(f"dark scaled from {dark['exptime']:g} s to {exp:g} s")
     band = light['band']
-    flat, _ = pick('FLAT', lambda m: (m['band'] or m['filter']).upper() == (band or light['filter']).upper())
+    # v5.22: a flat of exactly the light's filter NAME first (ED102: 'B' = RGB blue and 'Bmag' = Johnson B are both
+    # band B); only if there is none, another filter name of the same band
+    fname = str(light['filter'] or '').strip().upper()
+    flat, _ = pick('FLAT', lambda m: fname != '' and str(m['filter'] or '').strip().upper() == fname)
+    if flat is None:
+        flat, _ = pick('FLAT', lambda m: (m['band'] or m['filter']).upper() == (band or light['filter']).upper())
+        if flat is not None and fname and str(flat['filter'] or '').strip().upper() != fname:
+            notes.append(f"flat of filter '{flat['filter']}' used for '{light['filter']}' (same band, no flat of this filter)")
     if flat is None:
         notes.append(f"no master flat for filter '{light['filter']}'")
+    else:
+        d = days_between(light, flat)
+        if d is None:
+            notes.append(f"flat {os.path.basename(flat['path'])}: date unknown")
+        elif abs(d) > FLAT_WARN_DAYS:
+            notes.append(f"flat {abs(d):.0f} days {'before' if d < 0 else 'after'} the frame")
+    if bias is not None:
+        d = days_between(light, bias)
+        if d is not None and abs(d) > BIAS_WARN_DAYS:
+            notes.append(f"bias {abs(d):.0f} days from the frame")
     if bias is None and dark is None:
         notes.append("no master bias" + (" or dark" if _STATE.get('use_darks') else ""))
     return bias, dark, flat, notes
@@ -640,7 +820,7 @@ class Calibrator:
     def library(self):
         if self.masters is None:
             _load()
-            self.masters = find_masters(*all_folders()) if _STATE['mode'] == 'auto' else []
+            self.masters = find_masters(*all_folders(), library=library_folder()) if _STATE['mode'] == 'auto' else []
         return self.masters
 
     def choose(self, light):
@@ -739,6 +919,89 @@ def apply_on_the_fly(data, header, path):
             print(f"Calibration on the fly NOT applied to {os.path.basename(path)}: {info.get('error')}")
         return data, False
     return cal, True
+
+
+_DESCRIBE = {}
+
+
+def describe(paths, max_files=None):
+    """v5.22: which masters the frames get with the current settings (on the fly), for the pop-up before a
+    light curve and the line in its CSV. Returns a dict:
+      on (bool), n, n_precal, n_missing (no bias or no flat), n_far (flat > FLAT_WARN_DAYS),
+      combos [(bias, flat, n, max_days)], missing_notes [...], text (multi-line), short (one line, no commas).
+    max_files: check at most this many frames, spread over the list."""
+    _load()
+    paths = list(paths or [])
+    if max_files and len(paths) > max_files:
+        paths = [paths[round(i * (len(paths) - 1) / (max_files - 1))] for i in range(max_files)]
+        paths = list(dict.fromkeys(paths))
+    key = (tuple(paths), state_tag(), _STATE['mode'])
+    if key in _DESCRIBE:
+        return _DESCRIBE[key]
+    out = {'on': bool(_STATE['on_the_fly']), 'n': len(paths), 'n_precal': 0, 'n_missing': 0, 'n_far': 0,
+           'combos': [], 'missing_notes': [], 'text': '', 'short': ''}
+    if not out['on']:
+        out['text'] = out['short'] = "calibration on the fly off (frames measured as loaded)"
+        return out
+    combos, miss = {}, {}
+    for p in paths:
+        try:
+            h = fits.getheader(p)
+            if h.get('NAXIS', 0) < 2:
+                h = fits.getheader(p, 1)
+        except Exception:
+            continue
+        if skip_reason(h, p):
+            out['n_precal'] += 1
+            continue
+        light = frame_info(p, h)
+        bias_p, dark, flat_p, notes = _CAL.choose(light)
+        if flat_p is None or (bias_p is None and dark is None):
+            out['n_missing'] += 1
+            why = "; ".join(n for n in notes if n.startswith('no ')) or "masters missing"
+            miss[why] = miss.get(why, 0) + 1
+            continue
+        fd = None
+        if _STATE['mode'] != 'manual':
+            fm = next((m for m in _CAL.library() if m['path'] == flat_p), None)
+            fd = days_between(light, fm) if fm else None
+        if fd is not None and abs(fd) > FLAT_WARN_DAYS:
+            out['n_far'] += 1
+        k = (bias_p, flat_p)
+        c = combos.setdefault(k, [0, None])
+        c[0] += 1
+        if fd is not None:
+            c[1] = fd if c[1] is None or abs(fd) > abs(c[1]) else c[1]
+    out['combos'] = [(b, f, n, d) for (b, f), (n, d) in sorted(combos.items(), key=lambda x: -x[1][0])]
+    out['missing_notes'] = [f"{n} frame(s): {w}" for w, n in miss.items()]
+
+    def _lbl(p):
+        if not p:
+            return 'none'
+        m = next((x for x in _CAL.library() if x['path'] == p), None) if _STATE['mode'] != 'manual' else None
+        d = jd_to_date(m['jd']) if (m and m.get('jd')) else ''
+        return os.path.basename(p) + (f" ({d})" if d else '')
+    lines = []
+    for b, f, n, d in out['combos']:
+        lines.append(f"{n} frame(s): bias {_lbl(b)}; flat {_lbl(f)}"
+                     + ("" if d is None else f" - flat {abs(d):.1f} d {'before' if d < 0 else 'after'}"))
+    lines += [f"NOT calibrated - {x}" for x in out['missing_notes']]
+    if out['n_precal']:
+        lines.append(f"{out['n_precal']} frame(s) already calibrated (left as they are)")
+    out['text'] = "\n".join(lines) or "no frames"
+    sh = []
+    for b, f, n, d in out['combos'][:3]:
+        fm = next((x for x in _CAL.library() if x['path'] == f), None) if _STATE['mode'] != 'manual' else None
+        fdate = jd_to_date(fm['jd']) if (fm and fm.get('jd')) else os.path.basename(f or '')
+        sh.append(f"flat {fdate}" + ("" if d is None else f" ({abs(d):.0f} d)"))
+    if out['n_missing']:
+        sh.append(f"{out['n_missing']} of {out['n']} frames NOT calibrated")
+    if out['n_precal']:
+        sh.append(f"{out['n_precal']} pre-calibrated")
+    out['short'] = ("calibrated on the fly: " + "; ".join(sh)) if sh else "calibrated on the fly"
+    out['short'] = out['short'].replace(',', ';')
+    _DESCRIBE[key] = out
+    return out
 
 
 def calibrate_to_file(path, out_dir=None, overwrite=False):

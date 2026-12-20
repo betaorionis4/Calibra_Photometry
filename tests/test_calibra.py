@@ -708,7 +708,7 @@ def test_build_masters_and_reuse(tmp_path, monkeypatch):
     res = mf.build_masters(folder, log=lambda *a: None)
     names = sorted(os.path.basename(r['path']) for r in res)
     assert names == ['master_bias_80x64_bin1_g100_o50.fits', 'master_flat_L_80x64_bin1_g100_o50.fits',
-                     'master_flat_V_80x64_bin1_g100_o50.fits']
+                     'master_flat_Vmag_80x64_bin1_g100_o50.fits']        # v5.22.1: filter name, not band
     assert all(r['status'] == 'built' for r in res)
     from astropy.io import fits
     # memmap=False: a memory-mapped master cannot be overwritten on Windows (WinError 32)
@@ -2267,6 +2267,8 @@ def test_header_gain_check():
     assert noise.check_header_gain(1.27, {'GAIN': 100}, out=msgs.append) is None   # no EGAIN
     m = noise.check_header_gain(1.27, dict(h, XBINNING=2), out=msgs.append)
     assert m and 'bin 2' in m and len(msgs) == 2
+    assert noise.check_header_gain(1.0, dict(h, XBINNING=2), out=msgs.append) is None    # v5.21.1: averaging, 4 x EGAIN
+    assert noise.check_header_gain(4.0, dict(h, XBINNING=4), out=msgs.append) is None    # 16 x EGAIN
     g, n = noise.effective_gain(0.25, h)                                       # still returns the setup value
     assert g == 0.25 and n == 1
 
@@ -3173,3 +3175,138 @@ def test_neighbour_correction_catalogue_and_psf():
     m_psf = zp_psf - 2.5 * np.log10(out[-1]['flux'])
     assert abs(m_psf - 16.0) < 0.05, m_psf
     assert 0.0 <= nb.enclosed_fraction(1.2 * fwhm, r_ap, fwhm) < nb.enclosed_fraction(0.0, r_ap, fwhm) <= 1.0
+
+
+def test_aavso_notes_per_row(tmp_path):
+    """v5.21.1: a combined normal run writes the forced-photometry note only on its fixed-position
+    points (per-row 'notes'); averaged points keep the general note."""
+    from python.time_series import save_aavso_report
+    base = {'jd': 2461349.3, 'hjd': 2461349.3, 'mag': 14.3, 'mag_err': 0.02, 'flag': 'OK', 'n_frames': 4,
+            'airmass': 1.1, 'check_mag': 13.97}
+    rows = [dict(base, combined='average'),
+            dict(base, jd=2461349.31, hjd=2461349.31, combined='fixed position',
+                 notes="Ensemble | forced photometry at fixed position")]
+    out = tmp_path / "a.txt"
+    save_aavso_report(rows, str(out), "X", "V", "OBS", notes="Ensemble")
+    lines = [l for l in out.read_text().splitlines() if l.startswith("X,")]
+    assert len(lines) == 2
+    assert "forced photometry" not in lines[0] and lines[0].endswith("Ensemble | 4 frames combined")
+    assert lines[1].endswith("Ensemble | forced photometry at fixed position | 4 frames combined")
+
+
+def test_instrument_match_binning():
+    """v5.21.1: binning counts in match_score - 1x1 and 2x2 setups of one camera no longer tie."""
+    from python import instruments as I
+    h = {'TELESCOP': 'ED102', 'INSTRUME': 'ZWO ASI2600MM Pro', 'FOCALLEN': 571.0, 'XBINNING': 2,
+         'XPIXSZ': 7.52, 'NAXIS': 2, 'NAXIS1': 3120, 'NAXIS2': 2088}
+    def setup(b):
+        s = I.template(f"ED102 {b}x{b}")
+        s['instrument'].update(telescope='ED102', camera='ZWO ASI2600MM Pro', focal_length_mm=571.0,
+                               pixel_um=3.76, sensor_x=6240, sensor_y=4176, binning=b)
+        return s
+    s1, s2 = I.match_score(setup(1), h), I.match_score(setup(2), h)
+    assert s2 >= s1 + 2.0 - 1e-9 and s2 >= 2.0
+
+
+def test_instrument_mismatches_gain_focal():
+    """v5.21.2: camera gain setting in the match; mismatches() lists focal length, binning and gain
+    differences against a setup (warning before a light curve even when no other setup fits)."""
+    from python import instruments as I
+    s = I.template("ED102 1x1")
+    s['instrument'].update(telescope='ED102', camera='ZWO ASI2600MM Pro', focal_length_mm=571.0,
+                           pixel_um=3.76, sensor_x=6248, sensor_y=4176, binning=1, gain=100)
+    h = {'TELESCOP': 'ED102', 'INSTRUME': 'ZWO ASI2600MM Pro', 'FOCALLEN': 571.0, 'XBINNING': 1,
+         'XPIXSZ': 3.76, 'GAIN': 100, 'NAXIS': 2, 'NAXIS1': 6248, 'NAXIS2': 4176}
+    assert I.mismatches(s, h) == []
+    assert I.mismatches(s, dict(h, GAIN=101)) == []                       # 100 / 101 the same
+    m = I.mismatches(s, dict(h, GAIN=0, FOCALLEN=714.0))
+    assert len(m) == 2 and m[0].startswith('focal length 714') and 'gain setting 0' in m[1]
+    assert I.match_score(s, dict(h, GAIN=0)) < I.match_score(s, h) - 1.5
+    m = I.mismatches(s, dict(h, XBINNING=2, NAXIS1=3120, NAXIS2=2088, XPIXSZ=7.52))
+    assert m == ['binning 2x2 (setup 1x1)']                               # 3120 x 2 = 6240: within 1 %
+
+
+def test_master_library_nearest_date(tmp_path, monkeypatch):
+    """v5.22: masters get DATE-OBS; build copies them into the library; of several matching flats the one
+    nearest in time is chosen; describe() reports far flats and frames without masters."""
+    monkeypatch.chdir(tmp_path)
+    from python import master_frames as mf
+    from astropy.io import fits
+    folder, lp, bias, flat_true, star, hot = _cal_set(tmp_path)
+    for dp, _, fn in os.walk(folder):                                 # dates: calibration 5 Nov evening, light same night
+        for f_ in fn:
+            if f_.endswith('.fits'):
+                fits.setval(os.path.join(dp, f_), 'DATE-OBS', value='2026-11-05T17:00:00')
+    fits.setval(lp, 'DATE-OBS', value='2026-11-05T22:00:00')
+    lib = str(tmp_path / "library")
+    res = mf.build_masters(folder, log=lambda *a: None, library=lib)
+    assert all(r.get('library') and os.path.exists(r['library']) for r in res)
+    fl = [r for r in res if 'flat_L' in os.path.basename(r['path'])][0]
+    h = fits.getheader(fl['path'])
+    assert 'DATE-OBS' in h
+    d0 = h['DATE-OBS'][:10]
+    assert os.path.join('bin1_g100', 'flats', d0) in fl['library']
+    # a second, older L flat in the library (date only in the path)
+    old = os.path.join(lib, 'bin1_g100', 'flats', '2020-01-01', 'master_flat_L_80x64_bin1_g100_o50.fits')
+    os.makedirs(os.path.dirname(old))
+    data = fits.getdata(fl['path']); hh = fits.getheader(fl['path']); del hh['DATE-OBS']
+    fits.PrimaryHDU(data=data, header=hh).writeto(old)
+    monkeypatch.setattr(mf, "_STATE", dict(mf._STATE, loaded=True))
+    mf.configure(save=False, on_the_fly=True, folder='', bias_folder='', flat_folder='', dark_folder='',
+                 mode='auto', use_darks=False, library=lib)
+    light = mf.frame_info(lp)
+    b, dk, f, notes = mf._CAL.choose(light)
+    assert f and '2020-01-01' not in f and b                        # the nearer flat, from the library
+    lh = fits.getheader(lp)
+    d = mf.describe([lp])
+    assert d['on'] and d['n_missing'] == 0 and d['n_far'] == 0 and ',' not in d['short']
+    # light 400 days later: the nearest flat is far -> reported
+    lp2 = str(tmp_path / "light_late.fits")
+    lh2 = lh.copy(); lh2['DATE-OBS'] = '2031-06-01T22:00:00'
+    fits.PrimaryHDU(data=fits.getdata(lp), header=lh2).writeto(lp2)
+    d2 = mf.describe([lp2])
+    assert d2['n_far'] == 1 and ' d before' in d2['text']
+    # R frame: no flat -> not calibrated, reported
+    lp3 = str(tmp_path / "light_R.fits")
+    lh3 = lh.copy(); lh3['FILTER'] = 'R'
+    fits.PrimaryHDU(data=fits.getdata(lp), header=lh3).writeto(lp3)
+    d3 = mf.describe([lp3])
+    assert d3['n_missing'] == 1 and 'NOT calibrated' in d3['text']
+    # library copy is idempotent (no second copy)
+    mf.build_masters(folder, log=lambda *a: None, library=lib)
+    n_files = sum(len(fn) for _, _, fn in os.walk(lib))
+    assert n_files == len(res) + 1
+
+
+def test_flat_groups_by_filter_name(tmp_path, monkeypatch):
+    """v5.22.1: flats 'B' (RGB) and 'Bmag' (Johnson) of one binning give two masters; an old master named by band
+    (master_flat_V_ for Vmag frames, before v5.22.1) with the same inputs is reused, not built a second time."""
+    monkeypatch.chdir(tmp_path)
+    from python import master_frames as mf
+    from astropy.io import fits
+    folder, lp, bias, flat_true, star, hot = _cal_set(tmp_path)
+    fd = os.path.join(folder, 'Flats_L')
+    for k, f_ in enumerate(sorted(x for x in os.listdir(fd) if not x.startswith('master'))):
+        p_ = os.path.join(fd, f_)
+        fits.setval(p_, 'FILTER', value='B' if k % 2 else 'Bmag')
+    res = mf.build_masters(folder, log=lambda *a: None, min_frames=2)
+    names = sorted(os.path.basename(r['path']) for r in res if r['type'] == 'FLAT')
+    assert 'master_flat_B_80x64_bin1_g100_o50.fits' in names and 'master_flat_Bmag_80x64_bin1_g100_o50.fits' in names
+    # legacy name: rename the Vmag master to the old band name -> reused under that name
+    vd = [r for r in res if 'flat_Vmag' in os.path.basename(r['path'])][0]['path']
+    legacy = vd.replace('master_flat_Vmag_', 'master_flat_V_')
+    os.replace(vd, legacy)
+    res2 = mf.build_masters(folder, log=lambda *a: None, min_frames=2)
+    st = {os.path.basename(r['path']): r['status'] for r in res2}
+    assert st.get('master_flat_V_80x64_bin1_g100_o50.fits') == 'reused' and not os.path.exists(vd)
+
+
+def test_filter_mag_names_any_keywords():
+    """v5.22.1: 'Vmag'/'Bmag' (NINA, ED102) are V/B also when the active setup has the keywords V/B (MWT) -
+    before, Light Curves offered 'VMAG' as an unknown filter."""
+    from python.filters import classify_band, classify_filter
+    for keys in (('Vmag', 'Bmag', 'L', 'U', 'R', 'I'), ('V', 'B', 'L', 'U', 'R', 'I')):
+        assert [classify_band(f, *keys) for f in ('Vmag', 'VMAG', 'Bmag', 'B_mag', 'Rmag', 'Imag', 'L')] == \
+            ['V', 'V', 'B', 'B', 'R', 'I', 'L']
+        assert [classify_band(f, *keys) for f in ('Red', 'Ha', 'SII', "r'")] == [None, None, None, None]
+    assert classify_filter('Vmag', 'V', 'B') == 'V' and classify_filter('Bmag', 'V', 'B') == 'B'

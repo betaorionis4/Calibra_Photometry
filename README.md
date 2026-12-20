@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.21 — 2026-12-19  
+**Version:** 5.22.2 — 2026-12-20  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -24,8 +24,17 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
 
+## What's new in v5.22 (2026-12-20)
+
+- v5.22.2: Light Curves takes the colour term from the instrument setup (on switching and after saving new coefficients) and asks before a run when the *Color Term* field differs from it; AAVSO comment names the catalogue actually used.
+- v5.22.1: `Vmag`/`Bmag` frames are recognised as V/B with any active setup (before: "VMAG" offered as unknown filter in Light Curves when the frames were loaded with the MWT setup active); master flats are built per filter name (`B` and `Bmag` no longer mixed).
+- **Master library**: one folder with the master bias/flats of all nights (e.g. `<library>/bin2_g100/flats/2026-11-05/`), set per instrument setup in *Pre-processing → Master Frames*. *Build / Update Masters* copies new masters there (never overwrites or deletes).
+- Masters are **chosen by date**: the flat (and bias) nearest in time to each light frame, with an exact filter-name match first (`B` ≠ `Bmag`). A pop-up before a light curve warns when frames have no master or only a flat more than 3 days away; the CSV header and the AAVSO comment say which masters were used.
+
 ## What's new in v5.21 (2026-12-19)
 
+- v5.21.2: the pop-up also warns when the frames contradict the active setup and no other setup fits (other **focal length**, binning, **camera gain setting**, sensor, camera); the camera gain setting counts in the setup match; the gain check accepts EGAIN × binning² (cameras that average binned pixels, e.g. MWT and ASI2600).
+- v5.21.1: a **pop-up warns** when a light curve or *Multiband Analysis* is started with frames of another instrument setup (switch, run anyway or cancel); the binning now counts, so a 2x2 run is no longer taken for 1x1. Combined light curves: the AAVSO note *forced photometry at fixed position* only on points measured that way.
 - Light Curves, **neighbouring stars**: a star next to the target no longer adds its light. Choose *Subtract catalogue neighbours* (their catalogue light inside the aperture is removed) or *PSF photometry* (all stars fitted together, as in Cluster CMD), for target, comparison and check stars alike. V0464 Cep: V 17.0 instead of 16.5 (faint target) or 15.3 (centroid on the neighbour).
 - Faint target: the position no longer follows comparison stars with wrong chart positions (check star 0.3 mag too faint at a small aperture before).
 

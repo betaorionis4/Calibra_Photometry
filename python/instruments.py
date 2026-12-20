@@ -39,7 +39,7 @@ SETTING_KEYS = (
     'catalog_search_radius', 'calib_peak_limit', 'extinction_kv', 'extinction_kb', 'extinction_ku', 'extinction_kr', 'extinction_ki',
     'ts_lat', 'ts_lon', 'ts_coeff', 'ts_k', 'diff_tbv', 'diff_tvbv', 'diff_tbbv',
     'plate_radius', 'plate_fov', 'xy_x_min', 'xy_x_max', 'xy_y_min', 'xy_y_max',
-    'cal_bias_folder', 'cal_flat_folder', 'cal_dark_folder', 'cal_frames_folder', 'cal_mode',
+    'cal_bias_folder', 'cal_flat_folder', 'cal_dark_folder', 'cal_frames_folder', 'cal_library', 'cal_mode',
     'cal_use_darks', 'cal_on_the_fly', 'cal_combine_method', 'cal_min_frames',
     'flat_already_bias_subtracted', 'bias_path', 'flat_v_path', 'flat_b_path', 'flat_l_path', 'dark_path',
 )
@@ -300,7 +300,7 @@ def match_score(setup, header):
     for k in ('sensor_x', 'sensor_y'):
         if _f(ins.get(k)) and _f(h.get(k)):
             checks += 1
-            score += 1.0 if abs(_f(ins[k]) - h[k]) < 2 else -1.0
+            score += 1.0 if abs(_f(ins[k]) / h[k] - 1) < 0.01 else -1.0     # v5.21.2: 1 % (binning drops a few columns)
     if _f(ins.get('focal_length_mm')) and _f(h.get('focal_length_mm')):
         checks += 1
         score += 1.5 if abs(_f(ins['focal_length_mm']) / h['focal_length_mm'] - 1) < 0.08 else -1.5
@@ -312,12 +312,55 @@ def match_score(setup, header):
     if _f(ins.get('pixel_um')) and _f(h.get('pixel_um')):
         checks += 1
         score += 0.5 if abs(_f(ins['pixel_um']) - h['pixel_um']) < 0.05 else -0.5
+    if _f(ins.get('binning')) and _f(h.get('binning')):
+        # v5.21.1: binning - otherwise the 1x1 and 2x2 setups of one camera score the same
+        checks += 1
+        score += 1.0 if int(_f(ins['binning'])) == int(h['binning']) else -1.0
+    if _f(ins.get('gain')) is not None and _f(h.get('gain')) is not None:
+        # v5.21.2: the camera's gain SETTING (e.g. ASI2600 gain 0 ~0.7 e-/ADU, gain 100 ~0.25 e-/ADU)
+        checks += 1
+        score += 0.5 if abs(_f(ins['gain']) - h['gain']) <= GAIN_SETTING_TOL else -1.5
     for k in ('telescope', 'camera'):
         a, b = str(ins.get(k) or '').lower().strip(), str(h.get(k) or '').lower().strip()
         if a and b:
             checks += 1
             score += 0.7 if (a in b or b in a) else -0.3
     return score if checks else 0.0
+
+
+GAIN_SETTING_TOL = 2.0      # camera gain settings 100 and 101 count as the same
+
+
+def mismatches(setup, header):
+    """v5.21.2: what in the FITS header does not fit the setup (only fields known on both sides):
+    focal length / pixel scale, binning, camera gain setting, sensor size, camera name.
+    Returns a list of short texts (empty = no contradiction)."""
+    h = from_header(header)['instrument']
+    ins = setup.get('instrument') or {}
+    out = []
+    fs, fh = _f(ins.get('focal_length_mm')), _f(h.get('focal_length_mm'))
+    if fs and fh:
+        if abs(fs / fh - 1) >= 0.08:
+            out.append(f"focal length {fh:g} mm (setup {fs:g} mm)")
+    else:
+        sc = derived(setup)['pixel_scale']
+        if sc and h.get('pixel_scale') and abs(sc / h['pixel_scale'] - 1) >= 0.1:
+            out.append(f"pixel scale {h['pixel_scale']:.2f}\"/px (setup {sc:.2f}\"/px)")
+    bs, bh = _f(ins.get('binning')), _f(h.get('binning'))
+    if bs and bh and int(bs) != int(bh):
+        out.append(f"binning {int(bh)}x{int(bh)} (setup {int(bs)}x{int(bs)})")
+    gs, gh = _f(ins.get('gain')), _f(h.get('gain'))
+    if gs is not None and gh is not None and abs(gs - gh) > GAIN_SETTING_TOL:
+        out.append(f"camera gain setting {gh:g} (setup {gs:g}) - e-/ADU differ")
+    for k in ('sensor_x', 'sensor_y'):
+        if _f(ins.get(k)) and _f(h.get(k)) and abs(_f(ins[k]) / h[k] - 1) >= 0.01:
+            out.append(f"sensor {int(h.get('sensor_x', 0))} x {int(h.get('sensor_y', 0))} px "
+                       f"(setup {int(_f(ins.get('sensor_x')) or 0)} x {int(_f(ins.get('sensor_y')) or 0)})")
+            break
+    a, b = str(ins.get('camera') or '').lower().strip(), str(h.get('camera') or '').lower().strip()
+    if a and b and not (a in b or b in a):
+        out.append(f"camera '{h.get('camera')}' (setup '{ins.get('camera')}')")
+    return out
 
 
 def best_match(header, names=None):

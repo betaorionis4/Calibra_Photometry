@@ -35,9 +35,12 @@ def classify_filter(filt, v_key="Vmag", b_key="Bmag"):
         return 'V'
     if b and f == b:
         return 'B'
-    # 2. single letter
+    # 2. single letter; v5.22.1: also 'Vmag' / 'Bmag' (NINA, ED102) whatever the keywords of the active setup are
     if f in ('V', 'B'):
         return f
+    m = re.fullmatch(r'([VB])[_\- ]?MAG', f)
+    if m:
+        return m.group(1)
     # 3. keyword contained (only meaningful for keywords of >= 2 characters)
     v_in = bool(v) and len(v) >= 2 and v in f
     b_in = bool(b) and len(b) >= 2 and b in f
@@ -89,6 +92,9 @@ def _classify_uri(f, u_key, r_key, i_key):
         return None
     if f in ('U', 'R', 'I', 'RC', 'IC', 'RJ', 'IJ'):  # 2. single letter / Cousins Rc, Ic
         return f[0]
+    m = re.fullmatch(r'([URI])[_\- ]?MAG', f)          # v5.22.1: 'Umag', 'Rmag', 'Imag'
+    if m:
+        return m.group(1)
     hits = [b for b, k in keys.items() if k and len(k) >= 2 and k in f]   # 3. keyword contained
     if len(hits) == 1:
         return hits[0]

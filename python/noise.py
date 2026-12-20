@@ -79,6 +79,10 @@ def check_header_gain(gain, header, tol=0.25, out=print):
         b = int(header.get('XBINNING', 1) or 1)
     except (TypeError, ValueError):
         b = 1
+    if b > 1 and abs(g / (eg * b * b) - 1) <= tol:
+        # v5.21.1: the camera AVERAGES the binned pixels (MWT ASI6200 / MaxIm, ASI2600 / NINA): the gain of a
+        # binned pixel is EGAIN (per unbinned pixel) x bin^2 - measured 2026-12-20 by photon transfer
+        return None
     key = (round(g, 3), round(eg, 3), b)
     if key in _GAIN_WARNED:
         return None
@@ -88,8 +92,8 @@ def check_header_gain(gain, header, tol=0.25, out=print):
            f"(Settings -> CCD). Only the error estimates depend on it (photon errors scale with "
            f"1/sqrt(gain)); check the setup.")
     if b > 1:
-        msg += (f" At bin {b} the effective value can legitimately differ (it depends on whether the "
-                f"driver sums or averages the pixels) - best measured with flats and biases at this binning.")
+        msg += (f" At bin {b} the value of a binned pixel is EGAIN if the camera sums the pixels and "
+                f"EGAIN x {b * b} = {eg * b * b:.3f} if it averages them (MWT and ASI2600 average); the setup fits neither.")
     if out:
         out(msg)
     return msg

@@ -3478,6 +3478,8 @@ def run_config_gui(pipeline_callback=None):
     vars_dict["cal_flat_folder"] = (calflat_var, str)
     vars_dict["cal_dark_folder"] = (caldark_var, str)
     vars_dict["cal_frames_folder"] = (calfolder_var, str)
+    callib_var = tk.StringVar(value=_mcfg.get('library', ''))            # v5.22: master library (per setup)
+    vars_dict["cal_library"] = (callib_var, str)
 
     def _cal_folder_row(r, label, var, button, title):
         tk.Label(lf_mast, text=label).grid(row=r, column=0, sticky=tk.W, padx=10, pady=2)
@@ -3522,6 +3524,14 @@ def run_config_gui(pipeline_callback=None):
                        ("exp", "Exp / temp", 90), ("n", "N", 40), ("file", "File", 330)):
         cal_tree.heading(c_, text=t_); cal_tree.column(c_, width=w_, anchor="w" if c_ == "file" else "center")
     cal_tree.grid(row=7, column=0, columnspan=5, sticky="ew", padx=10, pady=(2, 6))
+    _cal_folder_row(8, "Master library:", callib_var, "Browse Library...",
+                    "Master library: one folder with the masters of all nights (searched to any depth)")
+    tk.Label(lf_mast, text="Master library (v5.22): the masters of all nights in one place, e.g. <library>/bin2_g100/flats/2026-11-05/. "
+                           "'Build / Update Masters' copies new masters there (nothing is deleted). For every light frame the "
+                           "matching master NEAREST IN TIME is used (bias, flat of the filter); flats more than "
+                           f"{_mf.FLAT_WARN_DAYS:g} days away and frames without masters are reported before a light curve.",
+             fg="#555", font=("Arial", 8, "italic"), justify=tk.LEFT, wraplength=760).grid(
+        row=9, column=0, columnspan=5, sticky=tk.W, padx=10, pady=(0, 6))
 
     def _cal_folders():
         return {k: v.get().strip() for k, v in (('bias_folder', calbias_var), ('flat_folder', calflat_var),
@@ -3530,15 +3540,21 @@ def run_config_gui(pipeline_callback=None):
     def cal_show_masters():
         cal_tree.delete(*cal_tree.get_children())
         dirs = [d for d in _cal_folders().values() if d and os.path.isdir(d)]
-        if not dirs:
+        lib_ = callib_var.get().strip()
+        lib_ = lib_ if lib_ and os.path.isdir(lib_) else None
+        if lib_:
+            dirs_all = dirs + [lib_]
+        else:
+            dirs_all = dirs
+        if not dirs_all:
             cal_mast_status.set("Choose the folder with your bias frames and the folder with your flat frames. "
                                 "'Build / Update Masters' creates the master frames in these folders.")
             return
         try:
-            folder = os.path.commonpath([os.path.abspath(d) for d in dirs]) if len(dirs) > 1 else dirs[0]
+            folder = os.path.commonpath([os.path.abspath(d) for d in dirs_all]) if len(dirs_all) > 1 else dirs_all[0]
         except ValueError:                       # e.g. different drives on Windows
             folder = None
-        ms = _mf.find_masters(*dirs)
+        ms = _mf.find_masters(*dirs, library=lib_)
         from astropy.io import fits as _fits
         for m in ms:
             g_ = "" if m['gain'] is None else f"{m['gain']:g}"
@@ -3553,7 +3569,7 @@ def run_config_gui(pipeline_callback=None):
             cal_tree.insert("", "end", values=(m['mtype'], m['filter'] if m['mtype'] == 'FLAT' else "",
                                                f"{m['shape'][1]}x{m['shape'][0]} / {m['xbin']}", f"{g_} / {o_}", et, n_,
                                                os.path.relpath(m['path'], folder) if folder else m['path']))
-        where = folder if len(dirs) == 1 else "the calibration folders"
+        where = folder if len(dirs_all) == 1 else ("the calibration folders and the library" if lib_ else "the calibration folders")
         cal_mast_status.set(f"{len(ms)} master frame(s) in {where}." if ms else
                             f"No master frames yet in {where} - press 'Build / Update Masters'.")
 
@@ -3584,6 +3600,7 @@ def run_config_gui(pipeline_callback=None):
                 res = _mf.build_masters(dirs['folder'] or None, method=method, min_frames=minf,
                                         bias_folder=dirs['bias_folder'] or None, flat_folder=dirs['flat_folder'] or None,
                                         dark_folder=dirs['dark_folder'] or None,
+                                        library=callib_var.get().strip() or None,
                                         progress=lambda x, name: root.after(0, lambda: cal_mast_status.set(
                                             f"Building {name} ... {100 * x:.0f} %")),
                                         log=_log)
@@ -3650,6 +3667,7 @@ def run_config_gui(pipeline_callback=None):
             sat = 63000.0
         try:
             _mf.configure(on_the_fly=bool(cal_fly_var.get()), mode=cal_mode_var.get(), **_cal_folders(),
+                          library=callib_var.get().strip(),
                           use_darks=bool(cal_darks_var.get()), flat_already_sub=bool(flat_bias_sub_var.get()), sat_limit=sat,
                           manual={'bias': vars_dict["bias_path"][0].get(), 'dark': vars_dict["dark_path"][0].get(),
                                   'flat_V': vars_dict["flat_v_path"][0].get(), 'flat_B': vars_dict["flat_b_path"][0].get(),
@@ -3660,7 +3678,8 @@ def run_config_gui(pipeline_callback=None):
                          "(already calibrated frames are left as they are). Raw files stay unchanged."
                          if cal_fly_var.get() else
                          "Calibration on the fly is OFF: frames are measured as loaded (raw, or cal_ files written below).")
-    for _v in (cal_fly_var, cal_mode_var, cal_darks_var, flat_bias_sub_var, calfolder_var, calbias_var, calflat_var, caldark_var):
+    for _v in (cal_fly_var, cal_mode_var, cal_darks_var, flat_bias_sub_var, calfolder_var, calbias_var, calflat_var, caldark_var,
+               callib_var):
         _v.trace_add("write", cal_sync)
     for _k in ("bias_path", "dark_path", "flat_v_path", "flat_b_path", "flat_l_path"):
         vars_dict[_k][0].trace_add("write", cal_sync)
@@ -4308,6 +4327,8 @@ def run_config_gui(pipeline_callback=None):
 
         def save_():
             p_ = _tr.save_result(res, setup_ or None)
+            if setup_ and vars_dict.get('ts_coeff_sync'):
+                vars_dict['ts_coeff_sync'](setup_)        # v5.22.2: Light Curves uses the new value at once
             if setup_:
                 trans_status_var.set(f"Saved to instrument setup '{setup_}' and {os.path.basename(p_)}.")
                 messagebox.showinfo("Transformation Coefficients",
@@ -6114,6 +6135,22 @@ def run_config_gui(pipeline_callback=None):
     vars_dict["ts_chart"] = (ts_chart_var, str)
     ttk.Entry(lf_ts_coeff, textvariable=ts_chart_var, width=10).grid(row=3, column=3, sticky=tk.W, padx=2)
 
+    def ts_coeff_sync(setup_=None):
+        '''v5.22.2: Color Term field = coefficient of the light-curve band in the instrument setup (if it has one).
+        The field is also a per-setup setting, so an old value (e.g. MWT 0.018 copied into a new setup) used to
+        stay after new coefficients were saved. Returns the setup value or None.'''
+        try:
+            from python.transforms import setup_coeff
+            setup_ = setup_ or (vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else "")
+            val_, _c = setup_coeff(setup_, ts_filter_var.get().upper())
+            if val_ is not None:
+                ts_coeff_var.set(round(val_, 4))
+            return val_
+        except Exception as e_:
+            print(f"Coefficient not synchronised: {e_}")
+            return None
+    vars_dict['ts_coeff_sync'] = ts_coeff_sync
+
     def load_ts_coefficients():
         import json
         # v5.5: coefficient of the light-curve band from the active instrument setup (step C), e.g.
@@ -6499,6 +6536,7 @@ def run_config_gui(pipeline_callback=None):
             band_ = ts_filter_var.get().upper()
             recs_ = comparison_star_records(resolved_ensemble, check_star_data, cat_name_, 'V' if band_ == 'L' else band_)
             off_, n_off_ = catalogue_offset(recs_)
+            vars_dict['ts_cat_used'] = {str(r_.get('cat_source', '')) for r_ in recs_ if r_.get('cat_source')}   # v5.22.2
             if lc_mode == "calibrated" and n_off_:
                 for r_ in results:
                     m_ = r_.get('mag')
@@ -6514,6 +6552,14 @@ def run_config_gui(pipeline_callback=None):
                      'coefficient': ts_coeff_var.get() if ts_do_trans_var.get() else 0.0,
                      'chart': ts_chart_var.get(), 'reference_catalogue': cat_name_}
             header_lines = lc_header_lines(meta_, recs_)
+            try:                                              # v5.22: masters used
+                from python import master_frames as _mf3
+                cal_d_ = _mf3.describe(vars_dict.get('ts_cal_files') or [], max_files=60)
+                header_lines.append("# calibration: " + cal_d_['short'])
+                for l_ in cal_d_['text'].splitlines():
+                    header_lines.append("#   " + l_)
+            except Exception as e_c:
+                print(f"Light-curve CSV: calibration line not added ({e_c})")
         except Exception as e_:
             print(f"Light-curve CSV: star information not added ({e_})")
         fieldnames = _csv_fields(results)
@@ -6538,17 +6584,34 @@ def run_config_gui(pipeline_callback=None):
 
             # Construct header comments (Fix)
             cat_name = vars_dict.get("reference_catalog", (tk.StringVar(value="na"), None))[0].get()
+            import re as _re22                                # v5.22.2: name the catalogue that answered
+            used_ = vars_dict.get('ts_cat_used') or set()
+            m_ = [_re22.search(r'local (.+?) copy instead of', u_) for u_ in used_]
+            if m_ and all(m_) and len({x.group(1) for x in m_}) == 1:
+                cat_name = f"{m_[0].group(1)} (local copy; {cat_name} has no stars here)"
             report_comments = f"RefCat: {cat_name}"
+            try:                                              # v5.22: calibration in the AAVSO comment
+                from python import master_frames as _mf4
+                report_comments += " | " + _mf4.describe(vars_dict.get('ts_cal_files') or [], max_files=60)['short']
+            except Exception:
+                pass
             if is_trans == "YES":
                 report_comments += " | Transformed to Johnson-Cousins"
 
             # Construct observation notes (Ensemble details)
             ens_names = " ".join([s['name'] for s in resolved_ensemble])
             report_notes = f"Ensemble of {len(resolved_ensemble)}- {ens_names}"
-            if faint:
-                report_notes += " | forced photometry at fixed position; fluxes of the frames of a point summed (see n_frames in CSV)"
+            # v5.21.1: the forced-photometry note only for points measured at a fixed position - a faint-target
+            # run (all points), or the fixed-position groups of a combined normal run (not its averaged groups)
+            forced_note_ = " | forced photometry at fixed position; fluxes of the frames of a point summed (see n_frames in CSV)"
+            aavso_rows_ = results
+            if faint and faint.get('suffix', '_faint') != '_combined':
+                report_notes += forced_note_
+            elif faint:
+                aavso_rows_ = [dict(r_, notes=report_notes + forced_note_) if r_.get('combined') == 'fixed position'
+                               else r_ for r_ in results]
 
-            save_aavso_report(results, out_aavso, ts_target_name_var.get(), aavso_band(ts_filter_var.get()), ts_obs_var.get(),
+            save_aavso_report(aavso_rows_, out_aavso, ts_target_name_var.get(), aavso_band(ts_filter_var.get()), ts_obs_var.get(),
                               comp_name=comp_name, comp_mag=comp_mag, 
                               check_name=check_name, check_mag=check_mag,
                               trans=is_trans, software_version=APP_VERSION,
@@ -6723,7 +6786,33 @@ def run_config_gui(pipeline_callback=None):
         if not files:
             messagebox.showwarning("No Matching Files", f"None of the checked files match the selected filter: {selected_filter}")
             return
-            
+        # v5.21.1: pop-up when the frames belong to another instrument setup (a multiband run asks once, before its first band)
+        if on_done is None and vars_dict.get('instrument_run_check') and \
+                not vars_dict['instrument_run_check'](files, "Light Curve"):
+            return
+        if on_done is None and vars_dict.get('calib_run_check') and \
+                not vars_dict['calib_run_check'](files, "Light Curve"):       # v5.22
+            return
+        vars_dict['ts_cal_files'] = list(files)          # v5.22: masters used -> CSV / AAVSO comment
+        vars_dict['ts_cat_used'] = set()
+        if ts_do_trans_var.get():                         # v5.22.2: Color Term field vs. the setup's coefficient
+            try:
+                from python.transforms import setup_coeff, BAND_COEFF
+                setup_ = vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else ""
+                val_, _c = setup_coeff(setup_, ts_filter_var.get().upper())
+                if val_ is not None and abs(float(ts_coeff_var.get()) - val_) > 5e-4:
+                    ans_ = messagebox.askyesnocancel(
+                        "Colour transformation",
+                        f"The Color Term field is {float(ts_coeff_var.get()):+.4f}, but instrument setup '{setup_}' has "
+                        f"{BAND_COEFF.get(ts_filter_var.get().upper(), '?')} = {val_:+.4f}.\n\n"
+                        f"Yes: use the setup value {val_:+.4f}\nNo: keep {float(ts_coeff_var.get()):+.4f}\nCancel: do not run")
+                    if ans_ is None:
+                        return
+                    if ans_:
+                        ts_coeff_var.set(round(val_, 4))
+            except Exception as e_:
+                print(f"Coefficient check skipped: {e_}")
+
         # Collect Ensemble & Check Star
         ensemble_data = []
         check_star_data = None
@@ -6984,6 +7073,15 @@ def run_config_gui(pipeline_callback=None):
                 + ("\nTwo-band transformations: " + ", ".join(f"{a_}+{b_}" for a_, b_ in pairs) if pairs
                    else "\nNo two-band transformation possible (needs V and B, R or I)")
                 + "\n\nContinue?")
+        # v5.21.1: instrument setup check (pop-up) once for all bands
+        mb_paths_ = [loaded_files[int(iid)]['path'] for iid in tree.get_children()
+                     if tree.item(iid, 'values')[0] == '[X]' and lband_of(str(loaded_files[int(iid)]['filter']).upper())]
+        if vars_dict.get('instrument_run_check') and \
+                not vars_dict['instrument_run_check'](mb_paths_, "Multiband Analysis"):
+            return
+        if vars_dict.get('calib_run_check') and \
+                not vars_dict['calib_run_check'](mb_paths_, "Multiband Analysis"):     # v5.22
+            return
         if not messagebox.askyesno("Multiband Analysis", text):
             return
         state = {'bands': bands, 'i': 0, 'csv': {}, 'csv_single': {}, 'failed': [], 'orig': ts_filter_var.get(),
@@ -10650,6 +10748,8 @@ def run_config_gui(pipeline_callback=None):
         active_inst_var.set(name)
         if n == 0:
             inst_apply_descriptive(name)
+        if vars_dict.get('ts_coeff_sync'):
+            vars_dict['ts_coeff_sync'](name)            # v5.22.2: Color Term from the setup's coefficients
         inst_hint_btn.pack_forget(); inst_hint['name'] = None
         inst_refresh(name)
         print(f"Instrument setup '{name}' active" + (f" ({n} settings applied)." if n else "."))
@@ -10680,10 +10780,98 @@ def run_config_gui(pipeline_callback=None):
                       f"'{act}' (sensor size / focal length / camera). Switch in the sidebar if needed.")
             else:
                 inst_hint_btn.pack_forget(); inst_hint['name'] = None
+                mm_ = _inst.mismatches(_inst.load(act), h) if act and _inst.load(act) else []
+                if mm_:                                  # v5.21.2
+                    print(f"Note: the loaded frames do not fit the active instrument setup '{act}': " + "; ".join(mm_))
         except Exception as e:
             print(f"Instrument check: {e}")
     inst_hint_btn.config(command=lambda: inst_switch(inst_hint['name']) if inst_hint['name'] else None)
     vars_dict['instrument_check'] = inst_check_files
+
+    def inst_check_before_run(paths, title="Light Curve"):
+        """v5.21.1: before a light-curve run (normal or multiband) - if the frames fit another instrument
+        setup clearly better than the active one, ask (pop-up): switch / continue / cancel.
+        v5.21.2: also when no other setup fits but the frames contradict the active one (focal length,
+        binning, camera gain setting, sensor, camera): run anyway / cancel.
+        Returns False when the run should not start."""
+        if not paths:
+            return True
+        try:
+            from astropy.io import fits as _fits
+            act = active_inst_var.get()
+            act_setup = _inst.load(act) if act else None
+            best, why = None, []
+            n_ = len(paths)                                       # up to 10 frames spread over the list (mixed loads)
+            sample_ = [paths[round(i * (n_ - 1) / 9)] for i in range(10)] if n_ > 10 else list(paths)
+            for p_ in dict.fromkeys(sample_):
+                h = _fits.getheader(p_)
+                if h.get('NAXIS', 0) < 2:
+                    h = _fits.getheader(p_, 1)
+                b_, s_ = _inst.best_match(h)
+                a_ = _inst.match_score(act_setup, h) if act_setup else 0.0
+                mm_ = _inst.mismatches(act_setup, h) if act_setup else []
+                why += [m for m in mm_ if m not in why]
+                if not best and b_ and b_ != act and s_ >= 2.0 and s_ > a_ + 1.0:
+                    best = b_
+        except Exception as e:
+            print(f"Instrument check: {e}")
+            return True
+        why_txt = "".join(f"\n  - {w}" for w in why)
+        if best:
+            ans = messagebox.askyesnocancel(
+                f"{title} - instrument setup",
+                f"The frames look like the instrument setup\n\n    '{best}'\n\nbut the active setup is\n\n    '{act or 'none'}'."
+                + (f"\n\nThe frames differ from '{act}' in:{why_txt}" if why else "") + "\n\n"
+                "Gain, read noise, aperture and saturation come from the setup, so magnitudes and errors can be off.\n\n"
+                f"Yes = switch to '{best}' and run\nNo = run with '{act or 'none'}'\nCancel = do not run")
+            if ans is None:
+                return False
+            if ans:
+                inst_switch(best)
+                print(f"Instrument setup switched to '{best}' before the run.")
+            else:
+                print(f"Warning: run with the setup '{act}', although the frames fit '{best}' better.")
+            return True
+        if why:
+            ok = messagebox.askokcancel(
+                f"{title} - instrument setup",
+                f"The frames do not fit the active instrument setup '{act}':{why_txt}\n\n"
+                "No other setup fits them either. Gain, aperture and saturation come from the setup, so errors "
+                "(and with a wrong focal length or binning the apertures) can be off. If these frames are taken "
+                "often, make a setup for them (Instrument Setups -> fill from a FITS header).\n\n"
+                f"OK = run with '{act}'\nCancel = do not run")
+            if not ok:
+                return False
+            print(f"Warning: run with the setup '{act}', although the frames differ in: " + "; ".join(why))
+        return True
+    vars_dict['instrument_run_check'] = inst_check_before_run
+
+    def cal_check_before_run(paths, title="Light Curve"):
+        """v5.22: with calibration on the fly - pop-up when frames would stay uncalibrated (no matching bias or
+        flat) or get a flat more than FLAT_WARN_DAYS away. Returns False when the run should not start."""
+        try:
+            from python import master_frames as _mf2
+            d = _mf2.describe(paths, max_files=20)
+        except Exception as e:
+            print(f"Calibration check: {e}")
+            return True
+        if not d['on'] or (not d['n_missing'] and not d['n_far']):
+            return True
+        head = []
+        if d['n_missing']:
+            head.append(f"{d['n_missing']} of {d['n']} checked frames would stay UNCALIBRATED (no matching master bias or flat).")
+        if d['n_far']:
+            head.append(f"{d['n_far']} of {d['n']} checked frames get a flat more than {_mf2.FLAT_WARN_DAYS:g} days away.")
+        ok = messagebox.askokcancel(
+            f"{title} - calibration",
+            "\n".join(head) + "\n\nMasters (checked frames):\n" + d['text'][:1500] +
+            "\n\nAdd the masters of these nights to the master library (Preprocessing -> Master Frames), or run anyway."
+            "\n\nOK = run anyway\nCancel = do not run")
+        if not ok:
+            return False
+        print("Warning: run although " + " ".join(head))
+        return True
+    vars_dict['calib_run_check'] = cal_check_before_run
 
     def inst_manage():
         """Dialog: list of setups, instrument / site / filter / planning data, fill from FITS header."""

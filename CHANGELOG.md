@@ -4,6 +4,77 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.22.2] — 2026-12-20 — Light Curves: colour term from the instrument setup
+
+Changed files: `gui.py`, `python/version.py`, `docs/user_manual.md`, `README.md`.
+
+### Fixed
+- The *Color Term* field of Light Curves is itself stored per instrument setup. A value copied into a new setup (e.g. the MWT Tv_bv 0.018 in the ED102 setups) stayed there after new coefficients were saved for the setup, and a run with *Apply Color Transformation* used it (AE UMa, ED102: 0.018 instead of −0.0139).
+  - Switching setups and *Save to Instrument Setup* (transformation coefficients) now set the field to the setup's coefficient of the light-curve band.
+  - Before a run with transformation on, a pop-up asks when the field differs from the setup's coefficient (use setup value / keep / cancel).
+- AAVSO comment *RefCat*: when the chosen reference catalogue has no stars in the field and a local copy of another catalogue answered (e.g. Stetson chosen, ATLAS used), the comment names the catalogue used.
+
+---
+
+## [5.22.1] — 2026-12-20 — Filter names Vmag/Bmag with any setup; flat masters per filter name
+
+Changed files: `python/filters.py`, `python/master_frames.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Fixed
+- `Vmag`, `Bmag` (and `Umag`, `Rmag`, `Imag`, also with `_`/`-`) are recognised as V, B, … whatever the filter keywords of the active setup are. Before, with a setup using the keywords V/B (MWT, Standard) active when frames were loaded, Light Curves offered "VMAG"/"BMAG" as unknown filters and no V/B frames were found.
+- *Build / Update Masters* groups flats by **filter name** instead of band: flats `B` (RGB) and `Bmag` (Johnson) of the same binning and gain give two masters instead of one mixed master. New master flats are named after the filter (`master_flat_Vmag_…`); an existing master named by band (`master_flat_V_…`) with the same filter in its header is still reused, not built a second time.
+
+### Tests
+- `test_filter_mag_names_any_keywords`, `test_flat_groups_by_filter_name`; `test_build_masters_and_reuse` expects `master_flat_Vmag_…`.
+
+---
+
+## [5.22] — 2026-12-20 — Master library: masters of all nights in one place, chosen by date
+
+Changed files: `gui.py`, `python/master_frames.py`, `python/instruments.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- **Master library** (*Pre-processing → Master Frames*, row *Master library*; stored per instrument setup): one folder with the masters of all nights, searched to any depth. Suggested layout `<library>/bin<b>_g<gain>/<bias|flats|darks>/<YYYY-MM-DD>/master_….fits`. *Build / Update Masters* copies every built or reused master into the library (copy only, never overwrites, never deletes).
+- Masters carry the observing date: `DATE-OBS` = mean date of the input frames (new masters). For masters without it the date comes from `DATE-AVG`/`MJD-OBS`/`JD` or, failing that, from a date in the folder path (`…/2026-11-05/…`, 12 UT).
+- **Selection by date**: of all masters that fit (size, binning, gain, offset, filter) the one nearest in time to the light frame is used; on a tie the earlier one. Notes when the flat is more than 3 days or the bias more than 365 days away, or when the flat has no date.
+- Flats: an exact filter-name match first (`B` and `Bmag` are different filters on the same wheel), then the same band with a note.
+- `master_frames.describe(paths)`: which masters a run uses, how many frames stay uncalibrated, how many have a far flat. Shown as a **pop-up before a light curve / Multiband Analysis** when frames have no master or only a far flat (*OK* runs, *Cancel* stops); written into the CSV header (`# calibration: …`) and the AAVSO report comment.
+
+### Tests
+- `test_master_library_nearest_date`: library copy, nearest flat chosen, `describe` counts, copy is idempotent.
+
+---
+
+## [5.21.2] — 2026-12-20 — Instrument setups: focal length and camera gain checked before a run
+
+Changed files: `gui.py`, `python/instruments.py`, `python/noise.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- `instruments.mismatches(setup, header)`: what in the header contradicts a setup (focal length ≥ 8 % off or pixel scale ≥ 10 %, binning, camera gain setting > 2 apart, sensor size ≥ 1 %, camera name).
+- Pop-up before *Generate Light Curve* / *Multiband Analysis* also when no other setup fits but the frames contradict the active setup: the differences are listed, *OK* runs, *Cancel* stops. The switch pop-up lists the differences too. Up to 10 frames spread over the list are checked (mixed loads), not only the first and last. A log note when frames are loaded.
+- `match_score`: the camera gain setting (FITS `GAIN`) counts (+0.5 / −1.5). The ASI2600 was used at gain 0 (~0.7 e-/ADU) and gain 100 (~0.25 e-/ADU).
+
+### Changed
+- Sensor size in the match within 1 % instead of 2 px (binning drops a few columns: 3120 × 2 = 6240 for a 6248 px sensor).
+- Gain check (`noise.check_header_gain`): no note when the setup gain is EGAIN × binning². The MWT (MaxIm) and the ASI2600 (NINA) average binned pixels, and EGAIN is given per unbinned pixel. Photon transfer from raw frame pairs: MWT 2x2 1.02, 4x4 4.07; ED102 2x2 1.0, 1x1 0.23–0.26 (gain 100) e-/ADU.
+- Test `test_instrument_mismatches_gain_focal`; `test_header_gain_check` extended.
+
+---
+
+## [5.21.1] — 2026-12-19 — Instrument-setup warning before light curves; AAVSO note of combined runs
+
+Changed files: `gui.py`, `python/instruments.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Added
+- Pop-up before *Generate Light Curve* and *Multiband Analysis* (once for all bands) when the first or last frame fits another instrument setup clearly better than the active one: *Yes* = switch and run, *No* = run with the active setup (log warning), *Cancel* = do not run. Before, only a note in the sidebar appeared when frames were loaded, and it was easily overlooked.
+
+### Fixed
+- `instruments.match_score`: the binning counts (+1 / −1). The 1x1 and 2x2 setups of one camera scored the same, so no hint appeared for V0555 And (ED102, 2x2 frames) run with the 1x1 setup: gain 1.27 instead of 0.25, fixed 5 px aperture. That run came out 0.026 mag fainter with 25 % larger errors. Checked on all indexed light frames: ED102 2x2 / 1x1 and MWT frames all get their own setup.
+- Combined normal light curves: the AAVSO note "forced photometry at fixed position; fluxes … summed" was written on every point, also on averaged (centroided) points. Now it is written only on fixed-position points; faint-target runs keep it on all points.
+- Tests `test_aavso_notes_per_row`, `test_instrument_match_binning`.
+
+---
+
 ## [5.21] — 2026-12-19 — Light Curves: neighbouring stars (catalogue subtraction, PSF photometry)
 
 Changed files: `python/neighbours.py` (new), `python/time_series.py`, `python/faint_target.py`, `python/psf_phot.py`, `gui.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
