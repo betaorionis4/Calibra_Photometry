@@ -923,9 +923,11 @@ def mark_variable_stars(star_list, center_ra, center_dec, radius_arcmin, verbose
         return star_list
         
     idx, d2d, _ = star_coords.match_to_catalog_sky(vsx_coords)
+    close = d2d.arcsec < 10.0   # Relaxed from 5.0 to 10.0 to handle boundary WCS distortions
+    # (v5.26: one array comparison - d2d[i].arcsec per star took 0.1 ms each, 0.25 s per frame)
     for i, s in enumerate(star_list):
-        is_close = (d2d[i].arcsec < 10.0)  # Relaxed from 5.0 to 10.0 to handle boundary WCS distortions
-        matched_vsx = vsx_stars[idx[i]]
+        is_close = bool(close[i])
+        matched_vsx = vsx_stars[int(idx[i])]
         if is_close:
             s['vsx_name'] = matched_vsx['id']
         else:

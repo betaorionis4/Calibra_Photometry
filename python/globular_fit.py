@@ -20,7 +20,6 @@ Only B-V with V as magnitude axis.
 """
 import numpy as np
 
-_hb_iter_E = 0.0
 ALPHA_MH = 0.2                    # [M/H] = [Fe/H] + 0.2 for [alpha/Fe] ~ +0.3 (Salaris et al. 1993)
 AGE_DEFAULT = 10.1                # log(age) for the RGB shape when the age is not measured (12.6 Gyr)
 
@@ -143,10 +142,12 @@ def _rgb_offsets(V, C, rgb0, dm, curve, E_start=None, it=4):
 
 
 def fit_globular(stars, mask, band1='B', band2='V', mag_band='V', E_fixed=None, feh_fixed=None, v_hb=None,
-                 mh_grid=None, isos_loader=None, _hb_iter=0):
+                 mh_grid=None, isos_loader=None, _hb_iter=0, _hb_iter_E=0.0):
     """Globular-cluster fit (see the module text). E_fixed: E(B-V) (e.g. from the literature or a dust map);
     feh_fixed: [Fe/H]; v_hb: HB level by hand. With neither E nor [Fe/H] given the RGB slope decides the
-    metallicity (weak). Returns a dict with kind='gc'."""
+    metallicity (weak). Returns a dict with kind='gc'.
+    _hb_iter / _hb_iter_E: internal - the second pass with the HB level of the horizontal part and the
+    E(B-V) of the first pass (v5.26: passed as an argument, was a module global shared between runs)."""
     from python import cluster_cmd as cc
     if (band1, band2, mag_band) != ('B', 'V', 'V'):
         raise ValueError("the globular-cluster fit needs B-V with V as magnitude axis")
@@ -325,9 +326,9 @@ def fit_globular(stars, mask, band1='B', band2='V', mag_band='V', E_fixed=None, 
         if hz.sum() >= 8:
             vh = float(np.median(V[hz]))
             if abs(vh - V_HB) > 0.01:
-                globals()['_hb_iter_E'] = Eh
                 o2 = fit_globular(stars, mask, band1, band2, mag_band, E_fixed, feh_fixed, v_hb=vh,
-                                  mh_grid=mh_grid, isos_loader=isos_loader, _hb_iter=_hb_iter + 1)
+                                  mh_grid=mh_grid, isos_loader=isos_loader, _hb_iter=_hb_iter + 1,
+                                  _hb_iter_E=Eh)
                 o2['notes'].append(f"HB level from its horizontal part ((B-V)0 >= 0, {int(hz.sum())} stars): "
                                    f"V = {vh:.2f} (all HB stars: {V_HB:.2f})")
                 return o2

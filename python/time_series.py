@@ -171,7 +171,9 @@ def get_hjd(time_str, ra, dec, header, site_lat=0.0, site_long=0.0):
     """ Calculates Heliocentric Julian Date (HJD) from DATE-OBS and coordinates.
     Mid-exposure time (DATE-OBS + EXPTIME/2) plus the light-travel time to the Sun from astropy
     (Time.light_travel_time, kind='heliocentric'). AAVSO accepts HJD; for timing work BJD_TDB is the
-    modern standard (Eastman, Siverd & Gaudi 2010, PASP 122, 935). """
+    modern standard (Eastman, Siverd & Gaudi 2010, PASP 122, 935).
+    v5.26: ra / dec may be arrays (all targets of a frame in one call, about 4 ms instead of 4 ms
+    per target) - then an array of HJDs is returned. """
     try:
         # 1. Parse Time & Offset to Mid-Exposure
         exptime = header.get('EXPTIME', 0.0)
@@ -202,7 +204,7 @@ def get_hjd(time_str, ra, dec, header, site_lat=0.0, site_long=0.0):
         loc = EarthLocation(lon=lon*u.deg, lat=lat*u.deg, height=height*u.m)
         
         # 3. Target Coordinates
-        target = SkyCoord(ra=ra*u.deg, dec=dec*u.deg, frame='icrs')
+        target = SkyCoord(ra=np.asarray(ra, float)*u.deg, dec=np.asarray(dec, float)*u.deg, frame='icrs')
         
         # 4. Calculate Light Travel Time to Sun
         ltt_helio = t.light_travel_time(target, 'heliocentric', location=loc)
@@ -661,7 +663,7 @@ def run_multi_target_photometry(fits_files, targets,
                 target_ra, target_dec, target_locked = st['ra'], st['dec'], st['locked']
                 ensemble_stars, check_star, target_bv = st['ens'], st['check'], st['bv']
                 lc_mode, results = st['mode'], st['results']
-                hjd = get_hjd(None, target_ra, target_dec, hdr_for_hjd, hjd_lat, hjd_lon)
+                hjd = st.pop('_hjd', None)       # v5.26: computed for all targets of the frame at once
                 if hjd is None:                 # v5.23: noted; the AAVSO file then says #DATE=JD
                     print(f"  HJD not computable for {os.path.basename(fpath)} - JD used.")
                     hjd = jd
@@ -934,6 +936,13 @@ def run_multi_target_photometry(fits_files, targets,
                     # keep refined (locked) position for the next frame
                     st['ra'], st['dec'], st['locked'] = target_ra, target_dec, target_locked
 
+            # v5.26: HJD of all targets of this frame in one call (was one astropy call per target)
+            if active:
+                _hj = get_hjd(None, [s_['ra'] for s_ in active], [s_['dec'] for s_ in active],
+                              hdr_for_hjd, hjd_lat, hjd_lon)
+                if _hj is not None:
+                    for s_, h_ in zip(active, np.atleast_1d(_hj)):
+                        s_['_hjd'] = float(h_) if np.isfinite(h_) else None
             for st in active:
                 process_target(st)
                     

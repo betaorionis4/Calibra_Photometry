@@ -4,6 +4,26 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.26] — 2026-12-22 — Speed (remaining items of the code review), shorter manual intro
+
+Changed files: `python/psf_fitting.py`, `python/period_analysis.py`, `python/time_series.py`, `python/spectra_field.py`, `python/calibration.py`, `python/globular_fit.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Changed (all with the same results as before - checked number by number)
+- `psf_fitting.refine_coordinates_psf`: the Gaussian fit calls `scipy.optimize.leastsq` directly with astropy's own `Gaussian2D.evaluate` / `fit_deriv` and the settings of `LevMarLSQFitter` (maxfev 100, xtol 1e-7, sigma bound) - same positions and FWHM to the last digit on real frames, 1.3 -> 0.6 ms per star. Used by the pipeline, Light Curves (FWHM per frame) and the faint-target mode.
+- `period_analysis.spectral_window`: on regular grids with many points the sums come from astropy's `trig_sum` (extirpolation + FFT; the start frequency in complex weights, because the FFT path is wrong for a negative start) - 3.5 s -> 0.05 s for 7000 points x 30 000 frequencies, equal to 1e-12.
+- `time_series.get_hjd` takes arrays; the HJD of all targets of a frame is computed in one call (4 ms instead of 4 ms per target - Field Variables with 30 targets: 0.13 s less per frame).
+- `spectra_field.extract`: profile table and expected signals of each neighbour computed once instead of in every column - 0.33 -> 0.19 s per star in a crowded field, identical spectra.
+- `calibration.mark_variable_stars`: one array comparison instead of a Quantity per star.
+- `globular_fit.fit_globular`: the E(B-V) of the first pass is passed to the second pass as an argument instead of through a module global.
+
+### Documentation
+- User manual: the intro paragraph with every version since v1.5 (one 13 000-character line, header still "4.46") replaced by a short table of the development and a pointer to CHANGELOG.md; header shows the current version.
+
+### Tests
+- 3 new: Gaussian fit = astropy LevMarLSQFitter, fast spectral window = exact sum, HJD array = scalar calls (143 pass).
+
+---
+
 ## [5.25] — 2026-12-22 — Clean-up and references (code review, sections 4 and 6)
 
 Changed files: `calibra.py`, `gui.py`, most modules in `python/`, `tools/catalog_overview.py`, `tests/test_calibra.py`, `docs/references.md` (new), `docs/user_manual.md`, `README.md`; removed: `python/image_calibration.py`.

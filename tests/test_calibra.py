@@ -3585,3 +3585,46 @@ def test_v5241_diff_photometry_plot_later(tmp_path, monkeypatch):
     assert len(later) == 1 and not ax2[0, 0].collections        # nothing drawn yet
     later[0]()
     assert len(ax2[0, 0].collections) == len(ax1[0, 0].collections) > 0
+
+
+# ---------------------------------------------------------------- v5.26 speed (identical results)
+def test_v526_gaussian_fit_equals_astropy():
+    """The direct leastsq fit gives the same parameters as astropy's LevMarLSQFitter."""
+    import warnings
+    from astropy.modeling import models, fitting
+    from python.psf_fitting import _fit_gaussian2d
+    rng = np.random.default_rng(4)
+    yy, xx = np.mgrid[:15, :15]
+    for k in range(5):
+        g = models.Gaussian2D(800 + 300 * k, 7.2 + 0.1 * k, 6.8, 1.6 + 0.1 * k, 1.9, 0.3)
+        z = g(xx, yy) + rng.normal(0, 8, xx.shape)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            ref = fitting.LevMarLSQFitter()(models.Gaussian2D(z.max(), 7, 7, 2.0, 2.0), xx, yy, z)
+        new = _fit_gaussian2d(xx, yy, z, z.max(), 7, 7)
+        assert np.allclose(new.p, ref.parameters, rtol=1e-12, atol=1e-12)
+
+
+def test_v526_spectral_window_fast_equals_exact():
+    from python import period_analysis as pam
+    rng = np.random.default_rng(5)
+    t = np.sort(2460000 + rng.uniform(0, 60, 6000)); t = t[(t % 1) < 0.35]
+    T = t.max() - t.min()
+    f = np.arange(-5, 5, 1 / (10 * T))
+    assert t.size * f.size > 2e6                                 # the fast branch is used
+    w = pam.spectral_window(t, f)
+    tc = t - t.mean()
+    sel = np.arange(0, f.size, 97)
+    ph = 2 * np.pi * np.outer(f[sel], tc)
+    ref = np.hypot(np.cos(ph).sum(1), np.sin(ph).sum(1)) / t.size
+    assert np.max(np.abs(w[sel] - ref)) < 1e-9
+
+
+def test_v526_hjd_array_equals_scalar():
+    from astropy.io import fits
+    from python.time_series import get_hjd
+    h = fits.Header(); h['DATE-OBS'] = '2026-11-01T21:36:33'; h['EXPTIME'] = 30.0
+    ras, decs = [316.9, 120.0, 10.5], [-5.2, 45.0, -60.0]
+    many = get_hjd(None, ras, decs, h)
+    one = [get_hjd(None, r, d, h) for r, d in zip(ras, decs)]
+    assert np.allclose(many, one, rtol=0, atol=1e-10)

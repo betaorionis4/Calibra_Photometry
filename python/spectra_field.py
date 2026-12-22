@@ -305,8 +305,11 @@ class FieldModel:
         return self._pcache[key]
 
     def profile(self, x, y, s):
-        tab = self._prof_table(x, y)
-        sb = np.clip((s - self.sc[0]) / self.sbin, 0, len(self.sc) - 1.001)
+        return self._prof_from(self._prof_table(x, y), s)
+
+    def _prof_from(self, tab, s):
+        """profile() with the interpolation table of the star already looked up (v5.26)."""
+        sb = min(max((s - self.sc[0]) / self.sbin, 0.0), len(self.sc) - 1.001)   # = np.clip, scalar
         b0 = int(sb); f = sb - b0
         return tab[b0] * (1 - f) + tab[b0 + 1] * f
 
@@ -366,6 +369,17 @@ class FieldModel:
             if abs(to) > half + 40 or so < -k * 2300 or so > k * 2300:
                 continue
             O.append((j, so, to, self.tpoly(self.x[j], self.y[j]), zr(self.m[j])))
+        # v5.26: everything that depends on the neighbour but not on the column is computed once
+        # (profile table, expected signal of the first order and of the -1st / 2nd orders along s)
+        # instead of in every column - same numbers, several times faster in crowded fields.
+        resp_s = lambda mag, ss: 10 ** (-0.4 * (mag - 10)) * np.interp(ss, self.sc, self.resp, left=0.0, right=0.0)
+        tab0 = self._prof_table(x0, y0)
+        e_t_all = resp_s(m0, s)
+        OX = []
+        for j, so, to, cpoly, zrj in O:
+            s_rel_all = s - so
+            OX.append((self._prof_table(self.x[j], self.y[j]), resp_s(self.m[j], s_rel_all),
+                       {order: resp_s(self.m[j], np.abs(s_rel_all) / abs(order)) for order in (-1, 2)}))
         n = len(s)
         flux = np.full(n, np.nan); contam = np.full(n, np.nan); blend = np.zeros(n, bool); maskf = np.zeros(n)
         used = set()
@@ -375,18 +389,18 @@ class FieldModel:
             if good.sum() < 0.5 * len(t):
                 maskf[q] = 1
                 continue
-            c0 = np.interp(t - tc[q], TP, self.profile(x0, y0, si), left=0, right=0)
+            c0 = np.interp(t - tc[q], TP, self._prof_from(tab0, si), left=0, right=0)
             comps, priors = [c0], [None]
-            e_t = float(self.expected(m0, si))
-            for j, so, to, (c2, c1, cc0), zrj in O:
+            e_t = float(e_t_all[q])
+            for (j, so, to, (c2, c1, cc0), zrj), (tab_j, exp_j, exp_o) in zip(O, OX):
                 if abs(si - so) < zrj:
                     good &= np.abs(t - to) > zrj
                 s_rel = si - so
                 if k * S_LO <= s_rel <= k * 1100:
                     tt = to + c2 * s_rel ** 2 + c1 * s_rel + cc0
                     if abs(tt) < half + 25:
-                        comps.append(np.interp(t - tt, TP, self.profile(self.x[j], self.y[j], s_rel), left=0, right=0))
-                        pj = float(self.expected(self.m[j], s_rel))
+                        comps.append(np.interp(t - tt, TP, self._prof_from(tab_j, s_rel), left=0, right=0))
+                        pj = float(exp_j[q])
                         priors.append(pj)
                         used.add(j)
                         if abs(tt - tc[q]) < 4 and pj > 0.1 * max(e_t, 1.0):
@@ -396,9 +410,9 @@ class FieldModel:
                     if np.sign(s_rel) == np.sign(order) and k * S_LO <= sabs <= k * 1100:
                         tt = to + cc0 + c1 * s_rel + c2 * s_rel ** 2 / (order * order)
                         if abs(tt) < half + 25:
-                            pr = ratio * float(self.expected(self.m[j], sabs))
+                            pr = ratio * float(exp_o[order][q])
                             if pr > 20:
-                                comps.append(np.interp(t - tt, TP, self.profile(self.x[j], self.y[j], sabs),
+                                comps.append(np.interp(t - tt, TP, self._prof_from(tab_j, sabs),
                                                        left=0, right=0))
                                 priors.append(('weak', pr))
             if (c0 * ~good).sum() > 0.3:

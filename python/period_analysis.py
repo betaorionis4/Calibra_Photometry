@@ -223,6 +223,21 @@ def spectral_window(t, freq):
     aliases produced by the sampling (e.g. 1 c/d for single-site nightly data; Deeming 1975,
     Ap&SS 36, 137)."""
     t = np.asarray(t, float) - np.mean(t)
+    freq = np.asarray(freq, float)
+    # v5.26: on a regular grid with many points the sums come from astropy's trig_sum (Press &
+    # Rybicki 1989 extirpolation + FFT): 3.5 s -> 0.03 s for 7000 points x 30000 frequencies, equal
+    # to 1e-12. The start frequency goes into complex weights, because trig_sum's FFT path is only
+    # right for f0 = 0 (the GUI grid starts at a negative frequency).
+    if freq.size > 16 and t.size * freq.size > 2e6:
+        df = (freq[-1] - freq[0]) / (freq.size - 1)
+        if df > 0 and np.allclose(np.diff(freq), df, rtol=1e-6, atol=0):
+            from astropy.timeseries.periodograms.lombscargle.implementations.utils import trig_sum
+            c = np.cos(2 * np.pi * freq[0] * t)
+            s = np.sin(2 * np.pi * freq[0] * t)
+            kw = dict(df=df, N=freq.size, f0=0.0, use_fft=True, oversampling=20, Mfft=10)
+            s_c, c_c = trig_sum(t, c, **kw)
+            s_s, c_s = trig_sum(t, s, **kw)
+            return np.hypot(c_c - s_s, s_c + c_s) / t.size
     out = np.empty(freq.size)
     step = max(1, int(2e7 // max(t.size, 1)))
     for i in range(0, freq.size, step):
