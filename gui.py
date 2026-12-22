@@ -442,6 +442,35 @@ def run_config_gui(pipeline_callback=None):
         """v5.24: schedule fn in the main thread without waiting (status lines, progress)."""
         root.after(0, lambda: fn(*a, **kw))
 
+    def _bg(work, done=None, fail=None, busy=None, key=None):
+        """v5.24.1: run work() in a worker thread (catalogue and AAVSO look-ups), then done(result)
+        or fail(exception) in the main thread - the window no longer freezes while it waits.
+        busy (a dict) and key: a second start while running is refused (returns False)."""
+        if busy is not None:
+            if busy.get(key):
+                return False
+            busy[key] = True
+
+        def _run():
+            try:
+                r = work()
+            except Exception as e_:
+                import traceback
+                traceback.print_exc()
+                root.after(0, lambda e=e_: _finish(fail, e))
+                return
+            root.after(0, lambda: _finish(done, r))
+
+        def _finish(fn, arg):
+            if busy is not None:
+                busy[key] = False
+            if fn is not None:
+                fn(arg)
+        threading.Thread(target=_run, daemon=True).start()
+        return True
+
+    _bg_busy = {}
+
     # v5.0: settings, caches and results live in the user folder (python/paths.py).
     # At the first start offer to copy them from a folder of the old layout (v4.x).
     _first_start = not os.path.exists(paths.SESSION_FILE)
@@ -2043,34 +2072,46 @@ def run_config_gui(pipeline_callback=None):
             search_radius = get_catalog_radius()
             from python.color_calibration import derive_color_terms
             from python.calibration import get_ref_stars
-            
-            catalog = get_ref_stars(cat_type, ra_c, dec_c, radius_arcmin=search_radius, verbose=True)
-            
-            if not catalog:
-                color_status_var.set("Error: Could not fetch online catalog.")
-                return
-                
+
             max_v_txt = color_max_v_var.get().strip()
             try:
                 max_v = float(max_v_txt) if max_v_txt else None
             except ValueError:
                 messagebox.showerror("Input Error", f"'Faintest catalogue V' must be a number or empty (got '{max_v_txt}').")
                 return
-            res = derive_color_terms(data_b, data_v, 
-                                     catalog, paths.OUTPUT_DIR, 
-                                     airmass_b=air_b_var.get(), airmass_v=air_v_var.get(),
-                                     k_b=vars_dict["extinction_kb"][0].get(), k_v=vars_dict["extinction_kv"][0].get(),
-                                     axes=color_coeff_axes,
-                                     min_snr=float(color_min_snr_var.get()),
-                                     peak_limit=float(vars_dict["calib_peak_limit"][0].get()),
-                                     max_v_mag=max_v,
-                                     exclude_blended=bool(vars_dict["calib_exclude_blended"][0].get()))
-            color_coeff_canvas.draw()
-            color_status_var.set(res)
-            
+            fit_kw = dict(airmass_b=air_b_var.get(), airmass_v=air_v_var.get(),
+                          k_b=vars_dict["extinction_kb"][0].get(), k_v=vars_dict["extinction_kv"][0].get(),
+                          min_snr=float(color_min_snr_var.get()),
+                          peak_limit=float(vars_dict["calib_peak_limit"][0].get()),
+                          max_v_mag=max_v,
+                          exclude_blended=bool(vars_dict["calib_exclude_blended"][0].get()))
         except Exception as e:
             color_status_var.set(f"Error: {e}")
             messagebox.showerror("Analysis Error", str(e))
+            return
+
+        def _fit(catalog):
+            # main thread: the fit is quick; it draws into the embedded figure
+            if not catalog:
+                color_status_var.set("Error: Could not fetch online catalog.")
+                return
+            try:
+                res = derive_color_terms(data_b, data_v, catalog, paths.OUTPUT_DIR,
+                                         axes=color_coeff_axes, **fit_kw)
+                color_coeff_canvas.draw()
+                color_status_var.set(res)
+            except Exception as e:
+                color_status_var.set(f"Error: {e}")
+                messagebox.showerror("Analysis Error", str(e))
+
+        def _failed(e):
+            color_status_var.set(f"Error: {e}")
+            messagebox.showerror("Analysis Error", str(e))
+
+        # v5.24.1: the catalogue look-up runs in a worker thread (the window stayed frozen)
+        if not _bg(lambda: get_ref_stars(cat_type, ra_c, dec_c, radius_arcmin=search_radius, verbose=True),
+                   _fit, _failed, busy=_bg_busy, key='color'):
+            messagebox.showinfo("Colour Calibration", "The colour calibration is still running.")
 
     last_diff_args = {}
 
@@ -2223,7 +2264,7 @@ def run_config_gui(pipeline_callback=None):
                               Tbv_err=diff_coeff_err['Tbv'], Tb_bv_err=diff_coeff_err['Tb_bv'], Tv_bv_err=diff_coeff_err['Tv_bv'],
                               check_coord=check_coord)
 
-            res = run_differential_photometry(
+            run_kw = dict(
                 csv_b=b_csv, csv_v=v_csv, ref_catalog=cat_type,
                 k_b=vars_dict["extinction_kb"][0].get(), k_v=vars_dict["extinction_kv"][0].get(),
                 Tbv=diff_tbv_var.get(), Tb_bv=diff_tbbv_var.get(), Tv_bv=diff_tvbv_var.get(),
@@ -2231,32 +2272,45 @@ def run_config_gui(pipeline_callback=None):
                 manual_ref_coord=manual_coord,
                 target_mode=target_mode,
                 manual_target_coord=manual_target_coord,
-                axes=accuracy_axes,
-                **diff_extra
             )
-            accuracy_canvas.draw()
-            diff_status_var.set(res)
-            
-            if "Success" in res:
-                last_diff_args.clear()
-                last_diff_args.update({
-                    'csv_b': b_csv,
-                    'csv_v': v_csv,
-                    'ref_catalog': cat_type,
-                    'k_b': vars_dict["extinction_kb"][0].get(),
-                    'k_v': vars_dict["extinction_kv"][0].get(),
-                    'Tbv': diff_tbv_var.get(),
-                    'Tb_bv': diff_tbbv_var.get(),
-                    'Tv_bv': diff_tvbv_var.get(),
-                    'radius_arcmin': get_catalog_radius(),
-                    'manual_ref_coord': manual_coord,
-                    'target_mode': target_mode,
-                    'manual_target_coord': manual_target_coord,
-                    'extra': diff_extra
-                })
         except Exception as e:
             diff_status_var.set(f"Error: {e}")
             messagebox.showerror("Analysis Error", str(e))
+            return
+
+        # v5.24.1: catalogue look-up and calculation in a worker thread, drawing in the main thread
+        plots_ = []
+
+        def _work():
+            return run_differential_photometry(axes=accuracy_axes, plot_later=plots_, **run_kw, **diff_extra)
+
+        def _done(res):
+            try:
+                for f_ in plots_:
+                    f_()
+                accuracy_canvas.draw()
+            except Exception as e_:
+                print(f"Differential Photometry plot failed: {e_}")
+            diff_status_var.set(res)
+            if "Success" in str(res):
+                last_diff_args.clear()
+                last_diff_args.update({
+                    'csv_b': run_kw['csv_b'], 'csv_v': run_kw['csv_v'], 'ref_catalog': run_kw['ref_catalog'],
+                    'k_b': run_kw['k_b'], 'k_v': run_kw['k_v'],
+                    'Tbv': run_kw['Tbv'], 'Tb_bv': run_kw['Tb_bv'], 'Tv_bv': run_kw['Tv_bv'],
+                    'radius_arcmin': run_kw['radius_arcmin'],
+                    'manual_ref_coord': run_kw['manual_ref_coord'],
+                    'target_mode': run_kw['target_mode'],
+                    'manual_target_coord': run_kw['manual_target_coord'],
+                    'extra': diff_extra
+                })
+
+        def _failed(e):
+            diff_status_var.set(f"Error: {e}")
+            messagebox.showerror("Analysis Error", str(e))
+
+        if not _bg(_work, _done, _failed, busy=_bg_busy, key='diff'):
+            messagebox.showinfo("Differential Photometry", "Differential Photometry is still running.")
 
     def save_session():
         import json
@@ -3665,6 +3719,8 @@ def run_config_gui(pipeline_callback=None):
         return {k: v.get().strip() for k, v in (('bias_folder', calbias_var), ('flat_folder', calflat_var),
                                                 ('dark_folder', caldark_var), ('folder', calfolder_var))}
 
+    _cal_scan_gen = {'n': 0}
+
     def cal_show_masters():
         cal_tree.delete(*cal_tree.get_children())
         dirs = [d for d in _cal_folders().values() if d and os.path.isdir(d)]
@@ -3682,24 +3738,46 @@ def run_config_gui(pipeline_callback=None):
             folder = os.path.commonpath([os.path.abspath(d) for d in dirs_all]) if len(dirs_all) > 1 else dirs_all[0]
         except ValueError:                       # e.g. different drives on Windows
             folder = None
-        ms = _mf.find_masters(*dirs, library=lib_)
-        from astropy.io import fits as _fits
-        for m in ms:
-            g_ = "" if m['gain'] is None else f"{m['gain']:g}"
-            o_ = "" if m['offset'] is None else f"{m['offset']:g}"
-            et = ""
-            if m['mtype'] in ('DARK', 'DARKFLAT'):
-                et = f"{m['exptime']:g} s" + (f" / {m['temp']:g} C" if m['temp'] is not None else "")
-            try:
-                n_ = _fits.getheader(m['path']).get('NCOMBINE', '')
-            except Exception:
-                n_ = ''
-            cal_tree.insert("", "end", values=(m['mtype'], m['filter'] if m['mtype'] == 'FLAT' else "",
-                                               f"{m['shape'][1]}x{m['shape'][0]} / {m['xbin']}", f"{g_} / {o_}", et, n_,
-                                               os.path.relpath(m['path'], folder) if folder else m['path']))
         where = folder if len(dirs_all) == 1 else ("the calibration folders and the library" if lib_ else "the calibration folders")
-        cal_mast_status.set(f"{len(ms)} master frame(s) in {where}." if ms else
-                            f"No master frames yet in {where} - press 'Build / Update Masters'.")
+        _cal_scan_gen['n'] += 1
+        gen = _cal_scan_gen['n']
+        cal_mast_status.set(f"Looking for master frames in {where} ...")
+
+        def _work():
+            # v5.24.1: folder scan and header reads in a worker thread (at start-up and after each
+            # change of a folder the window waited for them)
+            from astropy.io import fits as _fits
+            ms = _mf.find_masters(*dirs, library=lib_)
+            rows = []
+            for m in ms:
+                try:
+                    n_ = _fits.getheader(m['path']).get('NCOMBINE', '')
+                except Exception:
+                    n_ = ''
+                rows.append((m, n_))
+            return rows
+
+        def _done(rows):
+            if gen != _cal_scan_gen['n']:          # a newer scan was started meanwhile
+                return
+            cal_tree.delete(*cal_tree.get_children())
+            for m, n_ in rows:
+                g_ = "" if m['gain'] is None else f"{m['gain']:g}"
+                o_ = "" if m['offset'] is None else f"{m['offset']:g}"
+                et = ""
+                if m['mtype'] in ('DARK', 'DARKFLAT'):
+                    et = f"{m['exptime']:g} s" + (f" / {m['temp']:g} C" if m['temp'] is not None else "")
+                cal_tree.insert("", "end", values=(m['mtype'], m['filter'] if m['mtype'] == 'FLAT' else "",
+                                                   f"{m['shape'][1]}x{m['shape'][0]} / {m['xbin']}", f"{g_} / {o_}", et, n_,
+                                                   os.path.relpath(m['path'], folder) if folder else m['path']))
+            cal_mast_status.set(f"{len(rows)} master frame(s) in {where}." if rows else
+                                f"No master frames yet in {where} - press 'Build / Update Masters'.")
+
+        def _failed(e):
+            if gen == _cal_scan_gen['n']:
+                cal_mast_status.set(f"Master frames could not be listed: {e}")
+
+        _bg(_work, _done, _failed)
 
     def on_build_masters():
         dirs = _cal_folders()
@@ -4458,18 +4536,28 @@ def run_config_gui(pipeline_callback=None):
                 d_ = np.hypot((((m_['ra'] - ra_c) + 180) % 360 - 180) * np.cos(np.radians(dec_c)), m_['dec'] - dec_c) * 60
                 rad_ = max(rad_, d_ + 1.0)
         trans_status_var.set("Computing ...")
-        root.update_idletasks()
         try:
-            res = _tr.compute(lists, trans_cat_var.get(), ra_c, dec_c, rad_, k=k_, min_snr=float(trans_snr_var.get()),
-                              tol_arcsec=float(vars_dict["match_tolerance_arcsec"][0].get()) if "match_tolerance_arcsec" in vars_dict else 2.0)
-        except Exception as e:
-            import traceback; traceback.print_exc()
-            messagebox.showerror("Transformation Coefficients", f"Could not compute the coefficients:\n{e}")
+            cat_ = trans_cat_var.get()
+            snr_ = float(trans_snr_var.get())
+            tol_ = float(vars_dict["match_tolerance_arcsec"][0].get()) if "match_tolerance_arcsec" in vars_dict else 2.0
+        except (ValueError, tk.TclError) as e:
+            messagebox.showerror("Transformation Coefficients", f"Invalid setting: {e}")
             trans_status_var.set("")
             return
-        n_ok = sum(1 for c in res['coeffs'].values() if c.get('ok'))
-        trans_status_var.set(f"{n_ok} coefficient(s) determined from {res['n_matched']} standard stars.")
-        show_transform_result(res)
+
+        def _done(res):
+            n_ok = sum(1 for c in res['coeffs'].values() if c.get('ok'))
+            trans_status_var.set(f"{n_ok} coefficient(s) determined from {res['n_matched']} standard stars.")
+            show_transform_result(res)
+
+        def _failed(e):
+            messagebox.showerror("Transformation Coefficients", f"Could not compute the coefficients:\n{e}")
+            trans_status_var.set("")
+
+        # v5.24.1: catalogue look-up and fit in a worker thread, the result window in the main thread
+        if not _bg(lambda: _tr.compute(lists, cat_, ra_c, dec_c, rad_, k=k_, min_snr=snr_, tol_arcsec=tol_),
+                   _done, _failed, busy=_bg_busy, key='transforms'):
+            messagebox.showinfo("Transformation Coefficients", "The coefficients are still being computed.")
 
     def show_transform_result(res):
         from python import transforms as _tr
@@ -5522,58 +5610,64 @@ def run_config_gui(pipeline_callback=None):
     ts_target_coord_label = SelectableLabel(lf_ts_target, textvariable=ts_target_coord_display_var, font=("Arial", 8, "italic"))
     ts_target_coord_label.grid(row=0, column=3, sticky=tk.W, padx=10)
 
+    _fetch_gen = {'n': 0}
+
     def on_fetch_target_ts():
         name = ts_target_name_var.get().strip()
         if not name: return
         ts_status_var.set(f"Fetching {name}...")
-        root.update_idletasks()
-        try:
+        cat_name = vars_dict["reference_catalog"][0].get()
+        band = ts_filter_var.get()
+        _fetch_gen['n'] += 1
+        gen = _fetch_gen['n']          # a newer fetch (e.g. another target loaded) replaces this one
+
+        def _work():
+            # v5.24.1: name resolution and catalogue look-up in a worker thread
             from astropy.coordinates import SkyCoord
             import astropy.units as u
             from python.calibration import fetch_online_catalog, resolve_auid
-            import re
-            
             c = None
             try:
                 c = _resolve_name(name)
             except Exception:
                 pass
-                
             if not c:
                 res = resolve_auid(name, verbose=False)
-                if res:
-                    c = SkyCoord(ra=res['ra']*u.deg, dec=res['dec']*u.deg)
-                else:
-                    ts_status_var.set(f"Could not resolve '{name}' via the local GCVS list, Simbad or VSX.")
-                    return
-            
-            if c:
-                ra_hms = c.ra.to_string(unit='hour', sep=':', precision=1)
-                dec_dms = c.dec.to_string(unit='degree', sep=':', precision=1, alwayssign=True)
-                ts_target_coord_display_var.set(f"({ra_hms}, {dec_dms}) [Resolving...]")
-                ts_target_ra_var.set(ra_hms)
-                ts_target_dec_var.set(dec_dms)
-                root.update_idletasks()
-
-            cat_name = vars_dict["reference_catalog"][0].get()
+                if not res:
+                    raise LookupError(f"Could not resolve '{name}' via the local GCVS list, Simbad or VSX.")
+                c = SkyCoord(ra=res['ra']*u.deg, dec=res['dec']*u.deg)
+            bv = np.nan
             stars = fetch_online_catalog(c.ra.deg, c.dec.deg, radius_arcmin=2.0, catalog_name=cat_name)
-            bv_str = ""
             if stars:
                 cat_coords = SkyCoord([s['ra_deg'] for s in stars], [s['dec_deg'] for s in stars], unit=u.deg)
                 match_idx, d2d, _ = c.match_to_catalog_sky(cat_coords)
                 dist_arcsec = d2d.arcsec[0] if hasattr(d2d.arcsec, "__len__") else d2d.arcsec
                 if dist_arcsec < 10.0:
-                    star = stars[match_idx]
-                    from python.transforms import colour_index, COLOUR_NAME
-                    bv = colour_index(star, ts_filter_var.get())      # v5.5: colour index of the band
-                    if np.isfinite(bv):
-                        ts_target_bv_var.set(round(bv, 3))
-                        bv_str = f", {COLOUR_NAME.get(ts_filter_var.get().upper(), 'B-V')}: {bv:.3f}"
-            
+                    from python.transforms import colour_index
+                    bv = colour_index(stars[match_idx], band)      # v5.5: colour index of the band
+            return c, bv
+
+        def _done(r):
+            if gen != _fetch_gen['n']:
+                return
+            c, bv = r
+            from python.transforms import COLOUR_NAME
+            ra_hms = c.ra.to_string(unit='hour', sep=':', precision=1)
+            dec_dms = c.dec.to_string(unit='degree', sep=':', precision=1, alwayssign=True)
+            ts_target_ra_var.set(ra_hms)
+            ts_target_dec_var.set(dec_dms)
+            bv_str = ""
+            if np.isfinite(bv):
+                ts_target_bv_var.set(round(bv, 3))
+                bv_str = f", {COLOUR_NAME.get(band.upper(), 'B-V')}: {bv:.3f}"
             ts_target_coord_display_var.set(f"({ra_hms}, {dec_dms}){bv_str}")
             ts_status_var.set(f"Target {name} resolved.")
-        except Exception as e:
-            ts_status_var.set(f"Target resolution failed: {e}")
+
+        def _failed(e):
+            if gen == _fetch_gen['n']:
+                ts_status_var.set(str(e) if isinstance(e, LookupError) else f"Target resolution failed: {e}")
+
+        _bg(_work, _done, _failed)
 
     def aavso_crossmatch(stars, cat_name, radius):
         """Catalogue V/B for the AAVSO sequence stars (cat_v, cat_b, cat_match) - local copy first."""
@@ -5876,205 +5970,216 @@ def run_config_gui(pipeline_callback=None):
                 not any('R_mag' in s_ for s_ in stored.get('stars', [])):
             stored_old, stored = stored, None   # v5.7.2: stored before Rc/Ic were read - fetch again
             
-        # Check if we can use cached results
-        if (not refresh and stored_old is None and on_get_aavso_refs.cache and 
-            _nk(on_get_aavso_refs.last_target) == _nk(target) and 
-            on_get_aavso_refs.last_cat == cat_name):
-            stars = on_get_aavso_refs.cache
-            ts_status_var.set(f"Showing cached AAVSO sequence for {target}.")
-        elif stored:
-            # v4.35: sequence stored on disk - no query to AAVSO
-            stars = stored['stars']
-            if stored.get('catalog') != cat_name or not all('cat_match' in s_ for s_ in stars):
-                ts_status_var.set(f"Cross-matching the stored AAVSO sequence with {cat_name}...")
-                root.update_idletasks()
-                aavso_crossmatch(stars, cat_name, radius)
-                _aseq.update_crossmatch(target, stars, cat_name)
-            age = _aseq.age_days(stored)
-            msg = f"AAVSO sequence for {target} from file (fetched {stored.get('fetched', '?')[:10]}, {len(stars)} stars)."
-            if age is not None and age > _aseq.OLD_DAYS:
-                msg += " Older than a year - 'Refresh from AAVSO' gets the current sequence."
-            ts_status_var.set(msg)
-            on_get_aavso_refs.cache = stars
-            on_get_aavso_refs.last_target = target
-            on_get_aavso_refs.last_cat = cat_name
-        else:
-            ts_status_var.set(f"Fetching AAVSO sequence for {target}...")
-            root.update_idletasks()
+        # v5.24.1: the AAVSO query and the catalogue cross-match run in a worker thread; the
+        # window with the stars is built in the main thread (_show)
+        def _obtain():
+            # Check if we can use cached results
+            if (not refresh and stored_old is None and on_get_aavso_refs.cache and 
+                _nk(on_get_aavso_refs.last_target) == _nk(target) and 
+                on_get_aavso_refs.last_cat == cat_name):
+                stars = on_get_aavso_refs.cache
+                _later(ts_status_var.set, f"Showing cached AAVSO sequence for {target}.")
+            elif stored:
+                # v4.35: sequence stored on disk - no query to AAVSO
+                stars = stored['stars']
+                if stored.get('catalog') != cat_name or not all('cat_match' in s_ for s_ in stars):
+                    _later(ts_status_var.set, f"Cross-matching the stored AAVSO sequence with {cat_name}...")
+                    aavso_crossmatch(stars, cat_name, radius)
+                    _aseq.update_crossmatch(target, stars, cat_name)
+                age = _aseq.age_days(stored)
+                msg = f"AAVSO sequence for {target} from file (fetched {stored.get('fetched', '?')[:10]}, {len(stars)} stars)."
+                if age is not None and age > _aseq.OLD_DAYS:
+                    msg += " Older than a year - 'Refresh from AAVSO' gets the current sequence."
+                _later(ts_status_var.set, msg)
+                on_get_aavso_refs.cache = stars
+                on_get_aavso_refs.last_target = target
+                on_get_aavso_refs.last_cat = cat_name
+            else:
+                _later(ts_status_var.set, f"Fetching AAVSO sequence for {target}...")
             
-            from python.calibration import fetch_aavso_chart_stars, fetch_online_catalog
-            stars = fetch_aavso_chart_stars(target, fov_arcmin=radius)
-            if not stars and stored_old:
-                # v5.7.2: AAVSO not reachable - stored sequence (without Rc/Ic) as before
-                stars = stored_old['stars']
-                ts_status_var.set(f"AAVSO not reachable - stored sequence of {target} without Rc/Ic "
-                                  f"(R/I values from {cat_name}).")
+                from python.calibration import fetch_aavso_chart_stars, fetch_online_catalog
+                stars = fetch_aavso_chart_stars(target, fov_arcmin=radius)
+                if not stars and stored_old:
+                    # v5.7.2: AAVSO not reachable - stored sequence (without Rc/Ic) as before
+                    stars = stored_old['stars']
+                    _later(ts_status_var.set, f"AAVSO not reachable - stored sequence of {target} without Rc/Ic "
+                                      f"(R/I values from {cat_name}).")
             
-            if not stars:
-                messagebox.showinfo("No Stars Found", f"Could not find any comparison stars for {target} in the AAVSO VSP.")
-                return
+                if not stars:
+                    raise LookupError(f"Could not find any comparison stars for {target} in the AAVSO VSP.")
 
-            ts_status_var.set(f"Cross-matching AAVSO stars with {cat_name}...")
-            root.update_idletasks()
-            if not stored_old or stars is not stored_old['stars']:
-                aavso_crossmatch(stars, cat_name, radius)
-            try:
-                p_ = _aseq.save(target, stars, radius, cat_name)
-                ts_status_var.set(f"AAVSO sequence for {target}: {len(stars)} stars, stored in {p_} for later use.")
-            except Exception as e:
-                print(f"AAVSO sequence could not be stored: {e}")
-
-            # Update Cache
-            on_get_aavso_refs.cache = stars
-            on_get_aavso_refs.last_target = target
-            on_get_aavso_refs.last_cat = cat_name
-
-        # Create Popup Window
-        pop = tk.Toplevel(root)
-        pop.title(f"AAVSO Comparison Stars: {target}")
-        pop.geometry("1100x550")
-        pop.transient(root)
-        
-        tk.Label(pop, text=f"Select stars for Ensemble (AAVSO values vs {cat_name}):", font=("Arial", 10, "bold")).pack(pady=10)
-        _st_ = _aseq.load(target)
-        _hdr = tk.Frame(pop); _hdr.pack(fill="x", padx=10)
-        tk.Label(_hdr, text=(f"Stored sequence, fetched {_st_.get('fetched', '?')[:16]} (field {float(_st_.get('fov_arcmin', 0)):g}')"
-                             if _st_ else "Sequence not stored"), fg="#555").pack(side=tk.LEFT)
-
-        def _refresh():
-            pop.destroy()
-            on_get_aavso_refs(refresh=True)
-        ttk.Button(_hdr, text="Refresh from AAVSO", command=_refresh).pack(side=tk.RIGHT)
-        
-        # Table of stars
-        flag_band = ts_filter_var.get().upper()
-        flag_band = 'V' if flag_band in ('L', '') else flag_band
-        cols = ("AUID", "Name", "V (AAVSO)", "B (AAVSO)", "B-V (AAVSO)", "Rc (AAVSO)", "Ic (AAVSO)",
-                f"V ({cat_name})", f"B ({cat_name})", f"R ({cat_name})",
-                f"chart-cat {flag_band}", "RA", "Dec")      # v5.7.2: Rc, Ic; v5.8.2: flag column
-        tree_stars = ttk.Treeview(pop, columns=cols, show='headings', selectmode='extended')
-        for col in cols:
-            tree_stars.heading(col, text=col)
-            tree_stars.column(col, width=100 if "Name" not in col and "AUID" not in col else 120, anchor=tk.CENTER)
-        
-        tree_stars.pack(fill="both", expand=True, padx=10, pady=5)
-        tree_stars.tag_configure('flag', background='#ffd8a8')      # v5.8.2
-        n_flag = 0
-        
-        # Populate Treeview
-        for s in stars:
-            bv = s['B_mag'] - s['V_mag']                 # NaN if the chart has no B (v5.23)
-            cat_v_str = f"{s['cat_v']:.3f}" if not np.isnan(s['cat_v']) else "N/A"
-            cat_b_str = f"{s['cat_b']:.3f}" if not np.isnan(s['cat_b']) else "N/A"
-            def _m3(v):                                  # v5.7.2
+                _later(ts_status_var.set, f"Cross-matching AAVSO stars with {cat_name}...")
+                if not stored_old or stars is not stored_old['stars']:
+                    aavso_crossmatch(stars, cat_name, radius)
                 try:
-                    return f"{float(v):.3f}" if v is not None and np.isfinite(float(v)) else "-"
-                except (TypeError, ValueError):
-                    return "-"
-            dd_ = chart_cat_diff(s, flag_band)                  # v5.8.2
-            flagged_ = bool(np.isfinite(dd_) and abs(dd_) > AAVSO_FLAG_LIMIT)
-            n_flag += flagged_
-            tree_stars.insert("", tk.END, values=(
-                s['auid'], s['name'], _m3(s['V_mag']), _m3(s['B_mag']), _m3(bv),
-                _m3(s.get('R_mag')), _m3(s.get('I_mag')),
-                cat_v_str, cat_b_str, _m3((s.get('cat_mags') or {}).get('R')),
-                (f"{dd_:+.3f}" + (" !" if flagged_ else "")) if np.isfinite(dd_) else "-",
-                f"{s['ra']:.4f}", f"{s['dec']:.4f}"
-            ), tags=(('flag',) if flagged_ else ()))
-        tk.Label(pop, fg="#8a4b00", justify=tk.LEFT, wraplength=1050,
-                 text=(f"Orange: chart and {cat_name} differ by more than {AAVSO_FLAG_LIMIT:.2f} mag in {flag_band} "
-                       f"({n_flag} star(s)). Such chart values can be wrong - in Rc/Ic red chart stars are often "
-                       f"0.05-0.10 mag too bright. Prefer other comparison stars, or use the catalogue values.")
-                 if n_flag else f"No star with |chart - {cat_name}| > {AAVSO_FLAG_LIMIT:.2f} mag in {flag_band}.").pack(padx=10, anchor="w")
-            
-        # Source Selection - v5.5.3: choice remembered (session), default AAVSO chart values; the
-        # catalogue option says which catalogue really answered (e.g. local RefCat2 outside the
-        # Stetson / Landolt fields)
-        if "aavso_import_source" not in vars_dict:
-            vars_dict["aavso_import_source"] = (tk.StringVar(value="aavso"), str)
-        source_var = vars_dict["aavso_import_source"][0]
-        srcs_ = {}
-        for s_ in stars:
-            if s_.get('cat_match') and s_.get('cat_src'):
-                srcs_[s_['cat_src']] = srcs_.get(s_['cat_src'], 0) + 1
-        used_ = max(srcs_, key=srcs_.get) if srcs_ else ""
-        cat_lbl = cat_name + (f" - here: {used_}" if used_ and used_ != "local copy" else "")
-        src_frame = ttk.Frame(pop)
-        src_frame.pack(fill="x", padx=20, pady=5)
-        tk.Label(src_frame, text="Magnitude Source to Import:", font=("Arial", 9, "bold")).pack(side=tk.LEFT, padx=10)
-        ttk.Radiobutton(src_frame, text="Use AAVSO Chart Values", variable=source_var, value="aavso").pack(side=tk.LEFT, padx=10)
-        ttk.Radiobutton(src_frame, text=f"Use Catalogue Values ({cat_lbl})", variable=source_var, value="catalog").pack(side=tk.LEFT, padx=10)
+                    p_ = _aseq.save(target, stars, radius, cat_name)
+                    _later(ts_status_var.set, f"AAVSO sequence for {target}: {len(stars)} stars, stored in {p_} for later use.")
+                except Exception as e:
+                    print(f"AAVSO sequence could not be stored: {e}")
 
-        def do_import():
-            selected_items = tree_stars.selection()
-            if not selected_items:
-                messagebox.showwarning("No Selection", "Please select at least one star.")
-                return
-                
-            count = 0
-            no_band = []                                 # v5.3: stars without a U/R/I catalogue value
-            flagged_imp = []                             # v5.8.2: chart and catalogue differ
-            from astropy.coordinates import SkyCoord
-            import astropy.units as u
-            use_catalog = (source_var.get() == "catalog")
-            
-            for item in selected_items:
-                if count >= TS_MAX_REFS: break          # v5.1: up to 20 rows
-                vals = tree_stars.item(item, 'values')
-                auid = vals[0]
-                star_data = next((s for s in stars if s['auid'] == auid), None)
-                if not star_data: continue
-                
-                
-                # v5.7.2 / v5.8: magnitude and colour of the light-curve band (helper aavso_band_values)
-                lc_band = ts_filter_var.get().upper()
-                bv_ = aavso_band_values(star_data, lc_band, use_catalog, cat_name)
-                if bv_ is None:
-                    no_band.append(star_data['auid'])
-                    continue
-                band_to_use, colour_, src_label = bv_
-                dd_ = chart_cat_diff(star_data, lc_band)            # v5.8.2
-                if np.isfinite(dd_) and abs(dd_) > AAVSO_FLAG_LIMIT:
-                    flagged_imp.append(f"{star_data['auid']} ({dd_:+.2f})")
-                vars_dict[f"ts_ref_{count}_name"][0].set(star_data['auid'])
-                vars_dict[f"ts_ref_{count}_mag"][0].set(band_to_use)
-                vars_dict[f"ts_ref_{count}_bv"][0].set(colour_)       # v5.7.2: colour of the band (V-R for R)
-                vars_dict[f"ts_ref_{count}_ra"][0].set(star_data['ra'])
-                vars_dict[f"ts_ref_{count}_dec"][0].set(star_data['dec'])
-                vars_dict[f"ts_ref_{count}_has_manual"][0].set(True)
-                
-                c = SkyCoord(ra=star_data['ra']*u.deg, dec=star_data['dec']*u.deg)
-                ra_hms = c.ra.to_string(unit='hour', sep=':', precision=1)
-                dec_dms = c.dec.to_string(unit='degree', sep=':', precision=1, alwayssign=True)
-                vars_dict[f"ts_ref_{count}_coord_label"][0].set(f"({ra_hms}, {dec_dms}) [{src_label}]")
-                vars_dict[f"ts_ref_{count}_use"][0].set(True)
-                count += 1
-            
-            ts_ref_show_at_least(count)
-            tidy_numbers()
-            ts_refs_band_var.set(ts_filter_var.get().upper())     # v5.8: band the rows' values belong to
-            left_out = len(selected_items) - count
-            ts_status_var.set(f"Imported {count} stars to ensemble ("
-                              + ("AAVSO chart values" if not use_catalog else f"catalogue values: {cat_lbl}") + ")."
-                              + (f" {len(no_band)} without a {ts_filter_var.get()} magnitude in {cat_name} left out."
-                                 if no_band else "")
-                              + (f" {left_out - len(no_band)} not imported (max. {TS_MAX_REFS} rows)."
-                                 if left_out - len(no_band) > 0 else "")
-                              + (f" CHECK: chart and catalogue differ by more than {AAVSO_FLAG_LIMIT:.2f} mag in "
-                                 f"{ts_filter_var.get()} for {', '.join(flagged_imp)}." if flagged_imp else ""))
-            if flagged_imp:
-                print(f"AAVSO import: chart and catalogue differ by more than {AAVSO_FLAG_LIMIT:.2f} mag in "
-                      f"{ts_filter_var.get()} for {', '.join(flagged_imp)} - such chart values can be wrong.")
-            pop.destroy()
-            
-        btn_frame = ttk.Frame(pop)
-        btn_frame.pack(fill="x", pady=10)
-        ttk.Button(btn_frame, text="Add Selected to Ensemble", command=do_import, width=30).pack(side=tk.LEFT, padx=10, expand=True)
-        ttk.Button(btn_frame, text="Clear AAVSO Cache & Re-fetch", command=lambda: [pop.destroy(), setattr(on_get_aavso_refs, "cache", None), on_get_aavso_refs(refresh=True)], width=30).pack(side=tk.LEFT, padx=10, expand=True)
+                # Update Cache
+                on_get_aavso_refs.cache = stars
+                on_get_aavso_refs.last_target = target
+                on_get_aavso_refs.last_cat = cat_name
+            return stars
+
+        def _show(stars):
+            # Create Popup Window
+            pop = tk.Toplevel(root)
+            pop.title(f"AAVSO Comparison Stars: {target}")
+            pop.geometry("1100x550")
+            pop.transient(root)
         
-        _st2 = _aseq.load(target)
-        ts_status_var.set(f"Found {len(stars)} AAVSO comparison stars"
-                          + (f" (stored sequence, fetched {_st2.get('fetched', '?')[:10]})." if _st2 else "."))
+            tk.Label(pop, text=f"Select stars for Ensemble (AAVSO values vs {cat_name}):", font=("Arial", 10, "bold")).pack(pady=10)
+            _st_ = _aseq.load(target)
+            _hdr = tk.Frame(pop); _hdr.pack(fill="x", padx=10)
+            tk.Label(_hdr, text=(f"Stored sequence, fetched {_st_.get('fetched', '?')[:16]} (field {float(_st_.get('fov_arcmin', 0)):g}')"
+                                 if _st_ else "Sequence not stored"), fg="#555").pack(side=tk.LEFT)
+
+            def _refresh():
+                pop.destroy()
+                on_get_aavso_refs(refresh=True)
+            ttk.Button(_hdr, text="Refresh from AAVSO", command=_refresh).pack(side=tk.RIGHT)
+        
+            # Table of stars
+            flag_band = ts_filter_var.get().upper()
+            flag_band = 'V' if flag_band in ('L', '') else flag_band
+            cols = ("AUID", "Name", "V (AAVSO)", "B (AAVSO)", "B-V (AAVSO)", "Rc (AAVSO)", "Ic (AAVSO)",
+                    f"V ({cat_name})", f"B ({cat_name})", f"R ({cat_name})",
+                    f"chart-cat {flag_band}", "RA", "Dec")      # v5.7.2: Rc, Ic; v5.8.2: flag column
+            tree_stars = ttk.Treeview(pop, columns=cols, show='headings', selectmode='extended')
+            for col in cols:
+                tree_stars.heading(col, text=col)
+                tree_stars.column(col, width=100 if "Name" not in col and "AUID" not in col else 120, anchor=tk.CENTER)
+        
+            tree_stars.pack(fill="both", expand=True, padx=10, pady=5)
+            tree_stars.tag_configure('flag', background='#ffd8a8')      # v5.8.2
+            n_flag = 0
+        
+            # Populate Treeview
+            for s in stars:
+                bv = s['B_mag'] - s['V_mag']                 # NaN if the chart has no B (v5.23)
+                cat_v_str = f"{s['cat_v']:.3f}" if not np.isnan(s['cat_v']) else "N/A"
+                cat_b_str = f"{s['cat_b']:.3f}" if not np.isnan(s['cat_b']) else "N/A"
+                def _m3(v):                                  # v5.7.2
+                    try:
+                        return f"{float(v):.3f}" if v is not None and np.isfinite(float(v)) else "-"
+                    except (TypeError, ValueError):
+                        return "-"
+                dd_ = chart_cat_diff(s, flag_band)                  # v5.8.2
+                flagged_ = bool(np.isfinite(dd_) and abs(dd_) > AAVSO_FLAG_LIMIT)
+                n_flag += flagged_
+                tree_stars.insert("", tk.END, values=(
+                    s['auid'], s['name'], _m3(s['V_mag']), _m3(s['B_mag']), _m3(bv),
+                    _m3(s.get('R_mag')), _m3(s.get('I_mag')),
+                    cat_v_str, cat_b_str, _m3((s.get('cat_mags') or {}).get('R')),
+                    (f"{dd_:+.3f}" + (" !" if flagged_ else "")) if np.isfinite(dd_) else "-",
+                    f"{s['ra']:.4f}", f"{s['dec']:.4f}"
+                ), tags=(('flag',) if flagged_ else ()))
+            tk.Label(pop, fg="#8a4b00", justify=tk.LEFT, wraplength=1050,
+                     text=(f"Orange: chart and {cat_name} differ by more than {AAVSO_FLAG_LIMIT:.2f} mag in {flag_band} "
+                           f"({n_flag} star(s)). Such chart values can be wrong - in Rc/Ic red chart stars are often "
+                           f"0.05-0.10 mag too bright. Prefer other comparison stars, or use the catalogue values.")
+                     if n_flag else f"No star with |chart - {cat_name}| > {AAVSO_FLAG_LIMIT:.2f} mag in {flag_band}.").pack(padx=10, anchor="w")
+            
+            # Source Selection - v5.5.3: choice remembered (session), default AAVSO chart values; the
+            # catalogue option says which catalogue really answered (e.g. local RefCat2 outside the
+            # Stetson / Landolt fields)
+            if "aavso_import_source" not in vars_dict:
+                vars_dict["aavso_import_source"] = (tk.StringVar(value="aavso"), str)
+            source_var = vars_dict["aavso_import_source"][0]
+            srcs_ = {}
+            for s_ in stars:
+                if s_.get('cat_match') and s_.get('cat_src'):
+                    srcs_[s_['cat_src']] = srcs_.get(s_['cat_src'], 0) + 1
+            used_ = max(srcs_, key=srcs_.get) if srcs_ else ""
+            cat_lbl = cat_name + (f" - here: {used_}" if used_ and used_ != "local copy" else "")
+            src_frame = ttk.Frame(pop)
+            src_frame.pack(fill="x", padx=20, pady=5)
+            tk.Label(src_frame, text="Magnitude Source to Import:", font=("Arial", 9, "bold")).pack(side=tk.LEFT, padx=10)
+            ttk.Radiobutton(src_frame, text="Use AAVSO Chart Values", variable=source_var, value="aavso").pack(side=tk.LEFT, padx=10)
+            ttk.Radiobutton(src_frame, text=f"Use Catalogue Values ({cat_lbl})", variable=source_var, value="catalog").pack(side=tk.LEFT, padx=10)
+
+            def do_import():
+                selected_items = tree_stars.selection()
+                if not selected_items:
+                    messagebox.showwarning("No Selection", "Please select at least one star.")
+                    return
+                
+                count = 0
+                no_band = []                                 # v5.3: stars without a U/R/I catalogue value
+                flagged_imp = []                             # v5.8.2: chart and catalogue differ
+                from astropy.coordinates import SkyCoord
+                import astropy.units as u
+                use_catalog = (source_var.get() == "catalog")
+            
+                for item in selected_items:
+                    if count >= TS_MAX_REFS: break          # v5.1: up to 20 rows
+                    vals = tree_stars.item(item, 'values')
+                    auid = vals[0]
+                    star_data = next((s for s in stars if s['auid'] == auid), None)
+                    if not star_data: continue
+                
+                
+                    # v5.7.2 / v5.8: magnitude and colour of the light-curve band (helper aavso_band_values)
+                    lc_band = ts_filter_var.get().upper()
+                    bv_ = aavso_band_values(star_data, lc_band, use_catalog, cat_name)
+                    if bv_ is None:
+                        no_band.append(star_data['auid'])
+                        continue
+                    band_to_use, colour_, src_label = bv_
+                    dd_ = chart_cat_diff(star_data, lc_band)            # v5.8.2
+                    if np.isfinite(dd_) and abs(dd_) > AAVSO_FLAG_LIMIT:
+                        flagged_imp.append(f"{star_data['auid']} ({dd_:+.2f})")
+                    vars_dict[f"ts_ref_{count}_name"][0].set(star_data['auid'])
+                    vars_dict[f"ts_ref_{count}_mag"][0].set(band_to_use)
+                    vars_dict[f"ts_ref_{count}_bv"][0].set(colour_)       # v5.7.2: colour of the band (V-R for R)
+                    vars_dict[f"ts_ref_{count}_ra"][0].set(star_data['ra'])
+                    vars_dict[f"ts_ref_{count}_dec"][0].set(star_data['dec'])
+                    vars_dict[f"ts_ref_{count}_has_manual"][0].set(True)
+                
+                    c = SkyCoord(ra=star_data['ra']*u.deg, dec=star_data['dec']*u.deg)
+                    ra_hms = c.ra.to_string(unit='hour', sep=':', precision=1)
+                    dec_dms = c.dec.to_string(unit='degree', sep=':', precision=1, alwayssign=True)
+                    vars_dict[f"ts_ref_{count}_coord_label"][0].set(f"({ra_hms}, {dec_dms}) [{src_label}]")
+                    vars_dict[f"ts_ref_{count}_use"][0].set(True)
+                    count += 1
+            
+                ts_ref_show_at_least(count)
+                tidy_numbers()
+                ts_refs_band_var.set(ts_filter_var.get().upper())     # v5.8: band the rows' values belong to
+                left_out = len(selected_items) - count
+                ts_status_var.set(f"Imported {count} stars to ensemble ("
+                                  + ("AAVSO chart values" if not use_catalog else f"catalogue values: {cat_lbl}") + ")."
+                                  + (f" {len(no_band)} without a {ts_filter_var.get()} magnitude in {cat_name} left out."
+                                     if no_band else "")
+                                  + (f" {left_out - len(no_band)} not imported (max. {TS_MAX_REFS} rows)."
+                                     if left_out - len(no_band) > 0 else "")
+                                  + (f" CHECK: chart and catalogue differ by more than {AAVSO_FLAG_LIMIT:.2f} mag in "
+                                     f"{ts_filter_var.get()} for {', '.join(flagged_imp)}." if flagged_imp else ""))
+                if flagged_imp:
+                    print(f"AAVSO import: chart and catalogue differ by more than {AAVSO_FLAG_LIMIT:.2f} mag in "
+                          f"{ts_filter_var.get()} for {', '.join(flagged_imp)} - such chart values can be wrong.")
+                pop.destroy()
+            
+            btn_frame = ttk.Frame(pop)
+            btn_frame.pack(fill="x", pady=10)
+            ttk.Button(btn_frame, text="Add Selected to Ensemble", command=do_import, width=30).pack(side=tk.LEFT, padx=10, expand=True)
+            ttk.Button(btn_frame, text="Clear AAVSO Cache & Re-fetch", command=lambda: [pop.destroy(), setattr(on_get_aavso_refs, "cache", None), on_get_aavso_refs(refresh=True)], width=30).pack(side=tk.LEFT, padx=10, expand=True)
+        
+            _st2 = _aseq.load(target)
+            ts_status_var.set(f"Found {len(stars)} AAVSO comparison stars"
+                              + (f" (stored sequence, fetched {_st2.get('fetched', '?')[:10]})." if _st2 else "."))
+
+        def _failed(e):
+            if isinstance(e, LookupError):
+                messagebox.showinfo("No Stars Found", str(e))
+            else:
+                messagebox.showerror("AAVSO Ref Stars", f"The AAVSO sequence could not be loaded: {e}")
+            ts_status_var.set(f"AAVSO sequence: {e}")
+
+        if not _bg(_obtain, _show, _failed, busy=_bg_busy, key='aavso_refs'):
+            messagebox.showinfo("AAVSO Ref Stars", "The AAVSO sequence is still being loaded.")
 
     def on_reset_ensemble():
         # v4.15: single implementation used by both "Reset Ensemble" buttons
@@ -8366,6 +8471,17 @@ def run_config_gui(pipeline_callback=None):
             elif col == "Catalog ID":
                 stats_to_show.sort(key=lambda x: x.get('catalog_id', ''), reverse=rev)
                 
+        # v5.24.1: the sexagesimal strings once per star, for all stars in one call (before: a SkyCoord
+        # per row on every sort and every filter change)
+        need_ = [s for s in stats_to_show if '_ra_hms' not in s]
+        if need_:
+            from astropy.coordinates import SkyCoord
+            import astropy.units as u
+            c_ = SkyCoord(ra=[s['ra_deg'] for s in need_] * u.deg, dec=[s['dec_deg'] for s in need_] * u.deg)
+            ras_ = np.atleast_1d(c_.ra.to_string(unit=u.hourangle, sep=':', precision=2))
+            decs_ = np.atleast_1d(c_.dec.to_string(unit=u.deg, sep=':', precision=2, alwayssign=True))
+            for s, r_, d_ in zip(need_, ras_, decs_):
+                s['_ra_hms'], s['_dec_dms'] = str(r_), str(d_)
         for s in stats_to_show:
             flag = "SUSPECT" if s.get('is_suspect') else ("NOISY" if s.get('is_noisy') else "")
             if s.get('high_bg_var'):
@@ -8386,12 +8502,8 @@ def run_config_gui(pipeline_callback=None):
             # Populate Valid count and Catalog ID
             catalog_id = s.get('catalog_id', '')
             
-            from astropy.coordinates import SkyCoord
-            import astropy.units as u
-            c = SkyCoord(ra=s['ra_deg']*u.deg, dec=s['dec_deg']*u.deg)
-            ra_hms = c.ra.to_string(unit=u.hourangle, sep=':', precision=2)
-            dec_dms = c.dec.to_string(unit=u.deg, sep=':', precision=2, alwayssign=True)
-            
+            ra_hms, dec_dms = s['_ra_hms'], s['_dec_dms']
+
             dm_tree.insert("", tk.END, values=(
                 s['id'], ra_hms, dec_dms, f"{s['ra_deg']:.5f}", f"{s['dec_deg']:.5f}",
                 f"{s['mean_mag']:.3f}", f"{s['rms']:.4f}", f"{s['excess_rms']:.4f}",

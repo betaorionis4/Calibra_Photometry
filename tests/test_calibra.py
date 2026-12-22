@@ -3562,3 +3562,45 @@ def test_v524_table_index_memo_sees_new_file(tmp_path, monkeypatch):
     (cat / 'b.csv').write_text("radeg,decdeg,Johnson_V\n50.0,20.0,12.0\n")
     os.utime(cat, None)
     assert len(lc._table_index('APASS', info)) == 2
+
+
+def test_v5241_diff_photometry_plot_later(tmp_path, monkeypatch):
+    """Differential Photometry can compute without drawing (worker thread) and hand back the
+    drawing for the main thread; the result is the same as with drawing at once."""
+    import matplotlib
+    matplotlib.use('Agg')
+    from matplotlib.figure import Figure
+    from python import diff_photometry as dp
+    monkeypatch.setattr(dp.paths, 'OUTPUT_DIR', str(tmp_path))
+    monkeypatch.setattr(dp.paths, 'PLOTS_DIR', str(tmp_path / 'plots'))
+    monkeypatch.setattr(dp, 'get_vsx_stars', lambda *a, **k: [])
+    rng = np.random.default_rng(5)
+    n = 25
+    ra = 150.0 + rng.uniform(-0.1, 0.1, n); dec = 20.0 + rng.uniform(-0.1, 0.1, n)
+    V = rng.uniform(10, 14, n); BV = rng.uniform(0.0, 1.2, n)
+    ref = tmp_path / 'ref.csv'
+    with open(ref, 'w', newline='', encoding='utf-8') as f:
+        w = csv.writer(f); w.writerow(['AUID', 'RA', 'Dec', 'V', 'B-V'])
+        for i in range(n):
+            w.writerow([f'000-AAA-{i:03d}', f"{ra[i]:.6f}", f"{dec[i]:.6f}", f"{V[i]:.3f}", f"{BV[i]:.3f}"])
+    cols = ['id', 'ra_deg', 'dec_deg', 'ra_hms', 'dec_dms', 'mag_inst', 'mag_inst_err', 'snr', 'peak_adu',
+            'airmass', 'blended', 'saturated']
+    for band, mags in (('b', V + BV), ('v', V)):
+        with open(tmp_path / f'{band}.csv', 'w', newline='') as f:
+            w = csv.DictWriter(f, fieldnames=cols); w.writeheader()
+            for i in range(n):
+                w.writerow({'id': i, 'ra_deg': ra[i], 'dec_deg': dec[i], 'ra_hms': '00h00m00.00s',
+                            'dec_dms': '+00d00m00.0s', 'mag_inst': mags[i] - 23.0 + rng.normal(0, 0.005),
+                            'mag_inst_err': 0.005, 'snr': 200, 'peak_adu': 10000, 'airmass': 1.2,
+                            'blended': 'No', 'saturated': 'No'})
+    kw = dict(csv_b=str(tmp_path / 'b.csv'), csv_v=str(tmp_path / 'v.csv'), ref_catalog=str(ref),
+              k_b=0.0, k_v=0.0, Tbv=1.0, Tb_bv=0.0, Tv_bv=0.0, radius_arcmin=15.0, min_snr=10.0)
+    fig1 = Figure(); ax1 = fig1.subplots(2, 3)
+    res1 = dp.run_differential_photometry(axes=ax1, **kw)
+    later = []
+    fig2 = Figure(); ax2 = fig2.subplots(2, 3)
+    res2 = dp.run_differential_photometry(axes=ax2, plot_later=later, **kw)
+    assert 'Success' in res1 and res2 == res1
+    assert len(later) == 1 and not ax2[0, 0].collections        # nothing drawn yet
+    later[0]()
+    assert len(ax2[0, 0].collections) == len(ax1[0, 0].collections) > 0

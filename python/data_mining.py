@@ -24,6 +24,26 @@ from python import paths
 DM_CACHE_VERSION = 1
 
 
+
+def clip_stats(x, sigma=3.0, maxiters=5):
+    """v5.24.1: (mean, median, std) after sigma clipping about the median - the same numbers as
+    astropy's sigma_clipped_stats(x, sigma, maxiters, cenfunc='median', stdfunc='std') for a
+    1-D array of finite values, without its overhead (called 3 times per star in Data Mining)."""
+    x = np.asarray(x, dtype=float)
+    x = x[np.isfinite(x)]
+    for _ in range(maxiters):
+        if x.size == 0:
+            break
+        med = np.median(x)
+        sd = x.std()
+        keep = (x >= med - sigma * sd) & (x <= med + sigma * sd)
+        if keep.all():
+            break
+        x = x[keep]
+    if x.size == 0:
+        return np.nan, np.nan, np.nan
+    return float(x.mean()), float(np.median(x)), float(x.std())
+
 def _catalog_hash(master_catalog):
     import hashlib
     h = hashlib.sha1()
@@ -437,17 +457,15 @@ def calibrate_and_analyze(track_results, master_catalog, out_csv_path, min_valid
         Using the median makes it highly robust against individual variable stars 
         in the ensemble.
         """
+        # v5.24.1: one matrix (ensemble stars x frames) instead of a double Python loop; same values
+        if not ens_ids:
+            return np.zeros(num_frames)
+        shifts = np.array([valid_stars[sid]['mean_mag'] - np.asarray(valid_stars[sid]['mags'], float)
+                           for sid in ens_ids])
+        ok = np.isfinite(shifts).any(axis=0)
         zps = np.zeros(num_frames)
-        for f in range(num_frames):
-            shifts = []
-            for sid in ens_ids:
-                mag_f = valid_stars[sid]['mags'][f]
-                if not np.isnan(mag_f):
-                    shifts.append(valid_stars[sid]['mean_mag'] - mag_f)
-            if shifts:
-                zps[f] = np.median(shifts)
-            else:
-                zps[f] = 0.0
+        if ok.any():
+            zps[ok] = np.nanmedian(shifts[:, ok], axis=0)
         return zps
         
     # Calculate Pass 1 zero-points
@@ -460,7 +478,7 @@ def calibrate_and_analyze(track_results, master_catalog, out_csv_path, min_valid
         corrected_mags = valid_stars[sid]['mags'] + zp_pass1
         clean_mags = corrected_mags[np.isfinite(corrected_mags)]
         if len(clean_mags) > 0:
-            _, _, rms = sigma_clipped_stats(clean_mags, sigma=4.0, maxiters=2, cenfunc='median', stdfunc='std')
+            _, _, rms = clip_stats(clean_mags, sigma=4.0, maxiters=2)
         else:
             rms = np.nan
         ens_rms[sid] = rms
@@ -485,8 +503,8 @@ def calibrate_and_analyze(track_results, master_catalog, out_csv_path, min_valid
         corrected_mags = data['mags'] + zp_pass2
         clean_mags = corrected_mags[np.isfinite(corrected_mags)]
         if len(clean_mags) > 0:
-            final_mean, _, final_rms = sigma_clipped_stats(clean_mags, sigma=4.0, maxiters=2, cenfunc='median', stdfunc='std')
-            _, _, tight_rms = sigma_clipped_stats(clean_mags, sigma=2.5, maxiters=5, cenfunc='median', stdfunc='std')
+            final_mean, _, final_rms = clip_stats(clean_mags, sigma=4.0, maxiters=2)
+            _, _, tight_rms = clip_stats(clean_mags, sigma=2.5, maxiters=5)
             mad_rms = mad_std(clean_mags, ignore_nan=True)
         else:
             final_mean, final_rms, tight_rms, mad_rms = np.nan, np.nan, np.nan, np.nan

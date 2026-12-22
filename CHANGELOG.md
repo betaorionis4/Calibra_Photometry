@@ -4,6 +4,29 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.24.1] — 2026-12-22 — No more frozen window during catalogue and AAVSO look-ups
+
+Changed files: `gui.py`, `python/diff_photometry.py`, `python/data_mining.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+### Changed
+- These now run in a worker thread; the window stays responsive and the results (tables, plots, pop-ups) are built in the main thread afterwards. A second click while one is running gives a message instead of a second run.
+  - *Colour Calibration* (catalogue look-up),
+  - *Differential Photometry* (look-up and calculation; `run_differential_photometry(plot_later=[...])` hands the drawing back),
+  - *Get AAVSO Ref Stars* (AAVSO query and catalogue cross-match),
+  - *Fetch* of the light-curve target (name resolution, colour from the catalogue; a newer fetch replaces an older one),
+  - *Compute Transformation Coefficients*,
+  - the list of master frames (at start-up and after each folder change).
+- Data Mining: frame zero points as one matrix, the clipped statistics per star without astropy's overhead (same numbers), and the coordinate strings of the table made once instead of on every sort.
+
+### Not changed (checked)
+- Light-curve auto-fill after loading frames stays in the main thread (it searches local files and may ask for a folder).
+- Grating extraction and PSF photometry: a faster version would change the fit per column or the results.
+
+### Tests
+- `test_v5241_diff_photometry_plot_later`. 141 tests pass. GUI driven with copies of the settings: *Fetch* and *Get AAVSO Ref Stars* return at once, the AAVSO window opens when the data arrive, a second click gives the message, the master list fills in.
+
+---
+
 ## [5.24] — 2026-12-22 — Thread safety, speed, Stetson fields near the equator
 
 Changed files: `gui.py`, `python/faint_target.py`, `python/local_catalogs.py`, `python/master_frames.py`, `python/multiframe.py`, `python/period_analysis.py`, `python/plate_solve.py`, `python/shift_analysis.py`, `python/spectrum_window.py`, `python/star_detection.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

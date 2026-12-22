@@ -77,7 +77,8 @@ def target_errors(sig_b, sig_v, BV_t, bv0_t, Tbv, Tv_bv, sZ_BV, sZ_V, sTbv=0.0, 
 
 def run_differential_photometry(csv_b, csv_v, ref_catalog, k_b, k_v, Tbv, Tb_bv, Tv_bv, radius_arcmin=15.0, manual_ref_coord=None, target_mode='all', manual_target_coord=None, axes=None,
                                 comp_mode='ensemble', min_snr=30.0, peak_limit=30000.0, exclude_blended=True,
-                                Tbv_err=0.0, Tb_bv_err=0.0, Tv_bv_err=0.0, check_coord=None, bv_range=(-0.2, 1.6)):
+                                Tbv_err=0.0, Tb_bv_err=0.0, Tv_bv_err=0.0, check_coord=None, bv_range=(-0.2, 1.6),
+                                plot_later=None):
     """
     Reads two CSVs (B and V), matches the stars, determines the zero points and
     applies differential photometry to all common stars.
@@ -593,152 +594,162 @@ def run_differential_photometry(csv_b, csv_v, ref_catalog, k_b, k_v, Tbv, Tb_bv,
             mu_V, std_V = norm.fit(dV)
             mu_BV, std_BV = norm.fit(dBV)
             
-            # Plotting
-            if axes is None:
-                fig, axes = plt.subplots(2, 3, figsize=(12, 8))
-                fig.suptitle('Differential Photometry Accuracy vs Catalog', fontsize=14)
-                is_standalone = True
-            else:
-                fig = axes.flatten()[0].figure
-                is_standalone = False
-            
-            axes_flat = axes.flatten()
-            for ax in axes_flat: ax.clear()
-            
-            # Plot 1: B instrumental vs true magnitude
-            ax = axes_flat[0]
-            scatter_B = ax.scatter(b_inst_arr, b_cat_arr, alpha=0.7, color='steelblue', edgecolors='k', label='Stars', picker=5)
-            scatter_B.star_info_list = star_info_B
-            if len(b_inst_arr) > 1:
-                x_fit = np.linspace(np.min(b_inst_arr), np.max(b_inst_arr), 100)
-                y_fit = slope_B * x_fit + intercept_B
-                ax.plot(x_fit, y_fit, color='firebrick', linestyle='--', linewidth=1.5, label='Fit')
-            ax.set_title(f"B-Filter: True vs Inst\nSlope = {slope_B:.3f} | Residual $\\sigma$ = {std_B_res:.3f} mag", fontsize=9)
-            ax.set_xlabel("Instrumental Mag (b_inst)", fontsize=8)
-            ax.set_ylabel("Catalog Mag (B)", fontsize=8)
-            ax.tick_params(labelsize=8)
-            ax.grid(True, linestyle=':', alpha=0.6)
-            ax.legend(loc='best', fontsize=8)
-            
-            # Plot 2: V instrumental vs true magnitude
-            ax = axes_flat[1]
-            scatter_V = ax.scatter(v_inst_arr, v_cat_arr, alpha=0.7, color='seagreen', edgecolors='k', label='Stars', picker=5)
-            scatter_V.star_info_list = star_info_V
-            if len(v_inst_arr) > 1:
-                x_fit = np.linspace(np.min(v_inst_arr), np.max(v_inst_arr), 100)
-                y_fit = slope_V * x_fit + intercept_V
-                ax.plot(x_fit, y_fit, color='firebrick', linestyle='--', linewidth=1.5, label='Fit')
-            ax.set_title(f"V-Filter: True vs Inst\nSlope = {slope_V:.3f} | Residual $\\sigma$ = {std_V_res:.3f} mag", fontsize=9)
-            ax.set_xlabel("Instrumental Mag (v_inst)", fontsize=8)
-            ax.set_ylabel("Catalog Mag (V)", fontsize=8)
-            ax.tick_params(labelsize=8)
-            ax.grid(True, linestyle=':', alpha=0.6)
-            ax.legend(loc='best', fontsize=8)
-            
-            # Plot 3: B-V instrumental vs true color
-            ax = axes_flat[2]
-            scatter_BV = ax.scatter(bv_inst_arr, bv_cat_arr, alpha=0.7, color='darkorchid', edgecolors='k', label='Stars', picker=5)
-            scatter_BV.star_info_list = star_info_BV
-            if len(bv_inst_arr) > 1:
-                x_fit = np.linspace(np.min(bv_inst_arr), np.max(bv_inst_arr), 100)
-                y_fit = slope_BV * x_fit + intercept_BV
-                ax.plot(x_fit, y_fit, color='firebrick', linestyle='--', linewidth=1.5, label='Fit')
-            ax.set_title(f"B-V Color: True vs Inst\nSlope = {slope_BV:.3f} | Residual $\\sigma$ = {std_BV_res:.3f} mag", fontsize=9)
-            ax.set_xlabel("Instrumental Color (b-v)", fontsize=8)
-            ax.set_ylabel("Catalog Color (B-V)", fontsize=8)
-            ax.tick_params(labelsize=8)
-            ax.grid(True, linestyle=':', alpha=0.6)
-            ax.legend(loc='best', fontsize=8)
-
-            def plot_hist(ax, data, mu, std, title, xlabel):
-                n, bins, patches = ax.hist(data, bins='auto', density=True, alpha=0.6, color='steelblue')
-                xmin, xmax = ax.get_xlim()
-                x = np.linspace(xmin, xmax, 100)
-                p = norm.pdf(x, mu, std)
-                ax.plot(x, p, 'k', linewidth=2)
-                title_str = f"{title}\n$\\mu$ = {mu:.3f} | $\\sigma$ = {std:.3f} mag"
-                ax.set_title(title_str, fontsize=9)
-                ax.set_xlabel(xlabel, fontsize=8)
-                ax.set_ylabel('Density', fontsize=8)
-                ax.tick_params(labelsize=8)
-                ax.grid(True, linestyle=':', alpha=0.6)
-                
-            plot_hist(axes_flat[3], dB, mu_B, std_B, 'Residuals $\\Delta B$ (Calibrated - Catalog)', '$\\Delta B$ [mag]')
-            plot_hist(axes_flat[4], dV, mu_V, std_V, 'Residuals $\\Delta V$ (Calibrated - Catalog)', '$\\Delta V$ [mag]')
-            plot_hist(axes_flat[5], dBV, mu_BV, std_BV, 'Residuals $\\Delta(B-V)$ (Calibrated - Catalog)', '$\\Delta(B-V)$ [mag]')
-            
-            # Interactive Picker event callback (creates a non-modal popup near cursor)
-            def on_pick(event):
-                artist = event.artist
-                if hasattr(artist, 'star_info_list'):
-                    ind = event.ind[0]
-                    info = artist.star_info_list[ind]
-                    
-                    msg = f"Star ID: {info['id']}\n"
-                    msg += f"RA/Dec: {info['ra_hms']} / {info['dec_dms']}\n"
-                    msg += f"Catalog Mag/Color: {info['cat_mag']:.3f}\n"
-                    msg += f"Instrumental Mag/Color: {info['inst_mag']:.3f}\n"
-                    msg += f"Calibrated Mag/Color: {info['cal_mag']:.3f}\n"
-                    msg += f"Deviation (Cal - Cat): {info['dev']:+.3f} mag"
-                    
-                    try:
-                        import tkinter as tk
-                        parent_win = fig.canvas.get_tk_widget().winfo_toplevel()
-                        
-                        # Close previous non-modal star info window if it exists and is open
-                        if hasattr(fig, '_star_info_win') and fig._star_info_win:
-                            try:
-                                fig._star_info_win.destroy()
-                            except Exception:
-                                pass
-                            fig._star_info_win = None
-                            
-                        # Create a new non-modal popup window
-                        pop = tk.Toplevel(parent_win)
-                        pop.title("Star Info")
-                        pop.geometry("340x160")
-                        pop.resizable(False, False)
-                        pop.transient(parent_win)
-                        
-                        # Position it near the mouse pointer to act as a tooltip
-                        mx, my = parent_win.winfo_pointerxy()
-                        pop.geometry(f"+{mx + 15}+{my - 50}")
-                        
-                        frame = tk.Frame(pop, padx=10, pady=10)
-                        frame.pack(fill="both", expand=True)
-                        
-                        text_box = tk.Text(frame, font=("Consolas", 9), bg=frame.cget("bg"), fg="black", relief="flat", borderwidth=0, height=6, wrap="word")
-                        text_box.insert("1.0", msg)
-                        text_box.config(state="disabled")
-                        text_box.pack(fill="both", expand=True)
-                        
-                        # Add simple right-click menu to Copy All
-                        def show_context_menu(e):
-                            menu = tk.Menu(pop, tearoff=0)
-                            menu.add_command(label="Copy All", command=lambda: [parent_win.clipboard_clear(), parent_win.clipboard_append(msg)])
-                            menu.post(e.x_root, e.y_root)
-                        text_box.bind("<Button-3>", show_context_menu)
-                        
-                        fig._star_info_win = pop
-                    except Exception:
-                        print(f"\n[Picked Star Info]\n{msg}\n")
-                        
-            # Register pick handler (clear older pickers if any to prevent duplicate popups)
-            if hasattr(fig.canvas, '_calibra_pick_cid'):
-                fig.canvas.mpl_disconnect(fig.canvas._calibra_pick_cid)
-            fig.canvas._calibra_pick_cid = fig.canvas.mpl_connect('pick_event', on_pick)
-            
-            fig.tight_layout()
-            # Explicit padding adjustment to prevent labels from overlapping neighboring subplots
-            fig.subplots_adjust(wspace=0.38, hspace=0.48)
-            
+            # v5.24.1: drawing in its own function. With plot_later (a list) the function is handed
+            # back instead of called, so the GUI can compute in a worker thread and draw in its main
+            # thread (matplotlib and Tk must not be used from a worker thread).
             os.makedirs(paths.PLOTS_DIR, exist_ok=True)
             plot_path = os.path.join(paths.PLOTS_DIR, 'diff_photometry_deviations.png')
-            if is_standalone:
-                plt.savefig(plot_path)
-                plt.close(fig)
+
+            def _plot(axes):
+                # Plotting
+                if axes is None:
+                    fig, axes = plt.subplots(2, 3, figsize=(12, 8))
+                    fig.suptitle('Differential Photometry Accuracy vs Catalog', fontsize=14)
+                    is_standalone = True
+                else:
+                    fig = axes.flatten()[0].figure
+                    is_standalone = False
+            
+                axes_flat = axes.flatten()
+                for ax in axes_flat: ax.clear()
+            
+                # Plot 1: B instrumental vs true magnitude
+                ax = axes_flat[0]
+                scatter_B = ax.scatter(b_inst_arr, b_cat_arr, alpha=0.7, color='steelblue', edgecolors='k', label='Stars', picker=5)
+                scatter_B.star_info_list = star_info_B
+                if len(b_inst_arr) > 1:
+                    x_fit = np.linspace(np.min(b_inst_arr), np.max(b_inst_arr), 100)
+                    y_fit = slope_B * x_fit + intercept_B
+                    ax.plot(x_fit, y_fit, color='firebrick', linestyle='--', linewidth=1.5, label='Fit')
+                ax.set_title(f"B-Filter: True vs Inst\nSlope = {slope_B:.3f} | Residual $\\sigma$ = {std_B_res:.3f} mag", fontsize=9)
+                ax.set_xlabel("Instrumental Mag (b_inst)", fontsize=8)
+                ax.set_ylabel("Catalog Mag (B)", fontsize=8)
+                ax.tick_params(labelsize=8)
+                ax.grid(True, linestyle=':', alpha=0.6)
+                ax.legend(loc='best', fontsize=8)
+            
+                # Plot 2: V instrumental vs true magnitude
+                ax = axes_flat[1]
+                scatter_V = ax.scatter(v_inst_arr, v_cat_arr, alpha=0.7, color='seagreen', edgecolors='k', label='Stars', picker=5)
+                scatter_V.star_info_list = star_info_V
+                if len(v_inst_arr) > 1:
+                    x_fit = np.linspace(np.min(v_inst_arr), np.max(v_inst_arr), 100)
+                    y_fit = slope_V * x_fit + intercept_V
+                    ax.plot(x_fit, y_fit, color='firebrick', linestyle='--', linewidth=1.5, label='Fit')
+                ax.set_title(f"V-Filter: True vs Inst\nSlope = {slope_V:.3f} | Residual $\\sigma$ = {std_V_res:.3f} mag", fontsize=9)
+                ax.set_xlabel("Instrumental Mag (v_inst)", fontsize=8)
+                ax.set_ylabel("Catalog Mag (V)", fontsize=8)
+                ax.tick_params(labelsize=8)
+                ax.grid(True, linestyle=':', alpha=0.6)
+                ax.legend(loc='best', fontsize=8)
+            
+                # Plot 3: B-V instrumental vs true color
+                ax = axes_flat[2]
+                scatter_BV = ax.scatter(bv_inst_arr, bv_cat_arr, alpha=0.7, color='darkorchid', edgecolors='k', label='Stars', picker=5)
+                scatter_BV.star_info_list = star_info_BV
+                if len(bv_inst_arr) > 1:
+                    x_fit = np.linspace(np.min(bv_inst_arr), np.max(bv_inst_arr), 100)
+                    y_fit = slope_BV * x_fit + intercept_BV
+                    ax.plot(x_fit, y_fit, color='firebrick', linestyle='--', linewidth=1.5, label='Fit')
+                ax.set_title(f"B-V Color: True vs Inst\nSlope = {slope_BV:.3f} | Residual $\\sigma$ = {std_BV_res:.3f} mag", fontsize=9)
+                ax.set_xlabel("Instrumental Color (b-v)", fontsize=8)
+                ax.set_ylabel("Catalog Color (B-V)", fontsize=8)
+                ax.tick_params(labelsize=8)
+                ax.grid(True, linestyle=':', alpha=0.6)
+                ax.legend(loc='best', fontsize=8)
+
+                def plot_hist(ax, data, mu, std, title, xlabel):
+                    n, bins, patches = ax.hist(data, bins='auto', density=True, alpha=0.6, color='steelblue')
+                    xmin, xmax = ax.get_xlim()
+                    x = np.linspace(xmin, xmax, 100)
+                    p = norm.pdf(x, mu, std)
+                    ax.plot(x, p, 'k', linewidth=2)
+                    title_str = f"{title}\n$\\mu$ = {mu:.3f} | $\\sigma$ = {std:.3f} mag"
+                    ax.set_title(title_str, fontsize=9)
+                    ax.set_xlabel(xlabel, fontsize=8)
+                    ax.set_ylabel('Density', fontsize=8)
+                    ax.tick_params(labelsize=8)
+                    ax.grid(True, linestyle=':', alpha=0.6)
+                
+                plot_hist(axes_flat[3], dB, mu_B, std_B, 'Residuals $\\Delta B$ (Calibrated - Catalog)', '$\\Delta B$ [mag]')
+                plot_hist(axes_flat[4], dV, mu_V, std_V, 'Residuals $\\Delta V$ (Calibrated - Catalog)', '$\\Delta V$ [mag]')
+                plot_hist(axes_flat[5], dBV, mu_BV, std_BV, 'Residuals $\\Delta(B-V)$ (Calibrated - Catalog)', '$\\Delta(B-V)$ [mag]')
+            
+                # Interactive Picker event callback (creates a non-modal popup near cursor)
+                def on_pick(event):
+                    artist = event.artist
+                    if hasattr(artist, 'star_info_list'):
+                        ind = event.ind[0]
+                        info = artist.star_info_list[ind]
+                    
+                        msg = f"Star ID: {info['id']}\n"
+                        msg += f"RA/Dec: {info['ra_hms']} / {info['dec_dms']}\n"
+                        msg += f"Catalog Mag/Color: {info['cat_mag']:.3f}\n"
+                        msg += f"Instrumental Mag/Color: {info['inst_mag']:.3f}\n"
+                        msg += f"Calibrated Mag/Color: {info['cal_mag']:.3f}\n"
+                        msg += f"Deviation (Cal - Cat): {info['dev']:+.3f} mag"
+                    
+                        try:
+                            import tkinter as tk
+                            parent_win = fig.canvas.get_tk_widget().winfo_toplevel()
+                        
+                            # Close previous non-modal star info window if it exists and is open
+                            if hasattr(fig, '_star_info_win') and fig._star_info_win:
+                                try:
+                                    fig._star_info_win.destroy()
+                                except Exception:
+                                    pass
+                                fig._star_info_win = None
+                            
+                            # Create a new non-modal popup window
+                            pop = tk.Toplevel(parent_win)
+                            pop.title("Star Info")
+                            pop.geometry("340x160")
+                            pop.resizable(False, False)
+                            pop.transient(parent_win)
+                        
+                            # Position it near the mouse pointer to act as a tooltip
+                            mx, my = parent_win.winfo_pointerxy()
+                            pop.geometry(f"+{mx + 15}+{my - 50}")
+                        
+                            frame = tk.Frame(pop, padx=10, pady=10)
+                            frame.pack(fill="both", expand=True)
+                        
+                            text_box = tk.Text(frame, font=("Consolas", 9), bg=frame.cget("bg"), fg="black", relief="flat", borderwidth=0, height=6, wrap="word")
+                            text_box.insert("1.0", msg)
+                            text_box.config(state="disabled")
+                            text_box.pack(fill="both", expand=True)
+                        
+                            # Add simple right-click menu to Copy All
+                            def show_context_menu(e):
+                                menu = tk.Menu(pop, tearoff=0)
+                                menu.add_command(label="Copy All", command=lambda: [parent_win.clipboard_clear(), parent_win.clipboard_append(msg)])
+                                menu.post(e.x_root, e.y_root)
+                            text_box.bind("<Button-3>", show_context_menu)
+                        
+                            fig._star_info_win = pop
+                        except Exception:
+                            print(f"\n[Picked Star Info]\n{msg}\n")
+                        
+                # Register pick handler (clear older pickers if any to prevent duplicate popups)
+                if hasattr(fig.canvas, '_calibra_pick_cid'):
+                    fig.canvas.mpl_disconnect(fig.canvas._calibra_pick_cid)
+                fig.canvas._calibra_pick_cid = fig.canvas.mpl_connect('pick_event', on_pick)
+            
+                fig.tight_layout()
+                # Explicit padding adjustment to prevent labels from overlapping neighboring subplots
+                fig.subplots_adjust(wspace=0.38, hspace=0.48)
+            
+                if is_standalone:
+                    plt.savefig(plot_path)
+                    plt.close(fig)
+                else:
+                    fig.savefig(plot_path)
+
+            if plot_later is not None:
+                plot_later.append(lambda ax_=axes: _plot(ax_))
             else:
-                fig.savefig(plot_path)
+                _plot(axes)
             
             # Append to report
             with open(out_md_report, 'a') as f:

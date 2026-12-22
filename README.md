@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.24 — 2026-12-22  
+**Version:** 5.24.1 — 2026-12-22  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -26,6 +26,7 @@ The code was created with lots of help from Google Antigravity (various agents) 
 
 ## What's new in v5.24 (2026-12-22)
 
+- v5.24.1: the window no longer freezes during catalogue and AAVSO look-ups (colour calibration, Differential Photometry, *Get AAVSO Ref Stars*, target *Fetch*, transformation coefficients, master list); faster Data Mining tables.
 - **Stetson standard fields near the equator** are read completely (SA 92, SA 104, M 2, NGC 2264 had no standards); 14 Stetson fields of observed objects added to the local folder.
 - Plate solving rewrites only the header, without the 1 s pause per frame; light-curve plots and tables are made in the main thread; loading a session reads no headers and opens no cloud-only files; faint target reads each frame once; faster local catalogue look-ups and master scans.
 
