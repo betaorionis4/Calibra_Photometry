@@ -1,17 +1,12 @@
 import os
 from python import paths
 from python.version import __version__
-import csv
 import numpy as np
-import matplotlib.pyplot as plt
 from astropy.io import fits
 from astropy.coordinates import SkyCoord, EarthLocation
 from astropy.time import Time
 import astropy.units as u
-from astropy.stats import sigma_clipped_stats
 from photutils.aperture import CircularAperture, CircularAnnulus, aperture_photometry
-from photutils.centroids import centroid_2dg
-import json
 
 # Session-based caches to avoid re-calculating photometry/PSF when roles change
 # Now persisted to disk to survive restarts
@@ -19,42 +14,9 @@ _SESSION_PHOT_CACHE = {} # (fpath, ra, dec, ap, ann_in, ann_out) -> measure_star
 _SESSION_FWHM_CACHE = {} # (fpath, aperture_radius) -> median_fwhm
 _SESSION_HEADER_CACHE = {} # fpath -> {jd, airmass, lat, lon}
 
-# v4.16: new cache file name - measurements cached by older versions used the old
-# error model and are therefore not reused.
-
-def load_session_cache():
-    global _SESSION_PHOT_CACHE, _SESSION_FWHM_CACHE
-    if not os.path.exists(paths.TIME_SERIES_CACHE_FILE):
-        return
-    try:
-        with open(paths.TIME_SERIES_CACHE_FILE, 'r') as f:
-            data = json.load(f)
-            # JSON doesn't support tuple keys, so we convert back
-            for k, v in data.get('phot', {}).items():
-                parts = k.split('|')
-                if len(parts) == 6:
-                    key = (parts[0], float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4]), float(parts[5]))
-                    _SESSION_PHOT_CACHE[key] = v
-            for k, v in data.get('fwhm', {}).items():
-                parts = k.split('|')
-                if len(parts) == 2:
-                    key = (parts[0], float(parts[1]))
-                    _SESSION_FWHM_CACHE[key] = v
-            for k, v in data.get('header', {}).items():
-                _SESSION_HEADER_CACHE[k] = v
-            print(f"Photometry cache loaded: {len(_SESSION_PHOT_CACHE)} measurements, {len(_SESSION_FWHM_CACHE)} FWHM entries.")
-    except Exception as e:
-        print(f"Warning: Could not load photometry cache: {e}")
-
-def save_session_cache():
-    try:
-        os.makedirs(os.path.dirname(paths.TIME_SERIES_CACHE_FILE), exist_ok=True)
-        phot_export = {"|".join(map(str, k)): v for k, v in _SESSION_PHOT_CACHE.items()}
-        fwhm_export = {"|".join(map(str, k)): v for k, v in _SESSION_FWHM_CACHE.items()}
-        with open(paths.TIME_SERIES_CACHE_FILE, 'w') as f:
-            json.dump({'phot': phot_export, 'fwhm': fwhm_export, 'header': _SESSION_HEADER_CACHE}, f)
-    except Exception as e:
-        print(f"Warning: Could not save photometry cache: {e}")
+# The measurements are kept in memory while Calibra runs (re-runs of the same frames are not
+# measured again). v5.25: the file time_series_cache_v2.json is no longer written - it was saved
+# after every run (about 1 MB) but never read back; clear_session_cache still removes an old one.
 
 def clear_session_cache():
     """ Wipes all in-memory and on-disk photometry caches for a fresh start. """
@@ -65,7 +27,7 @@ def clear_session_cache():
     if os.path.exists(paths.TIME_SERIES_CACHE_FILE):
         try:
             os.remove(paths.TIME_SERIES_CACHE_FILE)
-        except:
+        except Exception:
             pass
     print("Photometry cache cleared.")
 
@@ -206,7 +168,10 @@ def _key_prefix(fpath, g_eff, sky_noise_factor, caltag, mtime, c_init, c_track):
 
 
 def get_hjd(time_str, ra, dec, header, site_lat=0.0, site_long=0.0):
-    """ Calculates Heliocentric Julian Date (HJD) from DATE-OBS and coordinates. """
+    """ Calculates Heliocentric Julian Date (HJD) from DATE-OBS and coordinates.
+    Mid-exposure time (DATE-OBS + EXPTIME/2) plus the light-travel time to the Sun from astropy
+    (Time.light_travel_time, kind='heliocentric'). AAVSO accepts HJD; for timing work BJD_TDB is the
+    modern standard (Eastman, Siverd & Gaudi 2010, PASP 122, 935). """
     try:
         # 1. Parse Time & Offset to Mid-Exposure
         exptime = header.get('EXPTIME', 0.0)
@@ -508,7 +473,6 @@ def run_multi_target_photometry(fits_files, targets,
                 median_fwhm = cached_fwhm
                 curr_ap, curr_ann_in, curr_ann_out = f_ap, f_ann_in, f_ann_out
                 data, wcs = None, None
-                is_fwhm_cached = True
                 frame_exptime = header_info.get('EXPTIME', 0.0)
                 frame_stackcnt = header_info.get('STACKCNT', 1) or 1
             else:
@@ -565,10 +529,8 @@ def run_multi_target_photometry(fits_files, targets,
                     }
                     
                     median_fwhm = None
-                    is_fwhm_cached = False
                     if fwhm_cache_key in _SESSION_FWHM_CACHE:
                         median_fwhm = _SESSION_FWHM_CACHE[fwhm_cache_key]
-                        is_fwhm_cached = True
                     else:
                         try:
                             # FWHM from the first target and its comparison stars
@@ -581,7 +543,7 @@ def run_multi_target_photometry(fits_files, targets,
                                 stars_to_fit.append({'id': f"Ref_{idx}", 'x': sx + 1.0, 'y': sy + 1.0})
                             median_fwhm = refine_coordinates_psf(data, stars_to_fit, 15, aperture_radius, 60000, 0, display_plots=False, print_psf_fitting=print_psf_fitting)
                             _SESSION_FWHM_CACHE[fwhm_cache_key] = median_fwhm
-                        except: median_fwhm = None
+                        except Exception: median_fwhm = None
 
                     if use_flexible_aperture and median_fwhm:
                         curr_ap = median_fwhm * aperture_fwhm_factor
@@ -598,6 +560,10 @@ def run_multi_target_photometry(fits_files, targets,
             key_prefix = _key_prefix(fpath, g_eff, sky_noise_factor, _caltag, _mt, centroid_initial_radius, centroid_tracking_shift)
 
             def get_cached_measurement(fpath, ra, dec, ap, ann_in, ann_out, data, wcs, gain, max_shift=4.0):
+                """measure_star() result for one star in this frame, memoised in _SESSION_PHOT_CACHE
+                (key: file + noise/centroid settings + mtime, position, aperture radii), so a rerun with
+                other comparison stars or modes measures only what is new. None if the frame data
+                are not loaded and the value is not cached."""
                 nonlocal cache_hits
                 key = (key_prefix, round(ra, 6), round(dec, 6), round(ap, 2), round(ann_in, 2), round(ann_out, 2))
                 if key in _SESSION_PHOT_CACHE:
@@ -707,6 +673,12 @@ def run_multi_target_photometry(fits_files, targets,
 
             def _process(target_ra, target_dec, target_locked, ensemble_stars, check_star,
                          target_bv, lc_mode, results, hjd, st):
+                """One frame of one target: measure the target, the comparison ensemble and the check
+                star, form the differential magnitude (ensemble: weighted mean of the comparison
+                zero points, 3-sigma clipped; optional colour transformation with the setup
+                coefficient - AAVSO CCD Photometry Guide; Henden & Kaitchuck, Astronomical
+                Photometry) and append the row to `results`. Frames without the target, or where
+                the target measurement fails, are counted in `st` and skipped."""
                 try:
                     # v4.20: target not on this image (other pointing / other night) -> skip quietly
                     if wcs is not None and data is not None:
@@ -982,12 +954,14 @@ def run_multi_target_photometry(fits_files, targets,
         print(f"Neighbour light ({nb_mode}): target corrected by {np.median(nb_stats):+.3f} mag (median of "
               f"{len(nb_stats)} frames; range {np.min(nb_stats):+.3f} .. {np.max(nb_stats):+.3f})")
     # Save cache to disk for future runs
-    save_session_cache()
 
     if update_progress:
         update_progress(100)
 
     def _finalise(results, lc_mode):
+        """Sort the rows by time, correct the relative-flux ensemble for frames with missing
+        comparison stars, reject single-frame outliers (> 3 sigma AND a minimum jump) and return
+        (results, status text) - (None, reason) if nothing was measured."""
         if not results:
             status = "Cancelled." if cancel_event is not None and cancel_event.is_set() else "No data successfully processed."
             return None, status
@@ -1131,7 +1105,8 @@ def date_label(jds):
 def save_aavso_report(results, output_path, target_name, filter_name, obs_code, 
                       comp_name="ENSEMBLE", comp_mag="na", check_name="na", check_mag="na",
                       trans="NO", software_version=None, comments="na", notes="na", chart="na"):
-    """ Generates a report in AAVSO Extended Format.
+    """ Generates a report in AAVSO Extended Format
+    (https://www.aavso.org/aavso-extended-file-format).
     v5.9: a row (dict) may override per observation: 'aavso_filter' (FILT), 'group' (GROUP),
     'cname'/'cmag', 'kname'/'kmag_ref' (catalogue value of the check star) and 'notes' - used for
     multi-filter submission files. """
@@ -1150,9 +1125,9 @@ def save_aavso_report(results, output_path, target_name, filter_name, obs_code,
             f.write("#TYPE=Extended\n")
             f.write(f"#OBSCODE={obs_code}\n")
             f.write(f"#SOFTWARE=Calibra {software_version or __version__}\n")
-            f.write(f"#DELIM=,\n")
+            f.write("#DELIM=,\n")
             f.write("#DATE=JD\n" if date_is_jd else "#DATE=HJD\n")
-            f.write(f"#OBSTYPE=CCD\n")
+            f.write("#OBSTYPE=CCD\n")
             f.write(f"#TRANS={trans}\n")
             f.write(f"#COMMENTS={comments}\n")
             f.write("#NAME,DATE,MAG,MERR,FILT,TRANS,MTYPE,CNAME,CMAG,KNAME,KMAG,AMASS,GROUP,CHART,NOTES\n")
@@ -1234,12 +1209,10 @@ def plot_light_curve(results, target_name, output_path, ax=None, visibility_stat
         fig = Figure(figsize=(10, 6))
         FigureCanvasAgg(fig)
         ax = fig.add_subplot(111)
-        is_standalone = True
     else:
         fig = ax.figure
         fig.clear()
         ax = fig.add_subplot(111)
-        is_standalone = False
     
     val_key, err_key = ('flux', 'flux_err') if use_flux else ('mag', 'mag_err')
     chk_key = 'check_flux' if use_flux else 'check_mag'

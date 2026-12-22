@@ -1,7 +1,5 @@
-import csv
 import math
 import warnings
-from photutils.detection import DAOStarFinder
 from astropy.stats import sigma_clipped_stats
 from astropy.wcs import WCS
 import numpy as np
@@ -11,6 +9,13 @@ from astropy.utils.exceptions import AstropyWarning
 def detect_stars(image_data, header, detect_sigma, 
                  sharplo=0.2, sharphi=1.0, roundlo=-1.0, roundhi=1.0,
                  filter_mode='all', xy_bounds=None, radec_bounds=None, fwhm=3.5):
+    """Find stars with DAOStarFinder (photutils; the DAOFIND algorithm of Stetson 1987, PASP 99, 191).
+
+    Threshold detect_sigma x the sigma-clipped background noise; sharpness (sharplo/hi) and
+    roundness (roundlo/hi) limits reject hot pixels, cosmic rays and galaxies. filter_mode /
+    xy_bounds / radec_bounds restrict the search to a region. With a celestial WCS each star
+    gets ra/dec (degrees and sexagesimal strings). Returns a list of star dicts (x, y in FITS
+    1-based pixels, flux, peak, ra/dec ...)."""
     print("=================================================================")
     print("--- 1. Automated Star Retrieval (DAOStarFinder) ---")
     print("=================================================================\n")

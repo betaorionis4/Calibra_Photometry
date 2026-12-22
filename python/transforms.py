@@ -13,6 +13,10 @@ Equations (AAVSO conventions, as in the Transform Generator / color_calibration.
       T_l (luminance to V):  V - l0 = T_l * (B-V) + Z_l
   colour coefficients     (x0 - y0) = (X - Y) / T_xy + const   ->  T_xy = 1 / slope
       T_ub, T_bv, T_vr, T_ri, T_vi
+References: AAVSO CCD Photometry Guide (transformation chapter) and the AAVSO Transform Generator;
+Henden & Kaitchuck, Astronomical Photometry (1982); extinction k * airmass: Hardie 1962, in
+Astronomical Techniques (ed. Hiltner), ch. 8; standards Landolt 1992 (AJ 104, 340), 2009 (AJ 137,
+4186), Stetson 2000 (PASP 112, 925).
 Weighted robust straight-line fits (color_calibration.perform_robust_fit). Stored per
 instrument setup (setup['transforms']) and as a JSON file in <user folder>/output/transforms.
 """

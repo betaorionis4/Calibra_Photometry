@@ -20,8 +20,7 @@ from python.psf_fitting import refine_coordinates_psf
 from python.aperture_phot import perform_aperture_photometry
 from python.calibration import match_and_calibrate
 from python.shift_analysis import generate_shift_report
-from python.image_calibration import calibrate_image
-from python.filters import classify_filter, classify_band
+from python.filters import classify_band
 from python import paths
 import csv
 import sys
@@ -29,6 +28,15 @@ import sys
 from gui import run_config_gui
 
 def process_file(fits_filename, config):
+    """Photometry of one FITS frame - the four pipeline steps printed in the log:
+    1. star detection (DAOStarFinder, Stetson 1987, PASP 99, 191),
+    2. centroid / FWHM refinement with a 2-D Gaussian fit,
+    3. aperture photometry with a local sky annulus (CCD equation: Merline & Howell 1995,
+       Exp. Astron. 6, 163; Howell, Handbook of CCD Astronomy, sec. 4.4),
+    4. zero point from the reference catalogue (median of the star-by-star ZP).
+    The frame is calibrated on the fly first (master bias / dark / flat, python/master_frames.py).
+    Writes a results CSV per frame. Returns (output_csv, filter, zero_point, shift_stats,
+    detection_limit, fits_path) or None if the frame could not be processed."""
     # Determine Log Filename
     os.makedirs(paths.LOGS_DIR, exist_ok=True)
     base_name = os.path.splitext(os.path.basename(fits_filename))[0]
@@ -36,9 +44,9 @@ def process_file(fits_filename, config):
     # We'll refine the log name after reading the header for the filter
     # For now, a temporary log name or just wait
     
-    print(f"\n=================================================================")
+    print("\n=================================================================")
     print(f"PROCESSING FILE: {fits_filename}")
-    print(f"=================================================================")
+    print("=================================================================")
 
     # Load Image Data
     try:
@@ -94,32 +102,12 @@ def process_file(fits_filename, config):
             sys.stdout.set_log_file(log_path)
             print(f"Session log initiated: {log_path}")
 
-        # NEW: FITS Calibration Step
-        cal_cfg = config.get('calibration_settings', {})
-        if cal_cfg.get('enable', False):
-            bias_path = cal_cfg.get('bias_path')
-            # Determine flat based on filter
-            filter_name = header.get('FILTER', 'V')
-            band = classify_filter(filter_name, config.get('filter_v_keyword', 'Vmag'), config.get('filter_b_keyword', 'Bmag'))
-            if band == 'B':
-                flat_path = cal_cfg.get('flat_b_path')
-            else:
-                if band is None:
-                    print(f"Warning: filter '{filter_name}' not recognised as B or V; using the V flat.")
-                flat_path = cal_cfg.get('flat_v_path')
-                
-            # Save calibrated files in a 'calibrated' subfolder of the input directory
-            input_dir = os.path.dirname(fits_filename)
-            out_dir = os.path.join(input_dir, 'calibrated')
-            image_data, header = calibrate_image(image_data, header, bias_path, flat_path, out_dir=out_dir,
-                                                 input_path=fits_filename,
-                                                 flat_is_bias_subtracted=config.get('flat_already_bias_subtracted', True))
-        else:
-            # v4.27: calibration on the fly with automatically selected master frames
-            from python.master_frames import apply_on_the_fly
-            image_data, _cal_done = apply_on_the_fly(image_data, header, fits_filename)
-            if _cal_done:
-                print("Frame calibrated on the fly (bias/flat masters from Pre-processing).")
+        # v4.27: calibration on the fly with automatically selected master frames (v5.25: the old
+        # manual bias/flat branch 'calibration_settings.enable' was never switched on and is removed)
+        from python.master_frames import apply_on_the_fly
+        image_data, _cal_done = apply_on_the_fly(image_data, header, fits_filename)
+        if _cal_done:
+            print("Frame calibrated on the fly (bias/flat masters from Pre-processing).")
 
     except FileNotFoundError:
         print(f"Error: {fits_filename} not found.")
@@ -342,6 +330,9 @@ def process_file(fits_filename, config):
     return output_csv, filt, calc_zp, shift_stats, det_limit, fits_filename   # v5.3: FITS path for combining
 
 def run_pipeline(cfg):
+    """Run process_file() for every frame of cfg['input_pattern'] (a list of paths or a glob
+    pattern) with the settings dictionary built by the GUI (gui.py, 'Run Pipeline'). Returns the
+    list of per-frame results of process_file (failed frames left out)."""
     input_pattern = cfg['input_pattern']
 
     if isinstance(input_pattern, list):
@@ -421,10 +412,10 @@ def combine_processed(processed_results, cfg):
         if len(g['frames']) < 2:
             continue
         fr = g['frames']
-        print(f"\n=================================================================")
+        print("\n=================================================================")
         print(f"COMBINING {len(fr)} FRAMES: {g['object'] or 'field'}  band {g['band']}  "
               f"(RA {g['ra']:.4f}, Dec {g['dec']:+.4f})")
-        print(f"=================================================================")
+        print("=================================================================")
         res = mfr.combine(fr, tol_arcsec=min(float(cfg.get('match_tolerance_arcsec', 2.0)), 3.0),
                           peak_limit=cfg.get('calib_peak_limit', None))
         ref = fr[res['ref']]

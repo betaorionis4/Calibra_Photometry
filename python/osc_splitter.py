@@ -1,3 +1,13 @@
+"""
+One-shot-colour (OSC) images: debayer a raw Bayer-matrix frame and write R, G, B (or a subset)
+as separate monochrome FITS files with the WCS kept, so each channel can be measured like a
+filtered frame (R ~ Rc, G ~ V, B ~ B; a colour transformation is still needed).
+
+Methods: 'superpixel' (each 2x2 cell -> one pixel, G = mean of the two greens; half resolution,
+no interpolation - preferred for photometry) and 'bilinear' (full resolution, neighbour
+interpolation). Patterns RGGB, BGGR, GRBG, GBRG; the header BAYERPAT is compared with the chosen
+pattern (its meaning depends on ROWORDER). Background: AAVSO DSLR Observing Manual (2014).
+"""
 import os
 import numpy as np
 import warnings

@@ -26,9 +26,7 @@ Limits: --dec-min (default -30): keep stars with Dec >= this value.
 import argparse
 import csv
 import gzip
-import io
 import os
-import re
 import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))

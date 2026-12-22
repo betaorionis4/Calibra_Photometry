@@ -5,7 +5,8 @@ A transmission grating in the converging beam (e.g. Paton Hawksley Star Analyser
 front of the camera) gives every star its normal image (zero order, m=0) and spectra on both
 sides along a common direction (m=+1 / m=-1, further out the second orders). The distance from
 the zero order grows with wavelength: s = k * lambda, with k [px/nm] = L / (d * pixel) for a
-grating with line spacing d at a distance L from the sensor.
+grating with line spacing d at a distance L from the sensor (small-angle form of the grating
+equation d sin(theta) = m lambda, with tan(theta) = s * pixel / L).
 
 This module holds the computation only (no GUI): zero order, tilt, trace, projection, extraction
 of the first orders, wavelength scale, line identification and the CSV export. The plot window
@@ -542,7 +543,7 @@ def write_csv(path, res, meta):
         lines.append("# extraction: profile-weighted within +-20 px of the trace (v5.17)")
     for sd, o in res['orders'].items():
         lines.append(f"# order m={sd:+d}: {o['status']}{' (saturated)' if o.get('saturated') else ''}, SNR {o['snr']:.0f}" +
-                     (f", lines: " + "; ".join(f"{l['label'] or '?'} {l['nm']:.1f} nm (depth {l['depth']:.2f})"
+                     (", lines: " + "; ".join(f"{l['label'] or '?'} {l['nm']:.1f} nm (depth {l['depth']:.2f})"
                                                for l in o['lines']) if o['lines'] else ''))
     lines.append("# rows: order +1/-1 = first orders (pixel_from_m0 >= 0); order 'projection' = whole cut, "
                  "signed pixel distance (m=+1 side positive)")

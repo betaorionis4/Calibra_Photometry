@@ -1,10 +1,20 @@
+"""
+Data Mining: search a whole field for variable stars in a series of frames (v4.x).
+
+detect_all_stars() finds the stars on a reference frame, track_and_measure() measures all of
+them at fixed sky positions in every frame (forced aperture photometry), calibrate_and_analyze()
+builds frame zero points from an ensemble of constant stars (differential ensemble photometry,
+Honeycutt 1992, PASP 104, 435) and flags stars whose scatter exceeds the expected noise of their
+magnitude (excess rms; variability indices: Sokolovsky et al. 2017, MNRAS 464, 274).
+Candidates are cross-matched with VSX (Watson, Henden & Price 2006, SASS 25, 47; VizieR B/vsx)
+and with a deep catalogue (Gaia DR3, Vallenari et al. 2023, A&A 674, A1).
+"""
 import numpy as np
 import warnings
 from astropy.io import fits
 from astropy.wcs import WCS
 from astropy.stats import sigma_clipped_stats, mad_std
 from astropy.utils.exceptions import AstropyWarning
-from photutils.detection import DAOStarFinder
 from photutils.aperture import CircularAperture, CircularAnnulus, aperture_photometry
 from astropy.coordinates import SkyCoord
 import astropy.units as u
@@ -797,7 +807,7 @@ def cross_match_deep_catalog(final_stats, center_ra, center_dec, radius_arcmin=N
         return 0
         
     try:
-        from python.calibration import get_cached_catalog, fetch_online_catalog, save_to_cache
+        from python.calibration import fetch_online_catalog
         from astropy.coordinates import SkyCoord
         import astropy.units as u
     except ImportError as e:
@@ -818,7 +828,7 @@ def cross_match_deep_catalog(final_stats, center_ra, center_dec, radius_arcmin=N
             radius_arcmin = max(30.0, dynamic_radius)
         else:
             radius_arcmin = max(radius_arcmin, dynamic_radius)
-    except Exception as e:
+    except Exception:
         if radius_arcmin is None: radius_arcmin = 30.0
 
     # Fetch deep catalog for FOV

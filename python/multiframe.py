@@ -22,7 +22,6 @@ dominated by the long ones; frames with the same exposure time are all used (sam
 as a stack, without resampling).
 """
 import csv
-import os
 
 import numpy as np
 

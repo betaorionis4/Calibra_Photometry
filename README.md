@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.24.1 — 2026-12-22  
+**Version:** 5.25 — 2026-12-22  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -21,8 +21,16 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Plate solving** with ASTAP (with a position guess from the object name).
 - **Interactive FITS Viewer** with catalogue and VSX overlays, radial profiles and star marking.
 - **Data Mining**: search for unknown variables from excess scatter.
+- **Cluster CMD**: colour-magnitude diagrams of open and globular clusters - aperture or PSF photometry, reddening, main-sequence fit and distance, isochrones and age, horizontal-branch distance and metallicity of globulars ([handbook](docs/CMD_handbook.html)).
+- **Grating spectra**: slitless spectra (e.g. Star Analyser) in the FITS viewer - extraction, wavelength scale, line identification, deblending in crowded fields and spectral classification with the Pickles library.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.25 (2026-12-22)
+
+- Clean-up after the code review: unused functions, imports and variables removed, the never-used manual bias/flat branch of the pipeline removed (master frames do this job), no more `time_series_cache_v2.json` (it was written after every run but never read).
+- Docstrings for the central pipeline functions and four modules; literature references in the code and a new **[reference list](docs/references.md)**.
+- The About tab shows the latest versions from CHANGELOG.md; the calibration info text describes the master frames; catalogue rows that cannot be read are counted in the console instead of being dropped silently.
 
 ## What's new in v5.24 (2026-12-22)
 
@@ -269,6 +277,7 @@ Another location can be chosen in *Settings → Operator & Session → Change Us
 
 - **[User manual](docs/user_manual.md)** — principles (aperture photometry, PSF, noise model, colour transformation), every tab of the program, file formats.
 - **[Period analysis guide](docs/period_analysis_guide.md)** — measuring periods in practice, with a worked example.
+- **[References](docs/references.md)** — the papers, catalogues and formulas used in the code.
 - **[Cluster CMD handbook](docs/CMD_handbook.html)** — colour-magnitude diagrams: astrophysics, observation, extinction corrections, and a step-by-step example with M 37 (reddening, distance, turn-off age).
 - **[CHANGELOG.md](CHANGELOG.md)** — all versions.
 

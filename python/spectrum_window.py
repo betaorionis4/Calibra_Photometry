@@ -436,7 +436,6 @@ class SpectrumWindow:
         self.b_all.state(['disabled'])
 
         def work():
-            from python import spectra_field as sf
             try:
                 fm = self._field_model(k, tilt)
                 if fm is None:

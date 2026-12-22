@@ -24,7 +24,7 @@ from astropy.coordinates import SkyCoord
 from astropy.stats import sigma_clipped_stats
 import astropy.units as u
 from scipy.spatial import cKDTree
-from python.calibration import get_cached_catalog, save_to_cache, fetch_online_catalog, get_vsx_stars
+from python.calibration import fetch_online_catalog, get_vsx_stars
 from python.gui_utils import add_copy_context_menu, SelectableLabel
 
 
@@ -95,7 +95,7 @@ class FITSViewer:
         self.on_the_spot_refs = [] # List of {'x', 'y', 'id', 'markers', ...}
         self.on_the_spot_zp = None
 
-        # In-memory catalog cache to avoid repeated HTTP queries (Fix #4)
+        # In-memory catalog cache to avoid repeated HTTP queries
         self._catalog_cache = {}  # keyed on rounded (ra, dec)
 
         # Attempt to load results from a previous automated pipeline run
@@ -129,7 +129,7 @@ class FITSViewer:
                 icon_img = icon_img.resize((32, 32), Image.Resampling.LANCZOS)
                 self._icon = ImageTk.PhotoImage(icon_img) # Keep reference
                 self.parent.iconphoto(True, self._icon)
-            except:
+            except Exception:
                 pass
 
         # --- Window Geometry & Layout Calculation ---
@@ -335,7 +335,7 @@ class FITSViewer:
                 # Ensure ticks are visible and expanded as requested
                 self.ax.coords[0].set_ticks(color='red', size=8, width=1)
                 self.ax.coords[1].set_ticks(color='green', size=8, width=1)
-            except:
+            except Exception:
                 pass
 
         self.canvas = FigureCanvasTkAgg(self.fig, master=self.canvas_frame)
@@ -394,10 +394,10 @@ class FITSViewer:
         # Clean up existing AAVSO sequence markers
         for p in self.aavso_patches:
             try: p.remove()
-            except: pass
+            except Exception: pass
         for t in self.aavso_texts:
             try: t.remove()
-            except: pass
+            except Exception: pass
         self.aavso_patches.clear()
         self.aavso_texts.clear()
 
@@ -450,7 +450,6 @@ class FITSViewer:
         try:
             ny, nx = self.data.shape
             center_sky = self.wcs.pixel_to_world(nx / 2, ny / 2)
-            corner_sky = self.wcs.pixel_to_world(0, 0)
             # v4.16: radius = largest centre-to-corner distance (was capped at 45',
             # which covered only about half of a 2.4 x 1.6 deg frame)
             corners = [self.wcs.pixel_to_world(cx, cy) for cx, cy in ((0, 0), (nx - 1, 0), (0, ny - 1), (nx - 1, ny - 1))]
@@ -703,10 +702,10 @@ class FITSViewer:
         # Clean up existing VSX markers
         for p in self.vsx_patches:
             try: p.remove()
-            except: pass
+            except Exception: pass
         for t in self.vsx_texts:
             try: t.remove()
-            except: pass
+            except Exception: pass
         self.vsx_patches.clear()
         self.vsx_texts.clear()
 
@@ -719,12 +718,12 @@ class FITSViewer:
         size = 25.0
         try:
             min_amp = float(self.vsx_amp_var.get())
-        except:
+        except Exception:
             min_amp = 0.0
 
         try:
             max_mag_limit = float(self.vsx_mag_var.get())
-        except:
+        except Exception:
             max_mag_limit = 15.0
 
         for star in self.matched_vsx_stars:
@@ -772,7 +771,7 @@ class FITSViewer:
 
         if hasattr(self, 'vsx_info_popup') and self.vsx_info_popup:
             try: self.vsx_info_popup.destroy()
-            except: pass
+            except Exception: pass
         self.vsx_info_popup = pop
 
         main_frame = ttk.Frame(pop, padding=10)
@@ -799,7 +798,7 @@ class FITSViewer:
             c = SkyCoord(ra=star['ra_deg']*u.deg, dec=star['dec_deg']*u.deg)
             ra_str = c.ra.to_string(unit='hour', sep=':', precision=2, pad=True)
             dec_str = c.dec.to_string(unit='degree', sep=':', precision=1, pad=True, alwayssign=True)
-        except:
+        except Exception:
             ra_str = f"{star['ra_deg']:.5f}"
             dec_str = f"{star['dec_deg']:.5f}"
 
@@ -921,8 +920,8 @@ class FITSViewer:
     def _load_results(self):
         """
         Load automated photometry results from the pipeline's output folder.
-        Robustly resolves the path relative to the project structure (Fix #13).
-        Builds a spatial index for fast lookups (Fix #6).
+        Robustly resolves the path relative to the project structure.
+        Builds a spatial index for fast lookups.
         """
         csv_path = os.path.join(paths.OUTPUT_DIR, f'targets_auto_{self.base_name}.csv')
 
@@ -942,13 +941,13 @@ class FITSViewer:
                         row['refined_x'] = float(row['refined_x']) if row.get('refined_x') else float(row['raw_x'])
                         row['refined_y'] = float(row['refined_y']) if row.get('refined_y') else float(row['raw_y'])
                         results.append(row)
-                    except:
+                    except Exception:
                         continue
 
             if results:
                 self.results_data = results
                 print(f"FITS Viewer: Loaded {len(results)} detected stars from photometry results.")
-                # Build cKDTree for O(log n) lookups (Fix #6)
+                # Build cKDTree for O(log n) lookups
                 # Note: CSV results are 1-based, tree matches these directly
                 coords = np.array([[s['refined_x'], s['refined_y']] for s in results])
                 self.results_tree = cKDTree(coords)
@@ -974,7 +973,7 @@ class FITSViewer:
                     ra_str = coord.ra.to_string(unit='hour', sep=':', precision=2)
                     dec_str = coord.dec.to_string(unit='deg', sep=':', precision=2)
                     status += f" | RA: {ra_str} Dec: {dec_str}"
-                except:
+                except Exception:
                     pass
             self.status_var.set(status)
 
@@ -1012,7 +1011,7 @@ class FITSViewer:
         if clicked_vsx:
             self._show_vsx_star_info(clicked_vsx, event)
 
-        # Search for a star in existing pipeline results using spatial index (Fix #6)
+        # Search for a star in existing pipeline results using spatial index
         found_in_csv = False
         if self.results_tree:
             # CSV coords are 1-based, event data is 0-based
@@ -1021,7 +1020,7 @@ class FITSViewer:
             if dist < 10.0:
                 nearest_star = self.results_data[idx]
                 found_in_csv = True
-                details = f"--- Pipeline Result ---\n\n"
+                details = "--- Pipeline Result ---\n\n"
                 details += f"ID:     {nearest_star['id']}\n"
                 details += f"X:      {nearest_star['refined_x']:.2f}\n"
                 details += f"Y:      {nearest_star['refined_y']:.2f}\n\n"
@@ -1041,33 +1040,25 @@ class FITSViewer:
                         cat_star = self._query_catalog(ra_deg, dec_deg)
                         if cat_star:
                             if cat_star.get('source') == 'AAVSO':
-                                details += f"--- AAVSO Identification ---\n"
+                                details += "--- AAVSO Identification ---\n"
                             else:
-                                details += f"--- Catalog Comparison ---\n"
+                                details += "--- Catalog Comparison ---\n"
 
                             details += f"ID: {cat_star.get('display_name', 'Star')}\n"
                             details += self._cat_mag_lines(cat_star, extra=('V', 'B')) + "\n"   # v5.8: band of the image first
 
                             if cat_star.get('is_variable'):
-                                details += f"!!! VARIABLE STAR !!!\n"
+                                details += "!!! VARIABLE STAR !!!\n"
                                 details += f"Type: {cat_star.get('var_type', 'N/A')}\n\n"
 
                             nearest_star['is_variable'] = cat_star.get('is_variable', False)
-                    except:
+                    except Exception:
                         pass
 
 
                 mag_err = nearest_star.get('mag_calibrated_err', '')
                 if mag_err:
                     details += f"Error:     ±{mag_err}\n"
-
-                # Zero Point Logic: Use ensemble ZP if available, else default ZP
-                active_zp = self.default_zp
-                zp_label = f"ZP={self.default_zp:.3f}"
-
-                if self.on_the_spot_zp is not None:
-                    active_zp = self.on_the_spot_zp
-                    zp_label = f"Ens ZP={self.on_the_spot_zp:.3f}"
 
                 inst_f = float(nearest_star.get('net_flux', 0))
                 if inst_f > 0:
@@ -1167,19 +1158,11 @@ class FITSViewer:
         # Update the radial profile plot with the new fit data
         self._update_profile_plot(res)
 
-        # Zero Point application
-        active_zp = self.default_zp
-        zp_label = f"ZP={self.default_zp:.3f}"
-        if self.on_the_spot_zp is not None:
-            active_zp = self.on_the_spot_zp
-            zp_label = f"Ens ZP={self.on_the_spot_zp:.3f}"
-
         # v4.16: calibrated magnitude from APERTURE photometry (same method as the
         # reference stars that define the ensemble ZP); Gaussian value shown for info
         ap_mag = self._aperture_mag(res['x'], res['y'], self.ap_var.get(), self.ann_in_var.get(), self.ann_out_var.get())
-        cal_mag = ap_mag + active_zp
 
-        details = f"--- Real-time Fit ---\n\n"
+        details = "--- Real-time Fit ---\n\n"
         details += f"X:      {res['x']:.2f}\n"
         details += f"Y:      {res['y']:.2f}\n\n"
 
@@ -1192,14 +1175,14 @@ class FITSViewer:
             cat_star = self._query_catalog(coord.ra.deg, coord.dec.deg)
             if cat_star:
                 if cat_star.get('source') == 'AAVSO':
-                    details += f"--- AAVSO Identification ---\n"
+                    details += "--- AAVSO Identification ---\n"
                 else:
-                    details += f"--- Catalog Comparison ---\n"
+                    details += "--- Catalog Comparison ---\n"
 
                 details += f"ID: {cat_star.get('display_name', 'Star')}\n"
                 details += self._cat_mag_lines(cat_star, extra=('V',)) + "\n"      # v5.8: band of the image
                 if cat_star.get('is_variable'):
-                    details += f"!!! VARIABLE STAR !!!\n"
+                    details += "!!! VARIABLE STAR !!!\n"
                     details += f"Type: {cat_star.get('var_type', 'N/A')}\n\n"
 
         details += f"FWHM:   {res['fwhm']:.2f} px\n"
@@ -1279,7 +1262,7 @@ class FITSViewer:
             star['display_name'] = star['vsx_name'] or star.get('cat_id', '') or "Star"
             return star
 
-        # Fix #4: Check in-memory cache first (keyed on 3-decimal rounded coords);
+        # Check in-memory cache first (keyed on 3-decimal rounded coords);
         # v4.34: also an entry within 3 arcsec (fitted position differs slightly)
         cache_key = (round(ra, 3), round(dec, 3), self.ref_catalog.upper())
         if cache_key in self._catalog_cache:
@@ -1342,11 +1325,11 @@ class FITSViewer:
                             dist_g = d2d_g[0].arcsec if hasattr(d2d_g, '__len__') else d2d_g.arcsec
                             if dist_g < 5.0:
                                 display_name = g_stars[idx_g].get('cat_id', '')
-                    except:
+                    except Exception:
                         pass
 
                 star['display_name'] = display_name if display_name else "Star"
-                # Fix #4: Store result in memory cache
+                # Store result in memory cache
                 self._catalog_cache[cache_key] = star
                 return star
         except Exception as e:
@@ -1480,7 +1463,7 @@ class FITSViewer:
             'x': res['x'], 'y': res['y'],
             'role': role,
             'id': cat_star.get('display_name', 'Star'),
-            'ra_deg': cat_star['ra_deg'], # Fix #12: Store degrees for precision export
+            'ra_deg': cat_star['ra_deg'], # Store degrees for precision export
             'dec_deg': cat_star['dec_deg'],
             'ra_hms': c_ref.ra.to_string(unit='hour', sep=':', precision=1, pad=True),
             'dec_dms': c_ref.dec.to_string(unit='deg', sep=':', precision=1, alwayssign=True, pad=True),
@@ -1619,7 +1602,7 @@ class FITSViewer:
         # 1. Check Star Info
         if self.check_star:
             s = self.check_star
-            text += f"--- CHECK STAR (Blue) ---\n"
+            text += "--- CHECK STAR (Blue) ---\n"
             text += f"ID:  {s['id']}\n"
             text += f"RA:  {s['ra_hms']}\n"
             text += f"Dec: {s['dec_dms']}\n"
@@ -1629,8 +1612,8 @@ class FITSViewer:
 
         # 2. Reference Ensemble Calculation
         if self.on_the_spot_refs:
-            text += f"--- REFERENCES (Green) ---\n"
-            # Calculate Zero Point from ensemble (Fix #10: use sigma-clipped stats)
+            text += "--- REFERENCES (Green) ---\n"
+            # Calculate Zero Point from ensemble (use sigma-clipped stats)
             zps = [r['cat_mag'] - r['inst_mag'] for r in self.on_the_spot_refs
                    if r['cat_mag'] is not None and not np.isnan(r['cat_mag'])
                    and r.get('inst_mag') is not None and np.isfinite(r['inst_mag'])]
@@ -1669,7 +1652,7 @@ class FITSViewer:
         self.ref_text.delete(1.0, tk.END)
         self.ref_text.insert(tk.END, text)
         self.ref_text.config(state=tk.DISABLED)
-        # Fix #8: Removed canvas.draw_idle() as text updates don't require canvas repaint
+        # Removed canvas.draw_idle() as text updates don't require canvas repaint
 
     def _clear_all_markers(self):
         """Remove all star markers and reset internal state."""
@@ -1723,7 +1706,7 @@ class FITSViewer:
             try:
                 amp_guess = d_fit_sub[int(round(y_init)), int(round(x_init))]
                 if amp_guess <= 0: amp_guess = np.max(d_fit_sub)
-            except:
+            except Exception:
                 amp_guess = np.max(d_fit_sub)
 
             # Bound the centroid to stay within ±3 pixels of the click.
@@ -1743,7 +1726,7 @@ class FITSViewer:
 
             # Convert back to original image coordinates
             x_orig, y_orig = cutout.to_original_position((g_fit.x_mean.value, g_fit.y_mean.value))
-            # Fix #2 + #9: Use geometric mean of both stddevs for elliptical PSFs
+            # Use geometric mean of both stddevs for elliptical PSFs
             sigma_x = abs(g_fit.x_stddev.value)
             sigma_y = abs(g_fit.y_stddev.value)
             fwhm = 2.355 * np.sqrt(sigma_x * sigma_y)
@@ -1760,7 +1743,7 @@ class FITSViewer:
                 'fit_xc': g_fit.x_mean.value,
                 'fit_yc': g_fit.y_mean.value
             }
-        except:
+        except Exception:
             return None
 
     def _update_profile_plot(self, res):
@@ -1926,7 +1909,7 @@ class FITSViewer:
         }
 
         if self.variable_star and self.has_wcs:
-            # Fix #12: Use stored degrees directly for export to maintain precision
+            # Use stored degrees directly for export to maintain precision
             ra = self.variable_star.get('ra_deg')
             dec = self.variable_star.get('dec_deg')
             if ra is None or dec is None: # Fallback if degrees missing

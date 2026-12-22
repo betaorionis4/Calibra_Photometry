@@ -1,7 +1,15 @@
+"""
+Plate solving with ASTAP (https://www.hnsky.org/astap.htm, H. de Vries).
+
+header_position() reads a position guess from the FITS header, solve_with_astap() runs the
+ASTAP command line on one frame and writes the solution (WCS keywords from the .wcs file,
+read_wcs_cards / merge_wcs_cards) into the FITS header only - the image data are not
+rewritten (v5.24). solve_series() solves a series of frames; with chain=True the centre of
+each solved frame is the position guess for the next one (v4.22). WCS conventions: FITS WCS
+papers I/II (Greisen & Calabretta 2002, A&A 395, 1061; Calabretta & Greisen 2002, A&A 395, 1077).
+"""
 import subprocess
 import os
-import glob
-import shutil
 import time
 from astropy.io import fits
 from astropy.wcs import WCS
@@ -220,67 +228,6 @@ def merge_wcs_cards(header, cards):
             header.add_history(str(c.value))
         else:
             header[k] = (c.value, c.comment)
-
-
-def plate_solvem(input_pattern, suffix="wcs", astap_exe="astap", search_radius=5.0, annotate=False):
-    """
-    Solves multiple FITS files matching a pattern.
-    Does not overwrite original files; creates a copy with the given suffix.
-    """
-    files = glob.glob(input_pattern)
-    if not files:
-        print(f"No files found matching pattern: {input_pattern}")
-        return []
-
-    solved_files = []
-    for f in files:
-        if suffix in f:
-            print(f"Skipping already solved file: {f}")
-            continue
-            
-        base, ext = os.path.splitext(f)
-        new_filename = f"{base}_{suffix}{ext}"
-        
-        print(f"Copying {f} to {new_filename}...")
-        shutil.copy2(f, new_filename)
-        
-        # Solve the new file
-        res = solve_with_astap(new_filename, astap_exe=astap_exe, search_radius=search_radius, annotate=annotate)
-        if res:
-            solved_files.append(new_filename)
-        else:
-            # If solve failed, maybe we should remove the copy?
-            # Or keep it for inspection. Let's keep it for now.
-            pass
-            
-    return solved_files
-
-def plate_solve_files(files, suffix="wcs", astap_exe="astap", search_radius=5.0, annotate=False,
-                      ra_hint_deg=None, dec_hint_deg=None, chain=True, fov=0.0, allow_blind=True):
-    """
-    Solves a provided list of FITS file paths.
-    Does not overwrite original files; creates a copy with the given suffix.
-    v4.22: optional position guess; with chain=True the centre of each solved image
-    is the guess for the next one (see solve_series).
-    """
-    if not files:
-        print("No files provided for plate solving.")
-        return []
-    todo = []
-    for f in files:
-        if suffix and f"_{suffix}" in f:
-            print(f"Skipping potentially already solved file: {f}")
-            continue
-        base, ext = os.path.splitext(f)
-        new_filename = f"{base}_{suffix}{ext}" if suffix else f
-        if new_filename != f:
-            print(f"Copying {f} to {new_filename}...")
-            shutil.copy2(f, new_filename)
-        todo.append(new_filename)
-    results = solve_series(todo, astap_exe=astap_exe, search_radius=search_radius, annotate=annotate,
-                           ra_hint_deg=ra_hint_deg, dec_hint_deg=dec_hint_deg, chain=chain, fov=fov,
-                           allow_blind=allow_blind)
-    return [f for f, w in zip(todo, results) if w is not None]
 
 
 def solve_series(paths, astap_exe="astap", search_radius=5.0, annotate=False, ra_hint_deg=None,

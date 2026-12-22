@@ -2,9 +2,10 @@
 Period analysis of light curves (v4.21).
 
 Methods for unevenly sampled data:
-  * Lomb-Scargle periodogram (astropy), optionally multi-harmonic (nterms > 1)
-  * Phase Dispersion Minimisation (PDM, Stellingwerf 1978; 1 - theta is plotted)
-  * Box Least Squares (BLS, astropy) for eclipses / transits
+  * Lomb-Scargle periodogram (astropy; Lomb 1976, Ap&SS 39, 447; Scargle 1982, ApJ 263, 835;
+    VanderPlas 2018, ApJS 236, 16), optionally multi-harmonic (nterms > 1)
+  * Phase Dispersion Minimisation (PDM, Stellingwerf 1978, ApJ 224, 953; 1 - theta is plotted)
+  * Box Least Squares (BLS, astropy; Kovacs, Zucker & Mazeh 2002, A&A 391, 369) for eclipses / transits
   * spectral window (periodogram of the sampling times alone): shows the aliases
     that the gaps in the data produce
   * prewhitening: fit the strongest frequency (with harmonics), subtract all
@@ -14,7 +15,7 @@ Methods for unevenly sampled data:
 Units: time in days (HJD), frequency in cycles/day (c/d). The model is
     y(t) = c + sum_k sum_h [ a_kh sin(2 pi h f_k (t - t0)) + b_kh cos(2 pi h f_k (t - t0)) ]
 amplitude A_kh = sqrt(a^2 + b^2) (semi-amplitude, in the unit of the data).
-Uncertainties of a single sinusoid follow Montgomery & O'Donoghue (1999):
+Uncertainties of a single sinusoid follow Montgomery & O'Donoghue (1999, DSSN 13, 28):
     sigma_f = sqrt(6/N) * sigma / (pi * T * A),  sigma_A = sqrt(2/N) * sigma,
     sigma_phi = sigma_A / A  (phase in rad)
 (they assume uncorrelated noise and are therefore lower limits).
@@ -24,7 +25,6 @@ import os
 import numpy as np
 
 TIME_COLS = ('hjd', 'bjd', 'jd', 'time', 'date', 'mjd', 'hjd_utc', 'bjd_tdb', 't')
-ERR_SUFFIX = ('_err', 'err', '_error', 'error', 'e_')
 
 
 # --------------------------------------------------------------------------
@@ -220,7 +220,8 @@ def false_alarm_probability(ls, power_max, freq):
 
 def spectral_window(t, freq):
     """Spectral window |sum exp(2 pi i f t)| / N (1 at f = 0). Peaks show the
-    aliases produced by the sampling (e.g. 1 c/d for single-site nightly data)."""
+    aliases produced by the sampling (e.g. 1 c/d for single-site nightly data; Deeming 1975,
+    Ap&SS 36, 137)."""
     t = np.asarray(t, float) - np.mean(t)
     out = np.empty(freq.size)
     step = max(1, int(2e7 // max(t.size, 1)))
@@ -363,17 +364,6 @@ def model_curve(fit, t):
         for k, amp, _, phase, _ in comps:
             y = y + amp * np.sin(2 * np.pi * (k * f * (t - fit['t0']) + phase))
     return y
-
-
-def peak_snr(freq, amp_spec, f0, amp, half_width=None):
-    """S/N of a peak: amplitude / mean residual amplitude spectrum in a box around
-    f0 (Breger et al. 1993: S/N >= 4 for a significant peak). half_width default
-    1 c/d (or 10 % of the frequency range if that is smaller)."""
-    if half_width is None:
-        half_width = min(1.0, 0.1 * (freq[-1] - freq[0]))
-    m = np.abs(freq - f0) <= half_width
-    noise = float(np.mean(amp_spec[m])) if np.any(m) else float(np.mean(amp_spec))
-    return amp / noise if noise > 0 else np.nan
 
 
 def find_peak(freq, power, exclude=(), resolution=None):

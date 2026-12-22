@@ -8,6 +8,8 @@ def perform_aperture_photometry(image_data, results, aperture_radius, annulus_in
                                 header=None, stack_mode='average', sky_noise_factor=1.0):
     """
     Aperture photometry with local (annulus) background for all stars in `results`.
+    Errors from the CCD equation (Merline & Howell 1995, Exp. Astron. 6, 163; Howell, Handbook of
+    CCD Astronomy, 2nd ed., sec. 4.4); sigma_mag = 1.0857 / SNR (1.0857 = 2.5 / ln 10).
 
     v4.16:
       * Error model (see python/noise.py): Poisson term from the NET flux with

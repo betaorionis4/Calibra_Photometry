@@ -7,7 +7,6 @@ import os
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-import numpy as np
 
 from python import two_band as tb
 

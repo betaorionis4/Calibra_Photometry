@@ -17,9 +17,7 @@ import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from astropy.coordinates import SkyCoord
 import astropy.units as u
-from python.plate_solve import plate_solve_files, solve_with_astap
-from python.image_calibration import calibrate_image
-from python.gui_utils import add_copy_context_menu, SelectableLabel, add_treeview_copy_menu
+from python.gui_utils import add_copy_context_menu, SelectableLabel
 from python.filters import classify_filter
 from python.names import from_name as _resolve_name   # v4.30: local GCVS list, then SIMBAD
 from python import paths                             # v5.0: user folder (settings, cache, results)
@@ -405,6 +403,25 @@ def run_config_gui(pipeline_callback=None):
     """
     Launches a persistent Tkinter GUI for pipeline configuration.
     pipeline_callback: A function that takes (config) and runs the analysis.
+
+    Overview (v5.25) - everything lives inside this one function as closures:
+      * Threads: long work (pipeline, light curves, catalogue / AAVSO look-ups, plate solving ...)
+        runs in worker threads. Workers never touch Tk directly: _in_main() runs a call in the
+        main thread and waits for it, _later() queues one without waiting, _bg(work, done, fail,
+        busy, key) runs work() in a thread and then done(result) / fail(exc) in the main thread
+        (key + _bg_busy prevent a second start while one is running).
+      * vars_dict: name -> (tk variable, type) of every setting (filled by add_entry() and the
+        tabs); it is what the session file and the instrument setups save and load, and what
+        the 'Run Pipeline' button turns into the config dictionary for pipeline_callback.
+      * loaded_files: the File Manager list (dicts with path and header metadata);
+        unchecked_paths: files the user un-ticked.
+      * Layout: a sidebar switches between full-size frames (switch_tab): File Manager,
+        Pre-processing, Analysis & Calibration, Light Curves, Data Mining, Field Variables,
+        Period Analysis, AAVSO Data, Cluster CMD, Planner, Settings, About, Help. The order of
+        the code follows roughly this order; the Settings widgets come in two parts (after
+        the tab frames, and after Data Mining). AAVSO Data, Cluster CMD and Planner are built
+        in python/aavso_tab.py, cluster_tab.py and planner_tab.py.
+      * Start-up: build all tabs, restore the last session (load_session_full), then mainloop.
     """
     APP_VERSION = __version__        # v5.0: set only in python/version.py
     APP_DATE = VERSION_DATE
@@ -519,8 +536,8 @@ def run_config_gui(pipeline_callback=None):
     if sys.platform == 'win32':
         import ctypes
         try:
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("google.calibra.v3")
-        except:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("calibra.photometry")
+        except Exception:
             pass
 
     # Set Window Icon
@@ -541,8 +558,6 @@ def run_config_gui(pipeline_callback=None):
     
     # Configure Colors
     primary_blue = "#1a3a5f" # Deep space blue
-    accent_green = "#2e7d32" # Forest green for "Run"
-    text_dark = "#333333"
     
     style.configure("TNotebook", background="#f0f2f5", padding=5)
     # Unselected tabs: small padding, greyish
@@ -560,9 +575,6 @@ def run_config_gui(pipeline_callback=None):
     style.configure("TEntry", fieldbackground="#f8f9fa", borderwidth=1)
     style.configure("TCheckbutton", background="white")
     style.configure("TCombobox", fieldbackground="#f8f9fa")
-
-    # Output dictionary
-    config = None
 
     # Shared File State
     loaded_files = [] # List of dictionaries containing file path and metadata
@@ -816,7 +828,7 @@ def run_config_gui(pipeline_callback=None):
                 if am is not None:
                     try:
                         metadata['airmass'] = f"{float(am):.3f}"
-                    except:
+                    except Exception:
                         metadata['airmass'] = str(am)
                 
                 date_obs = get_hdr_val(hdul, 'DATE-OBS', '')
@@ -1066,12 +1078,13 @@ def run_config_gui(pipeline_callback=None):
             "----------------------------\n"
             "REQUIRED INPUTS:\n"
             "- FITS files loaded and checked in the File Manager.\n"
-            "- A Master Bias FITS file.\n"
-            "- Master B-Filter and V-Filter Flats.\n\n"
+            "- Raw bias and flat frames (bias / flat folders or the master library), or ready master frames.\n"
+            "- A master flat for every filter of the lights (V, B, R, I, L ... - matched by the FILTER keyword).\n\n"
             "----------------------------\n"
             "OUTPUTS:\n"
-            "- Cleaned, calibrated FITS copies created under 'fitsfiles/calibrated/' prefixed with 'cal_'.\n"
-            "- The File Manager table is automatically updated with these calibrated files in-place!"
+            "- 'Calibrate on the fly': nothing is written - frames are corrected in memory when measured.\n"
+            "- 'Write Calibrated Files': copies cal_*.fits in a 'calibrated' folder next to the raw files;\n"
+            "  the File Manager table then lists these calibrated files."
         )
         
         info_box.insert(tk.END, details)
@@ -1253,7 +1266,7 @@ def run_config_gui(pipeline_callback=None):
                     try:
                         c = SkyCoord(vars_dict["ts_target_ra"][0].get(), vars_dict["ts_target_dec"][0].get(), unit=(u.hourangle, u.deg))
                         initial_stars['variable'] = {'ra': c.ra.deg, 'dec': c.dec.deg, 'name': t_name or "Target"}
-                    except: pass
+                    except Exception: pass
                 
                 # Refs & Check
                 cs_idx = ts_check_star_idx_var.get()
@@ -1768,7 +1781,6 @@ def run_config_gui(pipeline_callback=None):
             try:
                 import os
                 import csv
-                import numpy as np
                 from astropy.io import fits
                 from astropy.coordinates import SkyCoord
                 import astropy.units as u
@@ -1802,7 +1814,7 @@ def run_config_gui(pipeline_callback=None):
                             else:
                                 center_ra = float(ra_val)
                                 center_dec = float(dec_val)
-                        except:
+                        except Exception:
                             pass
                     
                     if center_ra is None or center_dec is None:
@@ -1931,7 +1943,7 @@ def run_config_gui(pipeline_callback=None):
                 c_star = SkyCoord(ra=s['ra_deg']*u.deg, dec=s['dec_deg']*u.deg)
                 ra_str = c_star.ra.to_string(unit='hour', sep=':', precision=2, pad=True)
                 dec_str = c_star.dec.to_string(unit='degree', sep=':', precision=1, pad=True, alwayssign=True)
-            except:
+            except Exception:
                 ra_str = f"{s['ra_deg']:.5f}"
                 dec_str = f"{s['dec_deg']:.5f}"
                 
@@ -2046,12 +2058,12 @@ def run_config_gui(pipeline_callback=None):
                     try: 
                         am_b = float(data_b[0]['airmass'])
                         air_b_var.set(am_b)
-                    except: pass
+                    except Exception: pass
                 if data_v and 'airmass' in data_v[0]:
                     try: 
                         am_v = float(data_v[0]['airmass'])
                         air_v_var.set(am_v)
-                    except: pass
+                    except Exception: pass
 
             # Convert numeric fields
             for d in data_b:
@@ -2163,7 +2175,7 @@ def run_config_gui(pipeline_callback=None):
                     c = _resolve_name(star_name)
                     manual_coord = (c.ra.deg, c.dec.deg)
                     print(f"Resolved '{star_name}' to RA: {c.ra.deg:.5f}, Dec: {c.dec.deg:.5f}")
-                except NameResolveError as e:
+                except NameResolveError:
                     # Fallback to local catalog
                     try:
                         from python.calibration import read_reference_catalog
@@ -2213,7 +2225,7 @@ def run_config_gui(pipeline_callback=None):
                     c = _resolve_name(star_name)
                     manual_target_coord = (c.ra.deg, c.dec.deg)
                     print(f"Resolved target '{star_name}' to RA: {c.ra.deg:.5f}, Dec: {c.dec.deg:.5f}")
-                except NameResolveError as e:
+                except NameResolveError:
                     # Fallback to local catalog
                     try:
                         from python.calibration import read_reference_catalog
@@ -2242,7 +2254,6 @@ def run_config_gui(pipeline_callback=None):
             chk_txt = diff_check_var.get().strip()
             if chk_txt:
                 from astropy.coordinates import SkyCoord
-                import astropy.units as u
                 try:
                     parts = chk_txt.replace(',', ' ').split()
                     if len(parts) == 2:
@@ -2328,7 +2339,7 @@ def run_config_gui(pipeline_callback=None):
             try:
                 if hasattr(var, 'get'):
                     data[key] = var.get()
-            except:
+            except Exception:
                 pass # Skip if variable is destroyed or invalid
         
         # Add loaded file paths (+ which ones are un-ticked, v4.15)
@@ -2404,7 +2415,7 @@ def run_config_gui(pipeline_callback=None):
                     try:
                         if hasattr(var, 'set'):
                             var.set(value)
-                    except:
+                    except Exception:
                         # Silently skip errors (e.g. type mismatch if session file is old)
                         pass
                 else:
@@ -2478,16 +2489,6 @@ def run_config_gui(pipeline_callback=None):
                 file_data['size']
             ), tags=(tag,))
            # Update status bar
-        if "filter_v_keyword" in vars_dict:
-            v_key = vars_dict["filter_v_keyword"][0].get().upper().strip()
-        else:
-            v_key = "VMAG"
-            
-        if "filter_b_keyword" in vars_dict:
-            b_key = vars_dict["filter_b_keyword"][0].get().upper().strip()
-        else:
-            b_key = "BMAG"
-
         v_count = 0
         uri_count = {'U': 0, 'R': 0, 'I': 0}   # v5.3
         b_count = 0
@@ -3118,7 +3119,7 @@ def run_config_gui(pipeline_callback=None):
                     try:
                         comment = header.comments[key]
                         line = f"{key:<8}= {str(val):<20} / {comment}\n"
-                    except:
+                    except Exception:
                         line = f"{key:<8}= {str(val):<20}\n"
                     header_text.insert(tk.END, line)
         except Exception as e:
@@ -3258,7 +3259,8 @@ def run_config_gui(pipeline_callback=None):
     planner_scroll.pack(fill="both", expand=True)
     tab_planner = planner_scroll.scrollable_frame
 
-    # --- TAB 6: Settings ---
+    # --- TAB: Settings (sidebar order: File Manager, Pre-processing, Analysis & Calibration, Light Curves,
+    #     Data Mining, Field Variables, Period Analysis, AAVSO Data, Cluster CMD, Planner, Settings, About, Help) ---
     tab_settings_outer = ttk.Frame(content_container)
     tab_settings_outer.grid(row=0, column=0, sticky="nsew")
     
@@ -3277,7 +3279,7 @@ def run_config_gui(pipeline_callback=None):
     settings_notebook.add(sub_phot_scroll, text=f"{get_icon('📷', '')} Camera & Photometry".strip())
     settings_notebook.add(sub_ops_scroll, text=f"{get_icon('👤', '')} Operator & Session".strip())
     
-    # --- TAB 5: Settings CONTENT ---
+    # --- Settings tab CONTENT, part 1 (session, files & catalogue, region; part 2 after Data Mining) ---
     # Session Management - MOVED TO TOP
     lf_session = tk.LabelFrame(sub_ops, text="Session Management")
     lf_session.pack(fill="x", padx=10, pady=10)
@@ -3641,7 +3643,7 @@ def run_config_gui(pipeline_callback=None):
 
 
 
-    # --- TAB 1: Pre-processing CONTENT ---
+    # --- Pre-processing tab CONTENT (FITS calibration, plate solving, OSC split) ---
     
     # 1. Calibration (Bias & Flats) - v4.27: master frames built by Calibra, automatic
     # selection of the matching masters, calibration on the fly or into files
@@ -4038,7 +4040,6 @@ def run_config_gui(pipeline_callback=None):
         key = name.strip().lower()
         if key in plate_obj_resolved:
             return plate_obj_resolved[key]
-        from astropy.coordinates import SkyCoord as _SC
         try:
             c = _resolve_name(name)
             pos = (float(c.ra.deg), float(c.dec.deg))
@@ -4147,7 +4148,7 @@ def run_config_gui(pipeline_callback=None):
         def plate_thread():
             try:
                 from python.plate_solve import solve_series
-                print(f"\n--- Starting Batch Plate Solve ---")
+                print("\n--- Starting Batch Plate Solve ---")
                 print(f"Target files: {len(files_to_solve)}")
                 print(f"Suffix: {suffix}")
                 g = guess
@@ -4305,7 +4306,7 @@ def run_config_gui(pipeline_callback=None):
         def osc_thread():
             try:
                 from python.osc_splitter import split_osc_fits
-                print(f"\n--- Starting Batch OSC Channel Split ---")
+                print("\n--- Starting Batch OSC Channel Split ---")
                 print(f"Target files: {len(selected_iids)}")
                 print(f"Pattern: {bayer_pat} | Method: {method} | Channels: {chans}")
                 
@@ -4351,7 +4352,7 @@ def run_config_gui(pipeline_callback=None):
 
 
 
-    # --- TAB 2: Detect & Measure CONTENT ---
+    # --- Analysis & Calibration tab CONTENT (detection & zero point, colour coefficients, differential photometry) ---
 
     # 1. Pipeline Configuration
     lf_pipe_cfg = tk.LabelFrame(tab_analysis, text="Pipeline Configuration")
@@ -4481,8 +4482,6 @@ def run_config_gui(pipeline_callback=None):
         selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
         b_count = 0
         v_count = 0
-        b_key = vars_dict["filter_b_keyword"][0].get().upper() if "filter_b_keyword" in vars_dict else "BMAG"
-        v_key = vars_dict["filter_v_keyword"][0].get().upper() if "filter_v_keyword" in vars_dict else "VMAG"
         
         for iid in selected_iids:
             finfo = loaded_files[int(iid)]
@@ -4907,7 +4906,6 @@ def run_config_gui(pipeline_callback=None):
         
         # Build canvas in popup
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
-        import matplotlib.pyplot as plt
         
         fig = _MplFigure(figsize=(11, 7))      # v5.24: not registered in pyplot (freed with the window)
         axes = fig.subplots(2, 3)
@@ -5264,7 +5262,7 @@ def run_config_gui(pipeline_callback=None):
                 try:
                     from astropy.coordinates import SkyCoord
                     c = _resolve_name(name)
-                except: pass
+                except Exception: pass
                 
             # 3. Fallback to manual coords
             if not c:
@@ -5273,8 +5271,8 @@ def run_config_gui(pipeline_callback=None):
                         from astropy.coordinates import SkyCoord
                         import astropy.units as u
                         c = SkyCoord(ra=ra_val.get()*u.deg, dec=dec_val.get()*u.deg)
-                        ts_status_var.set(f"Fetching from coordinates...")
-                    except:
+                        ts_status_var.set("Fetching from coordinates...")
+                    except Exception:
                         ts_status_var.set("Invalid coordinates.")
                         return
                 elif name:
@@ -5309,12 +5307,11 @@ def run_config_gui(pipeline_callback=None):
             root.update_idletasks()
             try:
                 import astropy.units as u
-                from python.calibration import fetch_online_catalog
                 
                 cat_name = vars_dict["reference_catalog"][0].get()
                 stars = fetch_online_catalog(c.ra.deg, c.dec.deg, radius_arcmin=2.0, catalog_name=cat_name)
                 if not stars:
-                    ts_status_var.set(f"No catalog match found near coordinates.")
+                    ts_status_var.set("No catalog match found near coordinates.")
                     return
                 
                 cat_coords = SkyCoord([s['ra_deg'] for s in stars], [s['dec_deg'] for s in stars], unit=u.deg)
@@ -5958,7 +5955,7 @@ def run_config_gui(pipeline_callback=None):
             return
         try:
             radius = get_catalog_radius()
-        except:
+        except Exception:
             radius = 45.0
         from python import aavso_sequences as _aseq
         from python.local_catalogs import name_key as _nk
@@ -5997,7 +5994,7 @@ def run_config_gui(pipeline_callback=None):
             else:
                 _later(ts_status_var.set, f"Fetching AAVSO sequence for {target}...")
             
-                from python.calibration import fetch_aavso_chart_stars, fetch_online_catalog
+                from python.calibration import fetch_aavso_chart_stars
                 stars = fetch_aavso_chart_stars(target, fov_arcmin=radius)
                 if not stars and stored_old:
                     # v5.7.2: AAVSO not reachable - stored sequence (without Rc/Ic) as before
@@ -6452,11 +6449,7 @@ def run_config_gui(pipeline_callback=None):
             try:
                 with open(json_path, 'r') as f:
                     coeffs = json.load(f)
-                filt = ts_filter_var.get().upper()
-                if filt == 'L':
-                    ts_coeff_var.set(0.0)
-                    ts_status_var.set("L filter: no colour transformation available (coefficient set to 0).")
-                    return
+                filt = filt_          # only B or V reach this point
                 if filt == 'B':
                     val = coeffs.get('Tb_bv', 0.0)
                     key_name = 'Tb_bv'
@@ -6966,7 +6959,6 @@ def run_config_gui(pipeline_callback=None):
             print(f"Warning: could not save plot: {e}")
 
         # Update embedded plot
-        plot_title = f"{ts_target_name_var.get()} ({ts_filter_var.get()} Filter)"
         def update_viz():
             rebuild_inline_toggles(results)
             on_inline_toggle()
@@ -7019,7 +7011,7 @@ def run_config_gui(pipeline_callback=None):
         else:
             summary_text += "AAVSO Report: not written (only available in Calibrated mode)\n"
         if check_stats:
-            summary_text += f"--------------------------------------------------------------------------------\n"
+            summary_text += "--------------------------------------------------------------------------------\n"
             summary_text += check_stats
 
         def update_summary():
@@ -7030,7 +7022,7 @@ def run_config_gui(pipeline_callback=None):
         root.after(0, update_summary)
 
         vars_dict["ts_faint_state"] = faint.get('state') if faint else None
-        ts_status_var.set(f"Complete! Results saved." + (f"  ({len(results)} points)" if faint else ""))
+        ts_status_var.set("Complete! Results saved." + (f"  ({len(results)} points)" if faint else ""))
 
     # v5.23: a light-curve or multiband run in progress (both share cancel_event, ts_out_dir and the
     # output files; a second click used to start a second thread)
@@ -7082,8 +7074,6 @@ def run_config_gui(pipeline_callback=None):
             return
         
         selected_filter = ts_filter_var.get().upper()
-        v_key = vars_dict["filter_v_keyword"][0].get().upper()
-        b_key = vars_dict["filter_b_keyword"][0].get().upper()
         
         files = []
         for iid in selected_iids:
@@ -7215,7 +7205,7 @@ def run_config_gui(pipeline_callback=None):
         _ts_coeff_term = ts_coeff_var.get() if ts_do_trans_var.get() else 0.0
 
         def ts_thread():
-            from python.time_series import run_time_series_photometry, save_aavso_report, plot_light_curve
+            from python.time_series import run_time_series_photometry
             
             # Resolve Ensemble Coords
             _later(ts_status_var.set, "Resolving ensemble coordinates...")
@@ -7521,7 +7511,7 @@ def run_config_gui(pipeline_callback=None):
                     png_ = tb.save_plot(res, target, tmp_dir)
                     results[(a_, b_)] = res
                     lines += tb.summary_lines(res)
-                    lines += [f"  files (in output/temp): " + ", ".join(os.path.basename(x) for x in list(files_.values()) + list(rep_.values()) + [png_])]
+                    lines += ["  files (in output/temp): " + ", ".join(os.path.basename(x) for x in list(files_.values()) + list(rep_.values()) + [png_])]
                 except Exception as e_:
                     lines.append(f"Two-band {a_}+{b_} not possible: {e_}")
             # recommended version per band: the pair with the smallest colour error
@@ -7831,7 +7821,7 @@ def run_config_gui(pipeline_callback=None):
 
 
     # =========================================================================
-    # --- TAB 5: DATA MINING ---
+    # --- TAB: DATA MINING ---
     # =========================================================================
     dm_container = tk.Frame(tab_datamining, bg="white")
     dm_container.pack(fill="both", expand=True, padx=20, pady=10)
@@ -7935,7 +7925,6 @@ def run_config_gui(pipeline_callback=None):
         from python.data_mining import detect_all_stars, track_and_measure, calibrate_and_analyze, cross_match_vsx_suspects
         import threading
         import numpy as np
-        import os
         from astropy.io import fits as dm_fits
         from astropy.wcs import WCS as dm_WCS
         
@@ -8061,7 +8050,7 @@ def run_config_gui(pipeline_callback=None):
                     return
                 
                 dm_status.set("Cross-matching suspects with AAVSO VSX catalog...")
-                known_count = cross_match_vsx_suspects(final_stats, center_ra_dm, center_dec_dm, radius_arcmin=30.0, verbose=True)
+                cross_match_vsx_suspects(final_stats, center_ra_dm, center_dec_dm, radius_arcmin=30.0, verbose=True)
                     
                 # Update UI
                 def update_ui():
@@ -8799,13 +8788,11 @@ def run_config_gui(pipeline_callback=None):
             star = col.star_list[ind]
             star_id = star['id']
             
-            found = False
             item_id = None
             for item in dm_tree.get_children():
                 if str(dm_tree.item(item, 'values')[0]) == str(star_id):
                     dm_tree.selection_set(item)
                     dm_tree.see(item)
-                    found = True
                     item_id = item
                     break
                     
@@ -8873,7 +8860,9 @@ def run_config_gui(pipeline_callback=None):
     dm_tree.pack(side=tk.LEFT, fill="both", expand=True)
     dm_vsb.pack(side=tk.RIGHT, fill="y")
 
-    # --- END TAB 6 ---
+    # --- END of the Data Mining tab ---
+
+    # --- Settings tab CONTENT, part 2 (camera, detection, aperture photometry, zero point, output) ---
 
     # Camera Settings (from old TAB 2)
     lf_ccd = tk.LabelFrame(sub_phot, text="CCD Settings (Error Analysis)")
@@ -9467,7 +9456,6 @@ def run_config_gui(pipeline_callback=None):
                 known_vars = [t for t in fv_targets if t.get('ra') is not None]
                 if mode in ("calibrated", "relative"):
                     # reference catalogue: one query for a small field, else one per target
-                    cat_cache = {}
                     if rad <= 45.0:
                         status(f"Loading {cat_type} catalogue for the field ({rad + 2:.0f}')...")
                         cat_all = get_ref_stars(cat_type, ra_c, dec_c, radius_arcmin=round(rad + 2.0, 1), verbose=False) or []
@@ -10790,7 +10778,7 @@ def run_config_gui(pipeline_callback=None):
             switch_tab("period")
     vars_dict['pa_open_files'] = pa_open_files
 
-    # --- TAB 5: About ---
+    # --- TAB: About ---
     tab_about_outer = ttk.Frame(content_container)
     tab_about_outer.grid(row=0, column=0, sticky="nsew")
     
@@ -10812,7 +10800,7 @@ def run_config_gui(pipeline_callback=None):
         lbl_logo = tk.Label(about_container, image=logo_img, bg="white")
         lbl_logo.image = logo_img # Keep reference
         lbl_logo.pack(pady=(0, 5))
-    except Exception as e:
+    except Exception:
         # Fallback if PIL is missing or file not found
         tk.Label(about_container, text="[ CALIBRA ]", font=("Arial", 24, "bold"), fg=primary_blue, bg="white").pack(pady=(0, 20))
     
@@ -10840,42 +10828,24 @@ def run_config_gui(pipeline_callback=None):
     tk.Label(about_container, text=desc_text, justify=tk.LEFT, font=("Arial", 10), bg="white").pack(fill="x")
 
     tk.Label(about_container, text="Recent changes:", font=("Arial", 11, "bold"), fg=primary_blue, bg="white").pack(fill="x", pady=(10, 5))
-    recent_text = (
-        "v4.46  Offline first: local catalogues before online ones; local RefCat2 replaces a catalogue missing locally\n"
-        "v4.45  Local ATLAS-RefCat2 tiles read completely (first line with hex flags was taken as a header)\n"
-        "v4.44  Light curves: faint-target mode - forced photometry at a fixed position, frames combined (groups / selected rows)\n"
-        "v4.43  Light curves: UT date (YYYY-MM-DD) of mid-exposure added next to the UT time\n"
-        "v4.42  Light curves: UT of mid-exposure (HH:MM:SS) instead of JD in table and CSV\n"
-        "v4.41  HJD correct for sexagesimal site coordinates in the header (MWT frames)\n"
-        "v4.40  Planner table: azimuth in degrees only\n"
-        "v4.39  Planner: azimuth in degrees, RA/Dec and meridian columns, constellation sort; horizontal scrolling\n"
-        "v4.38  Night plan for NINA: exposure times, durations, eclipses, NINA target set\n"
-        "v4.37  Observation Planner: targets for a night (GCVS list, priority list, open clusters)\n"
-        "v4.36  Instrument setups (telescope, camera, site, filters, settings) - switch in the sidebar\n"
-        "v4.35  AAVSO sequences stored per variable and reused without a new query\n"
-        "v4.34  FITS Viewer opens at once: catalogue data in the background, local copies, faster drawing\n"
-        "v4.33  Bias/flat/dark folders: frames with another type in the header are used (warning)\n"
-        "v4.32  APASS DR10 download from the AAVSO archive: button, or automatic for missing fields\n"
-        "v4.31  APASS DR10 CSV files from the AAVSO download page usable as local catalogue\n"
-        "v4.30  Star names looked up in the local GCVS list first (works offline), then SIMBAD / VSX\n"
-        "v4.29  Master frames from a bias folder and a flat folder (every FITS file in it, names do not matter)\n"
-        "v4.28  tools/catalog_overview.py: which catalogue files can be deleted (Dec / magnitude limits)\n"
-        "v4.27  Master bias/flat/dark from calibration folders; automatic masters; calibration on the fly\n"
-        "v4.26  Local catalogue copies (ATLAS, Gaia, APASS, VSX, GCVS list); online only when needed\n"
-        "v4.25  Period Analysis: plot selector above the plot; editable phase-plot window (save PNG/PDF/SVG, CSV)\n"
-        "v4.24  Period Analysis: fit quality, residuals vs time, times of maximum and O-C; guide period_analysis_guide.md\n"
-        "v4.23  L (luminance) light curves; SAAF/GCVS CSV target lists; phase-plot curve selectable (fit / binned / none)\n"
-        "v4.22  Plate solving: position guess (object name or RA/Dec), each solution guides the next image\n"
-        "v4.21  Period Analysis tab: Lomb-Scargle / PDM / BLS, spectral window, prewhitening, phase plots\n"
-        "v4.20  Several nights / pointings: field-of-view checks for all images, consistent comparison stars\n"
-        "v4.19  Field Variables tab: light curves of many variables (list file or VSX/GCVS query); .fts files\n"
-        "v4.18  Light Curves action bar, named setups, dated output files, automatic comparison stars from Data Mining\n"
-        "v4.17  Much faster Light Curves and Data Mining; Data Mining remembers its measurements\n"
-        "v4.16  Corrected noise model, weighted colour transformation, ensemble differential photometry with errors\n"
-        "v4.15  Bug-fix release (filter handling, FITS viewer, calibration, file manager, error messages)\n"
-        "v4.14  Light-curve modes: calibrated magnitudes, relative flux, raw ADU\n"
-        "Full history: CHANGELOG.md\n"
-    )
+    def _recent_changes(n=25):
+        """v5.25: the latest version headings straight from CHANGELOG.md (the hand-written list
+        stopped at v4.46)."""
+        import re as _re
+        out = []
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "CHANGELOG.md"),
+                      encoding="utf-8") as fh:
+                for line in fh:
+                    m_ = _re.match(r"## \[([^\]]+)\]\s*\S+\s*([0-9-]+)\s*\S+\s*(.*)", line)
+                    if m_:
+                        out.append(f"v{m_.group(1):<8} {m_.group(2)}  {m_.group(3).strip()}")
+                        if len(out) >= n:
+                            break
+        except OSError:
+            pass
+        return "\n".join(out) + ("\n" if out else "") + "Full history: CHANGELOG.md (all versions), README.md (What's new)\n"
+    recent_text = _recent_changes()
     tk.Label(about_container, text=recent_text, justify=tk.LEFT, font=("Arial", 9), bg="white").pack(fill="x")
 
     tk.Label(about_container, text="Developed by Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)",
@@ -10883,7 +10853,7 @@ def run_config_gui(pipeline_callback=None):
     tk.Label(about_container, text="Free software under the GNU General Public License v3 (see LICENSE)",
              font=("Arial", 9), fg="#555", bg="white").pack(fill="x")
 
-    # --- TAB 5: Help ---
+    # --- TAB: Help ---
     tab_help_outer = ttk.Frame(content_container)
     tab_help_outer.grid(row=0, column=0, sticky="nsew")
     
@@ -11538,7 +11508,7 @@ def run_config_gui(pipeline_callback=None):
     def on_closing():
         try:
             save_session()
-        except:
+        except Exception:
             pass
         root.destroy()
         sys.exit(0)
@@ -11560,13 +11530,5 @@ def run_config_gui(pipeline_callback=None):
     root.mainloop()
 
 if __name__ == "__main__":
-    # Test the GUI with a dummy callback
-    def dummy_pipeline(cfg):
-        import time
-        print("Starting dummy pipeline...")
-        for i in range(5):
-            print(f"Step {i+1}/5 complete...")
-            time.sleep(1)
-        print("Done!")
-
-    run_config_gui(dummy_pipeline)
+    # Calibra is started with calibra.py (which passes the photometry pipeline); this file alone has no pipeline.
+    print("Start Calibra with:  python calibra.py")

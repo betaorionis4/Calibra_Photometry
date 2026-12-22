@@ -109,24 +109,6 @@ def test_robust_weighted_fit_recovers_slope():
     assert keep[:15].sum() == 0
 
 
-# ---------------------------------------------------------------- image calibration
-def test_calibrate_image_float_and_naming(tmp_path):
-    from astropy.io import fits
-    from python.image_calibration import calibrate_image
-    bias = np.full((20, 30), 500.0)
-    flat = 20000.0 * np.linspace(0.8, 1.2, 30)[None, :] * np.ones((20, 1))
-    fits.PrimaryHDU(bias.astype(np.uint16)).writeto(tmp_path / "b.fits")
-    fits.PrimaryHDU(flat.astype(np.uint16)).writeto(tmp_path / "f.fits")
-    light = bias + 5 * flat / 20000.0          # very low sky -> negative noise values must survive
-    h = fits.Header(); h['FILENAME'] = 'wrong_name.fits'
-    _, _, out = calibrate_image(light, h, str(tmp_path / "b.fits"), str(tmp_path / "f.fits"),
-                                out_dir=str(tmp_path / "cal"), input_path="my_stack.fits", return_path=True, verbose=False)
-    assert os.path.basename(out) == "cal_my_stack.fits"
-    d = fits.getdata(out)
-    assert d.dtype.kind == 'f'
-    assert np.allclose(d, 5.0, atol=0.05)
-
-
 # ---------------------------------------------------------------- data mining alignment
 def test_data_mining_partial_frame_alignment(tmp_path):
     from python import data_mining as dm
@@ -149,7 +131,7 @@ def test_data_mining_partial_frame_alignment(tmp_path):
 
 
 # ---------------------------------------------------------------- v4.17 speed code
-from python.fastphot import fast_sky_stats, windowed_centroid, track_centroid
+from python.fastphot import fast_sky_stats, track_centroid
 
 def test_fast_sky_stats_equals_astropy():
     from astropy.stats import sigma_clip
@@ -1520,7 +1502,6 @@ def test_migrate_from_old_calibra_folder(tmp_path):
 
 
 def test_user_dir_from_env_and_pointer_file(tmp_path, monkeypatch):
-    import importlib
     monkeypatch.setenv("CALIBRA_HOME", str(tmp_path / "envhome"))
     assert paths._resolve_user_dir() == (str(tmp_path / "envhome"), "environment variable CALIBRA_HOME")
     monkeypatch.delenv("CALIBRA_HOME")

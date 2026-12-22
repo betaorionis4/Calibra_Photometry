@@ -437,7 +437,6 @@ class FieldModel:
                          auto_tilt=False, use_balmer=False, saturation=self.saturation)
         e = self.extract(i)
         side = self.side
-        o = res['orders'][side]
         dist, flux = e['s'], e['flux']
         good = np.isfinite(flux)
         hp = flux[good] - np.convolve(flux[good], np.ones(9) / 9, mode='same') if good.sum() > 30 else np.array([])

@@ -7,7 +7,7 @@ Two methods, applied in the same way to the target, the comparison and the check
 'catalogue'  Aperture photometry as usual, then the light of catalogue stars near each star is
              subtracted: flux of the neighbour (catalogue magnitude in the band, frame zero point
              from the comparison stars) x the part of its light that falls into the aperture
-             (Moffat profile, beta = 3, with the measured FWHM, at the neighbour's distance).
+             (Moffat profile - Moffat 1969, A&A 3, 455 - beta = 3, with the measured FWHM, at the neighbour's distance).
              Neighbours more than 5 mag fainter than the star are ignored. 20 % of the subtracted
              light is added to the error (profile shape, catalogue magnitude).
 'psf'        PSF photometry as in the Cluster CMD tab: an empirical PSF from isolated bright stars

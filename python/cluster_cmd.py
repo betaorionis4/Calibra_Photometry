@@ -874,7 +874,6 @@ def calibrate(stars, band1, band2, mode='setup', coeffs=None, err_max=0.05, r_mi
     calibration stars are checked against the distance from the centre (radial_check); a note gives the
     radius beyond which they agree.
     Returns a summary dict (Z1, Z2, T1, T2, errors, n, rms, mode used, notes, r_min, radial)."""
-    p = (band1, band2)
     info = {'band1': band1, 'band2': band2, 'mode': mode, 'notes': []}
     cand = [s for s in stars if np.isfinite(s.get('cat1', np.nan)) and np.isfinite(s.get('cat2', np.nan))
             and not s['sat'] and not s['blend'] and not s['edge'] and s['e1'] <= err_max and s['e2'] <= err_max]
@@ -1717,7 +1716,7 @@ def fit_main_sequence(stars, mask, band1, band2, mag_band, E_fixed=None, seq=Non
 
 
 def parallax_distance(stars, mask, plx_zero=-0.017):
-    """Median Gaia parallax (mas) of the selected members (Lindegren 2021 zero point corrected)
+    """Median Gaia parallax (mas) of the selected members (zero point -0.017 mas: Lindegren et al. 2021, A&A 649, A4)
     -> (plx, error, n, distance pc) or None."""
     p = np.array([s.get('plx', np.nan) for s, k in zip(stars, mask) if k and s.get('member')], float)
     p = p[np.isfinite(p)]
@@ -2006,7 +2005,8 @@ def read_isochrones(path=None, mh=None):
 
 
 def isochrone_curve(isos, logage, band1, band2, mag_band):
-    """(colour0, M_mag, label, mass) of the isochrone nearest to logage; None if a band is missing."""
+    """(colour0, M_mag, label, mass, logage) of the isochrone nearest to logage - logage is the grid
+    age actually used; None if a band is missing."""
     ages = isos['ages']
     la = float(ages[np.argmin(np.abs(ages - logage))])
     d = isos['iso'][la]

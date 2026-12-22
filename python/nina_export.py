@@ -24,7 +24,6 @@ of the plan. Flexible blocks are moved together; a remaining gap (before an ecli
 a target is high enough) is written as 'Delay' of the next target, so the plan holds if the
 sequence is started at the planned start time.
 """
-import datetime as _dt
 import math
 import os
 from python import paths
@@ -34,6 +33,7 @@ from xml.sax.saxutils import escape
 import numpy as np
 
 # zero-magnitude photon flux (photons/s/cm2) and typical system throughput per band
+# (zero points after Bessell, Castelli & Plez 1998, A&A 333, 231, converted to photons)
 _BAND_PHOTONS = {'V': 8.7e5, 'B': 1.3e6, 'R': 6.0e5, 'G': 1.0e6, 'I': 3.5e5, 'L': 2.6e6}
 _DEFAULT_THROUGHPUT = 0.45
 SHORT_FALLBACK = (1, 2, 5, 10, 15, 20)

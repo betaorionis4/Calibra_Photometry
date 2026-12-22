@@ -271,29 +271,6 @@ def save_target_list(path, targets):
 # --------------------------------------------------------------------------
 # b) Variables in the field from an online catalogue
 # --------------------------------------------------------------------------
-def image_field(header, shape=None):
-    """(wcs, center_ra, center_dec, radius_arcmin, (ny, nx)) of an image, radius = largest
-    centre-to-corner distance. Returns None without a celestial WCS."""
-    import warnings
-    from astropy.wcs import WCS
-    from astropy.utils.exceptions import AstropyWarning
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', AstropyWarning)
-        w = WCS(header)
-    if not w.has_celestial:
-        return None
-    w = w.celestial
-    if shape is None:
-        shape = (int(header.get('NAXIS2', 0)), int(header.get('NAXIS1', 0)))
-    ny, nx = shape
-    if not nx or not ny:
-        return None
-    centre = w.pixel_to_world((nx - 1) / 2.0, (ny - 1) / 2.0)
-    corners = [w.pixel_to_world(x, y) for x, y in ((0, 0), (nx - 1, 0), (0, ny - 1), (nx - 1, ny - 1))]
-    radius = max(centre.separation(c).arcmin for c in corners)
-    return w, float(centre.ra.deg), float(centre.dec.deg), float(radius), (ny, nx)
-
-
 def image_footprints(fits_files):
     """
     (path, wcs, (ny, nx)) for every image with a celestial WCS - headers only, so

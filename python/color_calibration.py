@@ -3,7 +3,6 @@ import numpy as np
 import matplotlib.pyplot as plt
 from astropy.coordinates import SkyCoord
 import astropy.units as u
-from scipy.stats import linregress
 import json
 
 class FitResult:
@@ -298,7 +297,7 @@ def derive_color_terms(results_b, results_v, catalog_stars, output_dir, airmass_
                 f"{', V <= %.1f' % max_v_mag if max_v_mag is not None else ''}, not saturated"
                 f"{', no neighbour in the annulus' if exclude_blended else ''}, known variables excluded).\n")
         f.write(f"Weighted fits (photometric errors + {catalog_error:.3f} mag catalogue error) with iterative robust 3-sigma rejection.\n")
-        f.write(f"Applied Extinction Correction:\n")
+        f.write("Applied Extinction Correction:\n")
         f.write(f"- B-Filter: k={k_b:.2f}, X={airmass_b:.3f}\n")
         f.write(f"- V-Filter: k={k_v:.2f}, X={airmass_v:.3f}\n\n")
         

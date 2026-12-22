@@ -7,7 +7,6 @@ from astropy.coordinates import SkyCoord
 import astropy.units as u
 from astropy.stats import sigma_clipped_stats, sigma_clip
 from astroquery.vizier import Vizier
-from astropy.table import Table
 
 def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS", verbose=True, use_cache=True):
     """
@@ -154,7 +153,7 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
                 result = v.query_region(coord, radius=radius_arcmin * u.arcmin, catalog="atlas")
                 if not result:
                     return []
-            except:
+            except Exception:
                 return []
         else:
             return []
@@ -162,7 +161,7 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
     table = result[0]
     print(f"VizieR returned {len(result)} tables for {catalog_name}.")
     ref_stars = []
-    
+    n_bad_rows = 0
     for table in result:
         cols = table.colnames
         for row in table:
@@ -173,7 +172,7 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
                     val = row[col]
                     if np.ma.is_masked(val): return np.nan
                     try: return float(val)
-                    except: return np.nan
+                    except Exception: return np.nan
 
                 def first_val(*names):          # v5.3: first column that exists and has a value
                     for n_ in names:
@@ -250,7 +249,7 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
                                 ra_str = c_coord.ra.to_string(unit='hour', sep='', precision=2, pad=True)
                                 dec_str = c_coord.dec.to_string(unit='degree', sep='', precision=1, pad=True, alwayssign=True).replace(' ', '')
                                 cat_id = f"APASS J{ra_str}{dec_str}"
-                            except:
+                            except Exception:
                                 cat_id = f"APASS_{len(ref_stars)}"
                     
                     ref_stars.append({
@@ -267,8 +266,11 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
                         'raw_BP': bp if catalog_name == "GAIA_DR3" else np.nan,
                         'raw_RP': rp if catalog_name == "GAIA_DR3" else np.nan
                     })
-            except:
+            except Exception:
+                n_bad_rows += 1          # v5.25: counted and reported (was dropped silently)
                 continue
+    if n_bad_rows and verbose:
+        print(f"  {n_bad_rows} VizieR rows of {catalog_name} skipped (unreadable values).")
 
     for s_ in ref_stars:
         s_['cat_source'] = "VizieR"
@@ -282,7 +284,8 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
 
 
 def atlas_to_vb(g, r):
-    """Johnson V, B from Pan-STARRS g, r (Kostov et al. 2017). nan if g or r is missing
+    """Johnson V, B from Pan-STARRS g, r (Kostov & Bonev 2017, arXiv:1706.06147; Bulg. Astron. J.
+    28, 3, 2018). nan if g or r is missing
     (v4.15: no B/V without both bands)."""
     if g is None or r is None or np.isnan(g) or np.isnan(r):
         return np.nan, np.nan
@@ -296,7 +299,8 @@ def _fin(*xs):
 
 
 def gaia_to_ri(G, bp, rp):
-    """v5.3: Cousins R, I from Gaia G, BP, RP (Riello et al. 2021, Table C2). Checked against
+    """v5.3: Cousins R, I from Gaia G, BP, RP (Riello et al. 2021, A&A 649, A3, Table C2; Gaia DR3
+    documentation sec. 5.5.1). Checked against
     880 Landolt standards (local RefCat2): R median +0.008, I -0.008 mag, scatter 0.022/0.026."""
     if not _fin(G, bp, rp):
         return np.nan, np.nan
@@ -307,7 +311,7 @@ def gaia_to_ri(G, bp, rp):
 
 
 def ps1_to_ri(g, r, i):
-    """v5.3: Cousins R, I from Pan-STARRS g, r, i (Tonry et al. 2012, Table 6). Against 883
+    """v5.3: Cousins R, I from Pan-STARRS g, r, i (Tonry et al. 2012, ApJ 750, 99, Table 6). Against 883
     Landolt standards: R +0.023, I +0.017 mag (fallback when RefCat2 has no Gaia colours)."""
     if not _fin(g, r, i):
         return np.nan, np.nan
@@ -316,7 +320,8 @@ def ps1_to_ri(g, r, i):
 
 
 def sdss_to_ri(r, i):
-    """v5.3: Cousins R, I from Sloan r, i (Lupton 2005) - for APASS DR10. Approximate: against
+    """v5.3: Cousins R, I from Sloan r, i (Lupton 2005,
+    https://www.sdss3.org/dr8/algorithms/sdssUBVRITransform.php) - for APASS DR10. Approximate: against
     38 Landolt stars in APASS fields R -0.044, I -0.078 mag (APASS V/B themselves -0.03/+0.03)."""
     if not _fin(r, i):
         return np.nan, np.nan
@@ -720,7 +725,7 @@ def fetch_vsx_catalog(ra_deg, dec_deg, radius_arcmin=15, verbose=True):
                 'min': min_val,
                 'Period': float(row['Period']) if 'Period' in row.colnames and not np.ma.is_masked(row['Period']) else np.nan
             })
-        except:
+        except Exception:
             continue
             
     if verbose:
@@ -822,7 +827,7 @@ def get_vsx_stars(ra_deg, dec_deg, radius_arcmin=15, cache_dir=None, verbose=Tru
                 # Allow loading old cached files that don't have the Period column yet (using nan fallback)
                 is_old = 'Period' not in reader.fieldnames
                 if is_old:
-                    if verbose: print(f"VSX Cache: Reusing old cache (missing Period).")
+                    if verbose: print("VSX Cache: Reusing old cache (missing Period).")
                 else:
                     if verbose: print(f"Loading cached VSX catalog from {best_cache_file}")
                 
@@ -912,7 +917,7 @@ def mark_variable_stars(star_list, center_ra, center_dec, radius_arcmin, verbose
     try:
         star_coords = SkyCoord(ra=[float(s[ra_key]) for s in star_list]*u.deg, 
                                dec=[float(s[dec_key]) for s in star_list]*u.deg)
-    except:
+    except Exception:
         # Fallback if keys are missing or not floatable
         for s in star_list: s['is_variable'] = False
         return star_list
@@ -940,6 +945,19 @@ def match_and_calibrate(results, ref_catalog_file, filter_name, tolerance_arcsec
                         center_ra=None, center_dec=None, snr_threshold=10.0,
                         print_to_console=True, header=None, radius_arcmin=15.0, band=None,
                         peak_limit=None, exclude_blended=True):
+    """Zero point of a frame from the reference catalogue and calibrated magnitudes of all stars.
+
+    results: list of star dicts from detection + aperture photometry (net_flux, ra/dec ...);
+    the instrumental magnitude m_inst = -2.5 log10(net flux) and its error
+    1.0857 / SNR (1.0857 = 2.5 / ln 10) are added here. Detected stars are matched to the
+    catalogue (astropy match_to_catalog_sky, within tolerance_arcsec); stars with SNR <
+    snr_threshold, saturated (peak_limit) or blended ones are left out. ZP_i = m_cat - m_inst;
+    the frame zero point is the median after 3-sigma clipping, its error 1.2533 sigma / sqrt(N)
+    (standard error of the median). Without matches default_zp is used.
+    Catalogues: ATLAS-RefCat2 (Tonry et al. 2018, ApJ 867, 105), APASS DR9/DR10 (Henden et al.
+    2016, VizieR II/336), Gaia DR3 (Vallenari et al. 2023, I/355), Landolt / Stetson standards
+    (Landolt 1992 AJ 104, 340; Stetson 2000, PASP 112, 925), AAVSO VSP sequences.
+    Returns (zero_point, zp_error) - (nan, nan) if no zero point could be determined."""
     print("\n=================================================================")
     print("--- 4. Zero Point Calibration ---")
     print("=================================================================\n")
@@ -1026,7 +1044,6 @@ def match_and_calibrate(results, ref_catalog_file, filter_name, tolerance_arcsec
     ref_ra = [s['ra_deg'] for s in valid_ref_stars]
     ref_dec = [s['dec_deg'] for s in valid_ref_stars]
     ref_coords = SkyCoord(ra=ref_ra*u.deg, dec=ref_dec*u.deg)
-    ref_mags = np.array([s[mag_key] for s in valid_ref_stars])
     
     det_valid = []
     det_ra = []
@@ -1079,13 +1096,13 @@ def match_and_calibrate(results, ref_catalog_file, filter_name, tolerance_arcsec
     
 
     report_lines = []
-    report_lines.append(f"# Zero Point Calibration Report")
+    report_lines.append("# Zero Point Calibration Report")
     report_lines.append(f"- **Source Catalogue**: {source_name}")
     report_lines.append(f"- **Calibration Filter**: {filter_name}")
     airmass_val = header.get('AIRMASS', 1.0) if header else 1.0
     report_lines.append(f"- **Airmass**: {airmass_val:.3f}\n")
-    report_lines.append(f"| Match ID | Catalog RA/Dec (HMS/DMS) | V mag | B mag | B-V | Inst Mag | Zero Point |")
-    report_lines.append(f"| :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
+    report_lines.append("| Match ID | Catalog RA/Dec (HMS/DMS) | V mag | B mag | B-V | Inst Mag | Zero Point |")
+    report_lines.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
     
     zps = []
     matched_ref_stars = [valid_ref_stars[i] for i in idx[match_mask]]
@@ -1152,10 +1169,10 @@ def match_and_calibrate(results, ref_catalog_file, filter_name, tolerance_arcsec
     except Exception as e:
         print(f"(Colour diagnostic skipped: {e})")
     
-    report_lines.append(f"\n## Results")
+    report_lines.append("\n## Results")
     report_lines.append(f"- **Calculated Median Zero Point**: {median_zp:.3f} ± {zp_err:.4f} (error of the median, {n_used} stars)")
     report_lines.append(f"- **Star-to-star scatter (std)**: {std_zp:.3f}")
-    report_lines.append(f"- **Calibrated magnitudes are untransformed** (no colour term applied).")
+    report_lines.append("- **Calibrated magnitudes are untransformed** (no colour term applied).")
     if colour_txt:
         report_lines.append(f"- {colour_txt}")
     report_lines.append("")
@@ -1191,8 +1208,6 @@ def resolve_auid(auid, target_hint=None, verbose=True):
         import urllib.request
         import urllib.parse
         import re
-        from astropy.coordinates import SkyCoord
-        import astropy.units as u
         
         from python import online as _online
         # 1. Try VSP Photometry Table if we have a target hint
@@ -1275,8 +1290,6 @@ def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
         import urllib.request
         import re
         import numpy as np
-        from astropy.coordinates import SkyCoord
-        import astropy.units as u
         
         safe_target = urllib.parse.quote(target_name)
         # Use B=on to get explicit B magnitudes and use the user-defined FOV
@@ -1381,7 +1394,7 @@ def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
                     'R_mag': r_mag, 'I_mag': i_mag,                        # v5.7.2 (Cousins Rc, Ic)
                     'V_err': v_err, 'B_err': b_err, 'R_err': r_err, 'I_err': i_err,
                 })
-            except:
+            except Exception:
                 continue
         
         if verbose:

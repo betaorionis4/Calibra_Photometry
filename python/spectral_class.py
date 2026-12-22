@@ -1,5 +1,6 @@
 """
-Spectral classification of slitless grating spectra with the Pickles (1998) library (v5.7).
+Spectral classification of slitless grating spectra with the Pickles (1998, PASP 110, 863) library
+of stellar spectra (v5.7); reddening law Cardelli, Clayton & Mathis 1989 (ApJ 345, 245).
 
 Method (tested on the MWT Deneb field 2026-11-29, see CHANGELOG 5.7):
   1. Instrument response (sensor QE x grating x optics x atmosphere at the frame's airmass) from

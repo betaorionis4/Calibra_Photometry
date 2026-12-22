@@ -4,6 +4,32 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.25] — 2026-12-22 — Clean-up and references (code review, sections 4 and 6)
+
+Changed files: `calibra.py`, `gui.py`, most modules in `python/`, `tools/catalog_overview.py`, `tests/test_calibra.py`, `docs/references.md` (new), `docs/user_manual.md`, `README.md`; removed: `python/image_calibration.py`.
+
+### Removed
+- Unused functions: `master_frames.is_precalibrated`, `plate_solve.plate_solvem` / `plate_solve_files`, `gui_utils.add_treeview_copy_menu`, `planner.compass`, `field_variables.image_field`, `period_analysis.peak_snr` and `ERR_SUFFIX`, `time_series.load_session_cache` / `save_session_cache` / `is_fwhm_cached` / `is_standalone`.
+- `time_series_cache_v2.json` is no longer written (about 1 MB after every light-curve run, never read back); `clear_session_cache` still deletes an old one.
+- The manual bias/flat branch in `calibra.process_file` (`calibration_settings.enable` was always False) and `python/image_calibration.py` with its test; calibration is done by the master frames (`master_frames.apply_on_the_fly`). The bias/flat path fields stay - the master-frame manual mode uses them.
+- The 'L' branch in the light-curve coefficient loader that could not be reached; the dummy pipeline at the end of `gui.py` (running `gui.py` alone now says to start `calibra.py`).
+- About 40 unused imports, 36 unused variables, 38 f-strings without placeholders (pyflakes clean apart from intentional tuple unpacks).
+
+### Changed
+- All bare `except:` (41) are `except Exception:` - Ctrl+C and exit are no longer swallowed. VizieR rows that cannot be read are counted and reported instead of being dropped silently.
+- Windows AppUserModelID `calibra.photometry` (was `google.calibra.v3`).
+- About tab: the "Recent changes" list (stopped at v4.46) is read from the version headings of CHANGELOG.md.
+- Calibration info pop-up: inputs and outputs describe the master frames and the two modes (on the fly / write files).
+- Section comments in `gui.py` name the tabs instead of old tab numbers; the second part of the Settings widgets has a heading; an overview comment at the top of `run_config_gui` (threads, `vars_dict`, tab order, start-up).
+- The "Fix #N" labels in `fits_viewer.py` (an issue list that is not in the repository) are removed; the comments stay.
+
+### Documentation
+- Docstrings: `process_file`, `run_pipeline`, `match_and_calibrate`, `detect_stars`, `refine_coordinates_psf`, the time-series helpers (`get_cached_measurement`, `_process`, `_finalise`); module docstrings for `plate_solve.py`, `osc_splitter.py`, `gui_utils.py`, `data_mining.py`; `cluster_cmd.isochrone_curve` returns 5 values (docstring corrected).
+- Literature references in the code (CCD equation, DAOFIND, ePSF, Moffat, XWIN, catalogues, conversions, transformation and extinction, statistics, period-search methods, Pickles, CCM, Lindegren, Meeus, Bessell, Honeycutt, Sokolovsky, AAVSO Extended Format, BJD_TDB) and the new list `docs/references.md`.
+- README main features: Cluster CMD and grating spectra added.
+
+---
+
 ## [5.24.1] — 2026-12-22 — No more frozen window during catalogue and AAVSO look-ups
 
 Changed files: `gui.py`, `python/diff_photometry.py`, `python/data_mining.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

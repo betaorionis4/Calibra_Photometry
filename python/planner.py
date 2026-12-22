@@ -6,7 +6,8 @@ above a minimum altitude, in a chosen azimuth sector, away from the Moon, with
 magnitudes suited to the instrument - from the local GCVS list, a priority list or a
 list of open clusters. Everything is computed locally (no internet): positions of Sun
 and Moon from low-precision formulas (Astronomical Almanac; Sun ~0.01 deg, Moon ~0.3 deg),
-sidereal time (IAU 1982), precession J2000 -> date (IAU 1976). Accurate to a few
+sidereal time (IAU 1982), precession J2000 -> date (IAU 1976); formulas as in Meeus,
+Astronomical Algorithms (2nd ed., 1998), ch. 12, 21, 25, 47, 48. Accurate to a few
 arcminutes - plenty for planning. Refraction is ignored.
 """
 import csv
@@ -360,11 +361,6 @@ def name_sort_key(name):
     if v:
         return (0, con, 4, int(v.group(1)), d)
     return (0, con, 5, 0, d)
-
-
-def compass(az):
-    names = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
-    return names[int((az % 360) / 22.5 + 0.5) % 16]
 
 
 # ------------------------------------------------------------------ lists

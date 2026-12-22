@@ -25,6 +25,10 @@ The model used now (all quantities in ADU):
     k      'sky noise factor' (>= 1) for pixel-to-pixel correlated noise in
            registered/interpolated stacks. Default 1. It can be measured with
            blank_sky_noise_factor() below (the pipeline prints it).
+
+References: the CCD equation - Merline & Howell 1995, Exp. Astron. 6, 163; Howell,
+Handbook of CCD Astronomy (2nd ed., 2006), sec. 4.4. Magnitude error 1.0857 / SNR
+(1.0857 = 2.5 / ln 10).
 """
 import numpy as np
 

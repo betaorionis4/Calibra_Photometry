@@ -1,9 +1,8 @@
-import os
 import numpy as np
 from astropy.wcs import WCS
 from astropy.coordinates import SkyCoord
 import astropy.units as u
-from python.calibration import read_reference_catalog, get_ref_stars
+from python.calibration import get_ref_stars
 
 def generate_shift_report(results, ref_catalog_file, header, tolerance_arcsec, output_md, 
                           center_ra=None, center_dec=None, radius_arcmin=15.0):

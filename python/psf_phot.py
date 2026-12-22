@@ -7,7 +7,7 @@ PSF photometry for crowded fields (v5.13) - globular clusters, dense open cluste
    annulus around each star - in a cluster core the 'sky' is unresolved starlight that changes over a
    few pixels, an annulus median overestimates it.
 2. ePSF: an empirical, oversampled PSF built from isolated, bright, unsaturated stars of the frame
-   (EPSFBuilder).
+   (EPSFBuilder; the effective-PSF method of Anderson & King 2000, PASP 112, 1360).
 3. Fitting (DAOPHOT/ALLSTAR-like, fast also in globular-cluster cores): every star is fitted in a small
    box with the current models of all other stars subtracted, several passes; stars found in the
    residual image are added. (photutils' grouped PSFPhotometry merges a cluster core into one giant group
@@ -297,7 +297,6 @@ def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detec
                 if np.isfinite(fl) and fl > 0:
                     add(k, +1)
 
-    n_input = len(X)
     xs_init, ys_init = X.copy(), Y.copy()
     run_passes(np.arange(len(X)), passes)
     bkg0 = bkg.copy()

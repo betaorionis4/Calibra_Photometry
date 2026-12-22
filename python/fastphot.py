@@ -44,7 +44,8 @@ def fast_sky_stats(pixels, sigma=3.0, maxiters=5):
 
 def windowed_centroid(img, x0, y0, sigma_w=2.0, half_box=7, max_iter=12, tol=0.005):
     """
-    Iterative Gaussian-windowed first moment ("XWIN"-type centroid).
+    Iterative Gaussian-windowed first moment ("XWIN"-type centroid; SExtractor, Bertin & Arnouts
+    1996, A&AS 117, 393, and the SExtractor manual).
 
     img: float image (0-based numpy coordinates, x = column, y = row).
     The local background (median of the box border) is subtracted, the pixels

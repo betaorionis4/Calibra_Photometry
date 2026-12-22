@@ -61,7 +61,6 @@ no calibrated files are written. Frames that were already calibrated (Calibra
 software) are left unchanged.
 """
 import datetime as _dt
-import glob
 import hashlib
 import json
 import os
@@ -807,10 +806,6 @@ def stack_note(header):
             return (f"stack of {n} frames: calibration after stacking is only approximate "
                     "(better: calibrate the sub-frames before stacking)")
     return ''
-
-
-def is_precalibrated(header, path=''):
-    return bool(skip_reason(header, path))
 
 
 class Calibrator:

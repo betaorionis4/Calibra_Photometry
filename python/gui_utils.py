@@ -1,3 +1,8 @@
+"""
+Small tkinter helpers for the Calibra GUI: a right-click Copy / Select-all menu for text and
+entry widgets (add_copy_context_menu) and SelectableLabel, a read-only Entry that looks like a
+Label but whose text can be selected and copied.
+"""
 import tkinter as tk
 from tkinter import ttk
 
@@ -39,7 +44,7 @@ def add_copy_context_menu(widget):
         # Try to focus the widget first
         try:
             widget.focus_set()
-        except:
+        except Exception:
             pass
         menu.post(event.x_root, event.y_root)
 
@@ -60,7 +65,7 @@ class SelectableLabel(tk.Entry):
         if bg is None:
             try:
                 bg = parent.cget("bg")
-            except:
+            except Exception:
                 bg = "#f0f2f5" 
         
         # Default foreground if not provided
@@ -77,48 +82,3 @@ class SelectableLabel(tk.Entry):
         
         # Add the context menu automatically
         add_copy_context_menu(self)
-
-def add_treeview_copy_menu(tree):
-    """
-    Adds a right-click menu to a Treeview to copy data formatted for Excel (tab-separated).
-    """
-    menu = tk.Menu(tree, tearoff=0)
-    
-    def copy_to_clipboard(iids):
-        if not iids:
-            return
-        
-        lines = []
-        # Header (Column titles)
-        cols = tree["columns"]
-        header = "\t".join([tree.heading(c)["text"] for c in cols if tree.heading(c)["text"]])
-        if header:
-            lines.append(header)
-        
-        # Row Data
-        for iid in iids:
-            values = tree.item(iid, "values")
-            lines.append("\t".join([str(v) for v in values]))
-            
-        data = "\n".join(lines)
-        tree.clipboard_clear()
-        tree.clipboard_append(data)
-
-    def copy_selected():
-        copy_to_clipboard(tree.selection())
-
-    def copy_all():
-        copy_to_clipboard(tree.get_children())
-
-    menu.add_command(label="Copy Selected Rows (Excel-ready)", command=copy_selected)
-    menu.add_command(label="Copy Entire List (Excel-ready)", command=copy_all)
-
-    def show_menu(event):
-        # If user clicks a row that isn't selected, select it
-        item = tree.identify_row(event.y)
-        if item and item not in tree.selection():
-            tree.selection_set(item)
-            
-        menu.post(event.x_root, event.y_root)
-
-    tree.bind("<Button-3>", show_menu)
