@@ -36,6 +36,19 @@ import numpy as np
 
 
 # ------------------------------------------------------------------ measuring
+_KEEP_BYTES = 1.0e9          # v5.24: frames kept in memory between the two passes (at most ~1 GB)
+_FWHM_MEMO = {}              # v5.24: (file, mtime, ensemble, calibration state) -> FWHM
+
+
+def _cal_state():
+    """Bias/flat settings in effect (the FWHM is measured on the calibrated frame)."""
+    try:
+        from python import master_frames as mf
+        return mf.state_tag()
+    except Exception:
+        return None
+
+
 def _read_frame(fpath):
     from astropy.io import fits
     from astropy.wcs import WCS
@@ -147,15 +160,31 @@ def measure_frames(fits_files, target, ensemble, check=None,
 
     # pass 1: FWHM of every frame (only when the aperture follows the seeing)
     fwhms = {}
+    # v5.24: frames read in pass 1 are kept for pass 2 up to _KEEP_BYTES (each frame used to be
+    # read and calibrated twice), and the FWHM of a frame is remembered for the session.
+    kept, kept_bytes = {}, 0
+    ens_key = tuple((round(float(s['ra']), 5), round(float(s['dec']), 5)) for s in ens)
     if fwhm_factor and fwhm_factor > 0:
         for i, f in enumerate(fits_files):
             if cancel_event is not None and cancel_event.is_set():
                 return [], {}
             if update_progress:
                 update_progress(30.0 * i / max(n, 1))
+            try:
+                fkey = (os.path.abspath(f), os.path.getmtime(f), ens_key, _cal_state())
+            except OSError:
+                fkey = None
+            if fkey is not None and fkey in _FWHM_MEMO:
+                fwhms_val = _FWHM_MEMO[fkey]
+                if fwhms_val:
+                    fwhms[f] = fwhms_val
+                continue
             data, hdr, wcs = _read_frame(f)
             if data is None:
                 continue
+            if kept_bytes + data.nbytes <= _KEEP_BYTES:
+                kept[f] = (data, hdr, wcs)
+                kept_bytes += data.nbytes
             fw = frame_fwhm(data, wcs, ens) if ens else None
             if fw is None:
                 try:
@@ -164,6 +193,8 @@ def measure_frames(fits_files, target, ensemble, check=None,
                     fw = None
             if fw:
                 fwhms[f] = fw
+            if fkey is not None:
+                _FWHM_MEMO[fkey] = fw
         med_fwhm = float(np.median(list(fwhms.values()))) if fwhms else None
         if med_fwhm:
             r_ap = fwhm_factor * med_fwhm
@@ -188,7 +219,7 @@ def measure_frames(fits_files, target, ensemble, check=None,
         if update_progress:
             update_progress(p0 + (100.0 - p0) * i / max(n, 1))
         try:
-            data, hdr, wcs = _read_frame(f)
+            data, hdr, wcs = kept.pop(f, None) or _read_frame(f)
             if data is None:
                 continue
             if not wcs.has_celestial:

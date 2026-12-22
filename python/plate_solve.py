@@ -123,89 +123,29 @@ def solve_with_astap(fits_path, astap_exe="astap", search_radius=5.0, annotate=F
         # We capture output to check for success/failure strings
         result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=600)
         
-        # Give Windows a moment to release file locks
-        time.sleep(1.0)
-        
         if os.path.exists(wcs_file) or "Solved" in result.stdout:
             print(f"Successfully solved: {fits_path}")
-            
-            # Verify FITS file is readable BEFORE merging
-            try:
-                with fits.open(fits_path) as test_hdul:
-                    pass
-            except Exception as e:
-                print(f"Warning: FITS file {fits_path} is unreadable BEFORE merging: {e}")
 
-            # If the .wcs file exists, ensure it's merged into the FITS header manually
+            # If the .wcs file exists, merge it into the FITS header.
+            # v5.24: only the header is rewritten (mode='update'; before: data + header written
+            # anew, HDU 0 only, after a fixed 1 s pause per frame), and the .wcs cards are read
+            # with astropy's card parser (T/F, 1E-04, '/' inside strings, CONTINUE).
             if os.path.exists(wcs_file):
                 print(f"Merging solution from {wcs_file} into {fits_path}...")
                 try:
-                    with open(wcs_file, 'r') as f:
-                        wcs_lines = f.readlines()
-                    
-                    # Safely update the FITS header
-                    # memmap=False: data must be fully in memory before the same
-                    # file is overwritten below (memory-mapped data can fail on Windows)
-                    with fits.open(fits_path, memmap=False) as hdul:
-                        header = hdul[0].header.copy()
-                        data = hdul[0].data.copy() if hdul[0].data is not None else None
-                    
-                    for line in wcs_lines:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        
-                        # Handle COMMENT or HISTORY lines first (they might contain '=')
-                        line_upper = line.upper()
-                        if line_upper.startswith('COMMENT'):
-                            header.add_comment(line[7:].strip())
-                            continue
-                        if line_upper.startswith('HISTORY'):
-                            header.add_history(line[7:].strip())
-                            continue
-                            
-                        if '=' not in line:
-                            continue
-                        
-                        # Standard key = value
-                        key, rest = line.split('=', 1)
-                        key = key.strip().upper()
-                        
-                        # Skip structural keywords that should not be overridden
-                        if key in ['SIMPLE', 'BITPIX', 'NAXIS', 'NAXIS1', 'NAXIS2', 'EXTEND', 'END']:
-                            continue
-                            
-                        if '/' in rest:
-                            val, comment = rest.split('/', 1)
-                            val = val.strip()
-                            comment = comment.strip()
-                        else:
-                            val = rest.strip()
-                            comment = ""
-                        
-                        # Type conversion for FITS values
-                        if val.startswith("'") and val.endswith("'"):
-                            val = val[1:-1].strip()
-                        else:
-                            try:
-                                if '.' in val:
-                                    val = float(val)
-                                else:
-                                    val = int(val)
-                            except ValueError:
-                                pass
-                        
-                        # Add or update the keyword (limit to 8 chars for standard FITS)
-                        if len(key) <= 8:
-                            header[key] = (val, comment)
-                        else:
-                            header[f'HIERARCH {key}'] = (val, comment)
-                    
-                    # Write the updated FITS file back
-                    fits.writeto(fits_path, data, header, overwrite=True)
-                    print(f"FITS header updated and saved successfully.")
-                    
-                    # Clean up the .wcs file after successful merge
+                    cards = read_wcs_cards(wcs_file)
+                    hdul = None
+                    for attempt in range(20):          # Windows may still hold the file briefly
+                        try:
+                            hdul = fits.open(fits_path, mode='update', memmap=False)
+                            break
+                        except PermissionError:
+                            time.sleep(0.1)
+                    if hdul is None:
+                        hdul = fits.open(fits_path, mode='update', memmap=False)
+                    with hdul:
+                        merge_wcs_cards(hdul[0].header, cards)
+                    print("FITS header updated and saved successfully.")
                     os.remove(wcs_file)
                 except Exception as e:
                     print(f"Manual header update failed: {e}")
@@ -239,6 +179,48 @@ def solve_with_astap(fits_path, astap_exe="astap", search_radius=5.0, annotate=F
         if e.stderr:
             print(f"STDERR: {e.stderr}")
         return None
+
+_STRUCTURAL = {'SIMPLE', 'BITPIX', 'NAXIS', 'NAXIS1', 'NAXIS2', 'NAXIS3', 'EXTEND', 'END',
+               'BZERO', 'BSCALE', 'PCOUNT', 'GCOUNT', 'XTENSION'}
+
+
+def read_wcs_cards(wcs_file):
+    """Cards of an ASTAP .wcs solution file (a FITS header as text: 80-character cards, with or
+    without line ends). v5.24: parsed with astropy.io.fits.Card instead of a hand-written
+    parser. Returns [fits.Card]."""
+    with open(wcs_file, 'r', encoding='latin-1', errors='replace') as f:
+        text = f.read()
+    lines = text.splitlines() if ('\n' in text or '\r' in text) else \
+        [text[i:i + 80] for i in range(0, len(text), 80)]
+    cards = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            c = fits.Card.fromstring(line.rstrip('\r\n')[:80].ljust(80))
+            c.verify('fix')
+            _ = c.value                     # parse now, so a bad card is skipped here
+        except Exception:
+            continue
+        if c.keyword in ('', 'END'):
+            continue
+        cards.append(c)
+    return cards
+
+
+def merge_wcs_cards(header, cards):
+    """Put the solution cards into header (structural keywords left alone)."""
+    for c in cards:
+        k = c.keyword.upper()
+        if k in _STRUCTURAL:
+            continue
+        if k == 'COMMENT':
+            header.add_comment(str(c.value))
+        elif k == 'HISTORY':
+            header.add_history(str(c.value))
+        else:
+            header[k] = (c.value, c.comment)
+
 
 def plate_solvem(input_pattern, suffix="wcs", astap_exe="astap", search_radius=5.0, annotate=False):
     """

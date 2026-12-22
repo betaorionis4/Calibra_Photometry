@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.23 — 2026-12-22  
+**Version:** 5.24 — 2026-12-22  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,11 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.24 (2026-12-22)
+
+- **Stetson standard fields near the equator** are read completely (SA 92, SA 104, M 2, NGC 2264 had no standards); 14 Stetson fields of observed objects added to the local folder.
+- Plate solving rewrites only the header, without the 1 s pause per frame; light-curve plots and tables are made in the main thread; loading a session reads no headers and opens no cloud-only files; faint target reads each frame once; faster local catalogue look-ups and master scans.
 
 ## What's new in v5.23 (2026-12-22)
 

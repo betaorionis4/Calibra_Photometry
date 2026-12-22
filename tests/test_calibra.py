@@ -3459,3 +3459,106 @@ def test_v523_globular_hb_threshold():
     g = np.arange(14.5, 15.5, 0.02)
     d, pk = _kde_peaks(x, g, 0.08)
     assert d.max() > 2.5 and d.max() < 3.5           # about 'number of stars', so the limit is 3
+
+
+def test_v524_stetson_dec_with_space_after_sign(tmp_path):
+    """Stetson .pos files near the equator write '+ 0.665...' (space after the sign); those
+    stars were dropped, so L92, L104 and NGC7089 had no standards."""
+    from python import local_catalogs as lc
+    (tmp_path / 'L92.pos').write_text(
+        "013.87937538624  +00.79486110475  00 55 31.05 +00 47 41.5   0.00  0.00  9090.5  8762.5  Reference\n"
+        "013.56729350885  + 0.66515940030  00 54 16.15 +00 39 54.6  -1123.42 -466.89 4596.8 6895.0  L92-245\n"
+        "013.62827139695  - 0.67136997859  00 54 30.79 -00 40 16.9  -903.91 -444.54 5474.8 6984.3  L92-248\n")
+    (tmp_path / 'L92.pho').write_text(
+        "   U    sigma    N    n     B    sigma    N    n     V    sigma    N    n   vary?\n"
+        " L92-245  16.418 0.0034  682   92  15.263 0.0019  680  171  13.821 0.0014  686  212   0.012\n"
+        " L92-248  17.644 0.0045  689   88  16.491 0.0020  694  194  15.359 0.0013  692  253  -0.036\n")
+    stars = {s['name']: s for s in lc._read_stetson_field(str(tmp_path / 'L92.pos'), str(tmp_path / 'L92.pho'))}
+    assert set(stars) == {'L92-245', 'L92-248'}
+    assert abs(stars['L92-245']['dec'] - 0.66515940030) < 1e-9
+    assert abs(stars['L92-248']['dec'] + 0.67136997859) < 1e-9
+    assert stars['L92-245']['V'] == 13.821
+
+
+def test_v524_sexagesimal_strings_as_astropy():
+    """Star detection formats RA/Dec itself (no SkyCoord per star) - same strings as astropy."""
+    from astropy.coordinates import Angle
+    import astropy.units as u
+    from python.star_detection import format_hms, format_dms
+    rng = np.random.default_rng(3)
+    for v in rng.uniform(0, 360, 3000):
+        assert format_hms(v) == Angle(v * u.deg).to_string(unit=u.hourangle, sep='hms', precision=2, pad=True)
+    for v in list(rng.uniform(-90, 90, 3000)) + [-0.00001, 0.0, -12.5]:
+        assert format_dms(v) == Angle(v * u.deg).to_string(unit=u.degree, sep='dms', precision=1, pad=True,
+                                                             alwayssign=True)
+
+
+def test_v524_wcs_cards_merged_header_only(tmp_path):
+    """ASTAP .wcs parsed with astropy's card parser (T/F, 1E-04, '/' in strings), merged into the
+    header in place; the data stay untouched and structural keywords are not overwritten."""
+    from astropy.io import fits
+    from python.plate_solve import read_wcs_cards, merge_wcs_cards
+    data = (np.arange(64, dtype=np.uint16) * 1000).reshape(8, 8)
+    p = tmp_path / 'f.fits'
+    fits.PrimaryHDU(data).writeto(p)
+    cards = ["SIMPLE  =                    T / file does conform to FITS standard",
+             "NAXIS1  =                  999 / wrong on purpose",
+             "CTYPE1  = 'RA---TAN'           / first parameter RA",
+             "CRVAL1  =    2.104759105804E+02 / RA of reference pixel",
+             "CD1_1   =      -1.618386742E-04 / CD matrix",
+             "PLTSOLVD=                    T / Astrometric solved by ASTAP",
+             "COMMENT  cmdline: astap -f a/b.fits",
+             "WARNING = 'path a/b / c'       / string with slashes",
+             "END"]
+    w = tmp_path / 'f.wcs'
+    w.write_text("\n".join(c.ljust(80) for c in cards) + "\n")
+    got = read_wcs_cards(str(w))
+    with fits.open(p, mode='update') as hd:
+        merge_wcs_cards(hd[0].header, got)
+    h = fits.getheader(p)
+    assert h['CTYPE1'] == 'RA---TAN' and abs(h['CRVAL1'] - 210.4759105804) < 1e-9
+    assert abs(h['CD1_1'] + 1.618386742e-4) < 1e-15 and h['PLTSOLVD'] is True
+    assert h['WARNING'] == 'path a/b / c' and h['NAXIS1'] == 8
+    assert np.array_equal(fits.getdata(p), data) and fits.getdata(p).dtype == data.dtype
+    # also a .wcs without line ends (2880-byte FITS header block)
+    w.write_text("".join(c.ljust(80) for c in cards))
+    assert [c.keyword for c in read_wcs_cards(str(w))] == [c.keyword for c in got]
+
+
+def test_v524_pdm_vectorised_same_theta():
+    from python.period_analysis import pdm
+    rng = np.random.default_rng(0)
+    t = np.sort(rng.uniform(0, 20, 300)); y = np.sin(2 * np.pi * t / 0.37) + rng.normal(0, .3, t.size)
+    f = np.linspace(0.05, 10, 3000)
+    th = pdm(t, y, f)
+    var = np.var(y, ddof=1)
+    for i in (0, 777, 2999):
+        b = (((t - t.min()) * f[i]) % 1.0 * 10).astype(int)
+        cnt = np.bincount(b, minlength=10); s1 = np.bincount(b, weights=y, minlength=10)
+        s2 = np.bincount(b, weights=y * y, minlength=10); ok = cnt > 1
+        ref = ((s2[ok] - s1[ok] ** 2 / cnt[ok]).sum() / (cnt[ok].sum() - ok.sum())) / var
+        assert abs(th[i] - ref) < 1e-12
+    assert abs(1 / f[np.argmin(th)] - 0.37) < 0.002
+
+
+def test_v524_tile_names_exact_range():
+    from python.local_catalogs import _tile_names
+    assert _tile_names(132.85, 11.8, 0.25) == {'132+11', '132+12', '133+11', '133+12'}
+    assert _tile_names(0.2, 10.0, 0.5) == {'000+09', '000+10', '359+09', '359+10'}
+    assert _tile_names(180.5, 0.5, 0.2) == {'180+00'}
+
+
+def test_v524_table_index_memo_sees_new_file(tmp_path, monkeypatch):
+    """The in-memory catalogue index notices a file added to the folder (e.g. an APASS download)."""
+    from python import local_catalogs as lc
+    monkeypatch.setattr(lc.paths, 'CATALOG_CACHE_DIR', str(tmp_path / 'cache'))
+    cat = tmp_path / 'APASS'; cat.mkdir()
+    (cat / 'a.csv').write_text("radeg,decdeg,Johnson_V\n10.0,20.0,12.0\n")
+    info = {'path': str(cat), 'layout': 'table'}
+    lc._TABLE_INDEX_MEMO.clear()
+    assert len(lc._table_index('APASS', info)) == 1
+    import time as _t
+    _t.sleep(0.05)
+    (cat / 'b.csv').write_text("radeg,decdeg,Johnson_V\n50.0,20.0,12.0\n")
+    os.utime(cat, None)
+    assert len(lc._table_index('APASS', info)) == 2

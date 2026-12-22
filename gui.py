@@ -9,6 +9,7 @@ from tkinter import ttk, messagebox, scrolledtext
 import os
 import numpy as np
 import sys
+from matplotlib.figure import Figure as _MplFigure
 import threading
 import csv
 import shutil
@@ -42,17 +43,26 @@ class StdoutRedirector:
         import queue
         self.text_widgets = [text_widget]
         self.log_file = None
+        self._log_fh = None                  # v5.24: kept open (was opened for every write)
+        self._log_lock = threading.Lock()
         self._queue = queue.Queue()
         self._main_thread = threading.main_thread()
 
     def start_polling(self, root, interval_ms=50):
         def _drain():
+            # v5.24: all queued text in one insert per widget set (was one insert + see per print)
+            chunks = []
             try:
                 while True:
                     widgets, text = self._queue.get_nowait()
-                    self._insert(text, widgets)
+                    if chunks and chunks[-1][0] == widgets:
+                        chunks[-1][1].append(text)
+                    else:
+                        chunks.append((widgets, [text]))
             except Exception:
                 pass
+            for widgets, texts in chunks:
+                self._insert("".join(texts), widgets)
             root.after(interval_ms, _drain)
         root.after(interval_ms, _drain)
 
@@ -73,7 +83,14 @@ class StdoutRedirector:
             self.text_widgets.remove(text_widget)
 
     def set_log_file(self, file_path):
-        self.log_file = file_path
+        with self._log_lock:
+            if self._log_fh is not None:
+                try:
+                    self._log_fh.close()
+                except Exception:
+                    pass
+                self._log_fh = None
+            self.log_file = file_path
 
     def write(self, string):
         if threading.current_thread() is self._main_thread:
@@ -83,11 +100,14 @@ class StdoutRedirector:
             # detached before the queue is drained)
             self._queue.put((tuple(self.text_widgets), string))
         if self.log_file:
-            try:
-                with open(self.log_file, "a", encoding="utf-8") as f:
-                    f.write(string)
-            except Exception:
-                pass
+            with self._log_lock:
+                try:
+                    if self._log_fh is None:
+                        self._log_fh = open(self.log_file, "a", encoding="utf-8")
+                    self._log_fh.write(string)
+                    self._log_fh.flush()
+                except Exception:
+                    pass
 
     def flush(self):
         pass
@@ -281,7 +301,9 @@ class AdvancedPlotWindow(tk.Toplevel):
         right_panel = tk.Frame(self, bg="white")
         right_panel.pack(side="right", fill="both", expand=True)
         
-        self.fig, self.ax = plt.subplots(figsize=(8, 6))
+        # v5.24: Figure instead of pyplot - pop-up figures were never closed and stayed in memory
+        self.fig = _MplFigure(figsize=(8, 6))
+        self.ax = self.fig.subplots()
         self.canvas = FigureCanvasTkAgg(self.fig, master=right_panel)
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
         
@@ -388,6 +410,37 @@ def run_config_gui(pipeline_callback=None):
     APP_DATE = VERSION_DATE
     root = tk.Tk()
     root.title(f"Calibra v{APP_VERSION} - Astro Analysis & Photometry Suite")
+    _main_thread = threading.current_thread()
+
+    def _in_main(fn, *a, **kw):
+        """v5.24: run fn in the Tk main thread and return its result. Worker threads must not
+        build widgets, dialogs or matplotlib figures themselves; they call this instead (it waits
+        until the main loop has run fn, and re-raises its exception in the worker)."""
+        if threading.current_thread() is _main_thread:
+            return fn(*a, **kw)
+        box, done = {}, threading.Event()
+
+        def _run():
+            try:
+                box['r'] = fn(*a, **kw)
+            except BaseException as e_:          # handed back to the worker thread
+                box['e'] = e_
+            finally:
+                done.set()
+        root.after(0, _run)
+        while not done.wait(0.2):
+            try:
+                if not root.winfo_exists():
+                    raise RuntimeError("Calibra window closed")
+            except tk.TclError:
+                raise RuntimeError("Calibra window closed")
+        if 'e' in box:
+            raise box['e']
+        return box.get('r')
+
+    def _later(fn, *a, **kw):
+        """v5.24: schedule fn in the main thread without waiting (status lines, progress)."""
+        root.after(0, lambda: fn(*a, **kw))
 
     # v5.0: settings, caches and results live in the user folder (python/paths.py).
     # At the first start offer to copy them from a folder of the old layout (v4.x).
@@ -670,7 +723,38 @@ def run_config_gui(pipeline_callback=None):
         sidebar_buttons[tab_name] = btn
         return btn
     
+    _hdr_meta_cache = {}     # v5.24: path -> (size, mtime, metadata); also stored in the session
+
+    def _file_stamp(filepath):
+        try:
+            st = os.stat(filepath)
+            return st.st_size, int(st.st_mtime_ns), getattr(st, 'st_file_attributes', 0)
+        except OSError:
+            return None, None, 0
+
     def scan_fits_header(filepath):
+        """File Manager row of a FITS file. v5.24: remembered by size and time (no header read
+        when a session is loaded again), and a cloud-only OneDrive file is not opened (opening it
+        would download it) - it is listed with the values remembered from an earlier read, or
+        empty with a note."""
+        size_, mtime_, attrs_ = _file_stamp(filepath)
+        hit = _hdr_meta_cache.get(filepath)
+        if hit is not None and hit[0] == size_ and hit[1] == mtime_:
+            return dict(hit[2])
+        if attrs_ & 0x441000:           # offline / recall on open / recall on data access
+            m_ = {'path': filepath, 'filename': os.path.basename(filepath), 'filter': '', 'binning': '',
+                  'airmass': '', 'date_obs': '', 'exposure': '', 'wcs': '✗',
+                  'object': '(cloud-only - not read)',
+                  'size': f"{(size_ or 0) / 1024:.1f} KB"}
+            if hit is not None:         # values of an earlier read of the same file
+                m_ = dict(hit[2])
+            return m_
+        m_ = _scan_fits_header(filepath)
+        if size_ is not None:
+            _hdr_meta_cache[filepath] = (size_, mtime_, dict(m_))
+        return m_
+
+    def _scan_fits_header(filepath):
         from astropy.io import fits
         metadata = {
             'path': filepath,
@@ -2195,6 +2279,9 @@ def run_config_gui(pipeline_callback=None):
         
         # Add loaded file paths (+ which ones are un-ticked, v4.15)
         data['loaded_file_paths'] = [f['path'] for f in loaded_files]
+        # v5.24: File Manager values with size and time, so loading the session reads no headers
+        data['loaded_file_meta'] = {f['path']: list(_hdr_meta_cache[f['path']])
+                                    for f in loaded_files if f['path'] in _hdr_meta_cache}
         data['unchecked_file_paths'] = sorted(p for p in unchecked_paths if any(f['path'] == p for f in loaded_files))
         
         # Add AAVSO sequence cache
@@ -2229,8 +2316,16 @@ def run_config_gui(pipeline_callback=None):
             with open(paths.SESSION_FILE, "r") as f:
                 data = json.load(f)
             data = paths.translate_legacy_tree(data)   # v5.0: paths of the v4.x layout
-            
+            for p_, v_ in (data.get('loaded_file_meta') or {}).items():      # v5.24
+                try:
+                    if p_ not in _hdr_meta_cache and isinstance(v_[2], dict):
+                        _hdr_meta_cache[p_] = (v_[0], v_[1], dict(v_[2]))
+                except (TypeError, IndexError, KeyError):
+                    pass
+
             for key, value in data.items():
+                if key == 'loaded_file_meta':
+                    continue
                 if key == 'loaded_file_paths':
                     for path in value:
                         # v4.15: no duplicates when a session is loaded twice
@@ -3692,6 +3787,24 @@ def run_config_gui(pipeline_callback=None):
     tk.Label(lf_calib, textvariable=cal_info_var, fg="#555", font=("Arial", 8, "italic"), justify=tk.LEFT,
              wraplength=760).grid(row=5, column=0, columnspan=3, sticky=tk.W, padx=10, pady=(0, 6))
 
+    _cal_save_job = {'id': None}
+
+    def _cal_save_later():
+        # v5.24: the settings file is written 0.5 s after the last change (was on every keystroke)
+        if _cal_save_job['id'] is not None:
+            try:
+                root.after_cancel(_cal_save_job['id'])
+            except tk.TclError:
+                pass
+
+        def _save():
+            _cal_save_job['id'] = None
+            try:
+                _mf.configure(save=True)
+            except Exception as e_:
+                print(f"Calibration settings could not be saved: {e_}")
+        _cal_save_job['id'] = root.after(500, _save)
+
     def cal_sync(*_):
         """Push the GUI settings into python.master_frames (also saved for the pipeline)."""
         try:
@@ -3699,7 +3812,7 @@ def run_config_gui(pipeline_callback=None):
         except (tk.TclError, ValueError):
             sat = 63000.0
         try:
-            _mf.configure(on_the_fly=bool(cal_fly_var.get()), mode=cal_mode_var.get(), **_cal_folders(),
+            _mf.configure(save=False, on_the_fly=bool(cal_fly_var.get()), mode=cal_mode_var.get(), **_cal_folders(),
                           library=callib_var.get().strip(),
                           use_darks=bool(cal_darks_var.get()), flat_already_sub=bool(flat_bias_sub_var.get()), sat_limit=sat,
                           manual={'bias': vars_dict["bias_path"][0].get(), 'dark': vars_dict["dark_path"][0].get(),
@@ -3707,6 +3820,7 @@ def run_config_gui(pipeline_callback=None):
                                   'flat_L': vars_dict["flat_l_path"][0].get()})
         except tk.TclError:
             return
+        _cal_save_later()
         cal_info_var.set("Calibration on the fly is ON: every measured frame is corrected in memory with the selected masters "
                          "(already calibrated frames are left as they are). Raw files stay unchanged."
                          if cal_fly_var.get() else
@@ -3977,16 +4091,26 @@ def run_config_gui(pipeline_callback=None):
                     if new_filename != orig_path:
                         print(f"[{idx+1}/{len(files_to_solve)}] Copying {orig_path} to {new_filename}...")
                         shutil.copy2(orig_path, new_filename)
-                    todo.append((iid_int, new_filename))
+                    todo.append((orig_path, new_filename))
 
                 counts = {'ok': 0}
+
+                def _replace_entry(orig_path_, rec_):
+                    # v5.24: in the Tk thread, found by path (the list may have changed meanwhile;
+                    # before: replaced by its index from the start of the run)
+                    for k_, r_ in enumerate(loaded_files):
+                        if r_.get('path') == orig_path_:
+                            loaded_files[k_] = rec_
+                            break
+                    update_file_table()
+
                 def on_result(i, path, res, used):
-                    iid_int = todo[i][0]
+                    orig_path_ = todo[i][0]
                     if res is not None:
                         counts['ok'] += 1
                         print(f"[{i+1}/{len(todo)}] Solved (guess: {used}).")
-                        loaded_files[iid_int] = scan_fits_header(path)
-                        root.after(0, update_file_table)
+                        rec_ = scan_fits_header(path)
+                        root.after(0, lambda o=orig_path_, r=rec_: _replace_entry(o, r))
                     else:
                         print(f"[{i+1}/{len(todo)}] Solve failed for {path}")
                     root.after(0, lambda k=i + 1, n=counts['ok']: plate_status_var.set(
@@ -4087,6 +4211,19 @@ def run_config_gui(pipeline_callback=None):
         osc_status_var.set(f"Splitting {len(selected_iids)} OSC files...")
         run_osc_btn.config(state=tk.DISABLED, text="Splitting...")
         
+        _osc_paths = [loaded_files[int(i)]['path'] for i in selected_iids]   # v5.24: read before the thread
+
+        def _osc_add(recs_):
+            # v5.24: the file list is changed only in the Tk thread
+            existing_ = {f['path'] for f in loaded_files}
+            n_ = 0
+            for r_ in recs_:
+                if r_['path'] not in existing_:
+                    loaded_files.append(r_)
+                    existing_.add(r_['path'])
+                    n_ += 1
+            return n_
+
         def osc_thread():
             try:
                 from python.osc_splitter import split_osc_fits
@@ -4097,20 +4234,14 @@ def run_config_gui(pipeline_callback=None):
                 success_count = 0
                 new_files_added = 0
                 
-                for idx, iid in enumerate(selected_iids):
-                    iid_int = int(iid)
-                    orig_path = loaded_files[iid_int]['path']
+                for idx, orig_path in enumerate(_osc_paths):
                     print(f"[{idx+1}/{len(selected_iids)}] Splitting {os.path.basename(orig_path)}...")
                     
                     try:
                         out_dir = os.path.dirname(orig_path)
                         split_paths = split_osc_fits(orig_path, output_dir=out_dir, pattern=bayer_pat, method=method, channels=chans)
                         
-                        existing_paths = {f['path'] for f in loaded_files}
-                        for sp in split_paths:
-                            if sp not in existing_paths:
-                                loaded_files.append(scan_fits_header(sp))
-                                new_files_added += 1
+                        new_files_added += _in_main(_osc_add, [scan_fits_header(sp) for sp in split_paths])
                         success_count += 1
                     except Exception as fe:
                         print(f"[{idx+1}/{len(selected_iids)}] Error splitting {os.path.basename(orig_path)}: {fe}")
@@ -4690,7 +4821,8 @@ def run_config_gui(pipeline_callback=None):
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
         import matplotlib.pyplot as plt
         
-        fig, axes = plt.subplots(2, 3, figsize=(11, 7))
+        fig = _MplFigure(figsize=(11, 7))      # v5.24: not registered in pyplot (freed with the window)
+        axes = fig.subplots(2, 3)
         fig.suptitle('Differential Photometry Accuracy vs Catalog', fontsize=14)
         
         canvas = FigureCanvasTkAgg(fig, master=pop)
@@ -6827,7 +6959,11 @@ def run_config_gui(pipeline_callback=None):
         if on_done is None:                  # v5.20: a normal run writes to the output folder (not output/temp)
             ts_out_dir['dir'] = None
             ts_busy['single'] = True
-        started = _on_run_ts_impl(on_done)
+        try:
+            started = _on_run_ts_impl(on_done)
+        except (ValueError, tk.TclError) as e_:   # v5.24: e.g. an invalid number in the settings
+            messagebox.showerror("Light Curves", f"The light curve could not start: {e_}")
+            started = False
         if not started:
             if on_done is None:
                 ts_busy['single'] = False
@@ -6948,11 +7084,36 @@ def run_config_gui(pipeline_callback=None):
             messagebox.showerror("Coord Error", f"Target coordinate resolution failed: {e}")
             return
 
+        # v5.24: settings read here in the main thread; the worker uses this copy (changes in the
+        # GUI during a run no longer affect it, and the worker reads no Tk variables).
+        _ts_run_kw = dict(
+            target_bv=ts_target_bv_var.get(),
+            coeff_term=ts_coeff_var.get() if ts_do_trans_var.get() else 0.0,
+            aperture_radius=float(vars_dict["aperture_radius"][0].get()),
+            annulus_inner=float(vars_dict["annulus_inner"][0].get()),
+            annulus_outer=float(vars_dict["annulus_outer"][0].get()),
+            gain=float(vars_dict["ccd_gain"][0].get()),
+            k_coeff=lc_k_coeff,
+            filter_name=ts_filter_var.get(),
+            site_lat=ts_lat_var.get(),
+            site_long=ts_lon_var.get(),
+            centroid_initial_radius=vars_dict.get('centroid_initial_radius', [None])[0].get() if 'centroid_initial_radius' in vars_dict else 15.0,
+            centroid_tracking_shift=vars_dict.get('centroid_tracking_shift', [None])[0].get() if 'centroid_tracking_shift' in vars_dict else 4.0,
+            use_flexible_aperture=bool(vars_dict["use_flexible_aperture"][0].get()),
+            aperture_fwhm_factor=float(vars_dict["aperture_fwhm_factor"][0].get()),
+            annulus_inner_gap=float(vars_dict["annulus_inner_gap"][0].get()),
+            annulus_width=float(vars_dict["annulus_width"][0].get()),
+            print_psf_fitting=bool(vars_dict.get("print_psf_fitting", [None, None])[0].get()) if "print_psf_fitting" in vars_dict else False,
+        )
+        _ts_faint_on = bool(ts_faint_var.get())
+        _ts_target_bv = ts_target_bv_var.get()
+        _ts_coeff_term = ts_coeff_var.get() if ts_do_trans_var.get() else 0.0
+
         def ts_thread():
             from python.time_series import run_time_series_photometry, save_aavso_report, plot_light_curve
             
             # Resolve Ensemble Coords
-            ts_status_var.set("Resolving ensemble coordinates...")
+            _later(ts_status_var.set, "Resolving ensemble coordinates...")
             resolved_ensemble = []
             # Combine ensemble and check star for resolution
             to_resolve = list(ensemble_data)
@@ -6981,7 +7142,7 @@ def run_config_gui(pipeline_callback=None):
                         resolved_ensemble.append(s)
                 except Exception as e:
                     root.after(0, lambda err=e, nm=s['name']: messagebox.showerror("Ensemble Error", f"Could not resolve star '{nm}': {err}"))
-                    ts_status_var.set("Failed: Coordinate resolution error.")
+                    _later(ts_status_var.set, "Failed: Coordinate resolution error.")
                     return
 
             # v4.20: are target and comparison stars on the images? (several nights may
@@ -6998,7 +7159,7 @@ def run_config_gui(pipeline_callback=None):
                         root.after(0, lambda: messagebox.showerror("Target not on the images",
                             f"The target ({tar_c.ra.deg:.4f}, {tar_c.dec.deg:+.4f}) is not on any of the "
                             f"{len(good)} selected images.\nCheck the coordinates/name and the selected files."))
-                        ts_status_var.set("Failed: target not on the images.")
+                        _later(ts_status_var.set, "Failed: target not on the images.")
                         return
                     notes = []
                     if not t_in.all():
@@ -7009,11 +7170,11 @@ def run_config_gui(pipeline_callback=None):
                             notes.append(f"{s['name']} outside {int((~s_in).sum())} image(s)")
                     if notes:
                         print("Light Curves - field check: " + "; ".join(notes))
-                        ts_status_var.set("Note: " + "; ".join(notes)[:150])
+                        _later(ts_status_var.set, "Note: " + "; ".join(notes)[:150])
             except Exception as e:
                 print(f"Field check skipped: {e}")
 
-            ts_status_var.set(f"Processing {len(files)} files...")
+            _later(ts_status_var.set, f"Processing {len(files)} files...")
             
             # Reset Phase 3 state
             root.after(0, lambda: cancel_btn.pack(side=tk.BOTTOM, pady=2))
@@ -7024,17 +7185,17 @@ def run_config_gui(pipeline_callback=None):
                 root.after(0, lambda: ts_progress_var.set(val))
 
             faint_ctx = None
-            if ts_faint_var.get():
+            if _ts_faint_on:
                 # v4.44: faint target - forced photometry at a fixed position, frames combined afterwards
                 results, msg, faint_ctx = run_faint_target(files, tar_c, resolved_ensemble, check_star_data, lc_mode,
                                                            flux_per_second, lc_stack_mode, lc_sky_factor, update_prog)
                 root.after(0, lambda: cancel_btn.pack_forget())
                 if results:
                     vars_dict["ts_last_run_kind"] = 'faint'          # v5.6
-                    ts_publish(results, lc_mode, resolved_ensemble, check_star_data, faint_ctx)
+                    _in_main(ts_publish, results, lc_mode, resolved_ensemble, check_star_data, faint_ctx)
                     return True
                 else:
-                    ts_status_var.set(f"Failed: {msg}")
+                    _later(ts_status_var.set, f"Failed: {msg}")
                 return
 
             nb_mode_, nb_field_ = (_ts_neighbour_opts(tar_c.ra.deg, tar_c.dec.deg,
@@ -7045,30 +7206,14 @@ def run_config_gui(pipeline_callback=None):
                 neighbour_mode=nb_mode_, field=nb_field_,
                 ensemble_stars=resolved_ensemble,
                 check_star=check_star_data,
-                target_bv=ts_target_bv_var.get(),
-                coeff_term=ts_coeff_var.get() if ts_do_trans_var.get() else 0.0,
                 coeff_color=0.0, # Not used in current simplified model
-                aperture_radius=float(vars_dict["aperture_radius"][0].get()),
-                annulus_inner=float(vars_dict["annulus_inner"][0].get()),
-                annulus_outer=float(vars_dict["annulus_outer"][0].get()),
-                gain=float(vars_dict["ccd_gain"][0].get()),
-                k_coeff=lc_k_coeff,
-                filter_name=ts_filter_var.get(),
-                site_lat=ts_lat_var.get(),
-                site_long=ts_lon_var.get(),
-                centroid_initial_radius=vars_dict.get('centroid_initial_radius', [None])[0].get() if 'centroid_initial_radius' in vars_dict else 15.0,
-                centroid_tracking_shift=vars_dict.get('centroid_tracking_shift', [None])[0].get() if 'centroid_tracking_shift' in vars_dict else 4.0,
                 cancel_event=cancel_event,
                 update_progress=update_prog,
-                use_flexible_aperture=bool(vars_dict["use_flexible_aperture"][0].get()),
-                aperture_fwhm_factor=float(vars_dict["aperture_fwhm_factor"][0].get()),
-                annulus_inner_gap=float(vars_dict["annulus_inner_gap"][0].get()),
-                annulus_width=float(vars_dict["annulus_width"][0].get()),
-                print_psf_fitting=bool(vars_dict.get("print_psf_fitting", [None, None])[0].get()) if "print_psf_fitting" in vars_dict else False,
                 lc_mode=lc_mode,
                 flux_per_second=flux_per_second,
                 stack_mode=lc_stack_mode,
-                sky_noise_factor=lc_sky_factor
+                sky_noise_factor=lc_sky_factor,
+                **_ts_run_kw
             )
             
             root.after(0, lambda: cancel_btn.pack_forget())
@@ -7079,14 +7224,14 @@ def run_config_gui(pipeline_callback=None):
                     'frames': list(results), 'groups': [{'idx': [i], 'faint': False} for i in range(len(results))],
                     'forced': {}, 'files': {os.path.basename(p_): p_ for p_ in files},
                     'args': {'lc_mode': lc_mode, 'ensemble': resolved_ensemble, 'check': check_star_data,
-                             'target': (tar_c.ra.deg, tar_c.dec.deg), 'target_bv': ts_target_bv_var.get(),
-                             'coeff_term': ts_coeff_var.get() if ts_do_trans_var.get() else 0.0,
+                             'target': (tar_c.ra.deg, tar_c.dec.deg), 'target_bv': _ts_target_bv,
+                             'coeff_term': _ts_coeff_term,
                              'flux_per_second': flux_per_second, 'stack_mode': lc_stack_mode, 'sky_factor': lc_sky_factor}}
                 vars_dict["ts_last_run_kind"] = 'normal'
-                ts_publish(results, lc_mode, resolved_ensemble, check_star_data, faint_ctx)
+                _in_main(ts_publish, results, lc_mode, resolved_ensemble, check_star_data, faint_ctx)
                 return True
             else:
-                ts_status_var.set(f"Failed: {msg}")
+                _later(ts_status_var.set, f"Failed: {msg}")
 
         def _ts_thread_done():                      # v5.9: report the end of the run
             ok = False
@@ -8344,7 +8489,8 @@ def run_config_gui(pipeline_callback=None):
         plot_frame = tk.Frame(pop, bg="white")
         plot_frame.pack(fill="both", expand=True, padx=10, pady=10)
         
-        fig, ax = plt.subplots(figsize=(6, 3))
+        fig = _MplFigure(figsize=(6, 3))       # v5.24: not registered in pyplot (freed with the window)
+        ax = fig.subplots()
         canvas = FigureCanvasTkAgg(fig, master=plot_frame)
         canvas.get_tk_widget().pack(fill="both", expand=True)
         

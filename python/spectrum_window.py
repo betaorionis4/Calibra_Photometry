@@ -28,6 +28,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 from python import spectra as sp
 
 _RESPONSE_CACHE = {}       # (file, side, k) -> (log_response, n_stars)
+_FIELD_MODELS_MAX = 2       # v5.24
 _FIELD_MODELS = {}         # (file, k, tilt) -> FieldModel or the exception of the failed build (v5.17)
 _FIELD_EBV = {}            # file -> field reddening E(B-V) typed in the window (v5.17.1; kept while Calibra runs)
 def crowd_note(contam_med):
@@ -184,7 +185,13 @@ class SpectrumWindow:
                 fm.build(lambda m: self._say("Deblending: " + m + " ..."))
             except Exception as e:
                 fm = e
-            _FIELD_MODELS[key] = fm
+            # v5.24: failed builds are not remembered (the next click tries again, e.g. after the
+            # catalogue became available), and at most _FIELD_MODELS_MAX models are kept (each
+            # holds frame-sized arrays, about 240 MB for a 6248x4176 frame)
+            if not isinstance(fm, Exception):
+                while len(_FIELD_MODELS) >= _FIELD_MODELS_MAX:
+                    _FIELD_MODELS.pop(next(iter(_FIELD_MODELS)))
+                _FIELD_MODELS[key] = fm
         if isinstance(fm, Exception):
             self.fm_note = f"Deblending not possible ({fm}) - single-star extraction."
             self.fm = None

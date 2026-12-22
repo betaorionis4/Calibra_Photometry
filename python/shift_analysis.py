@@ -26,10 +26,11 @@ def generate_shift_report(results, ref_catalog_file, header, tolerance_arcsec, o
         return
 
     # Calculate ideal pixel coordinates for reference stars
-    for rs in ref_stars:
-        x, y = wcs.all_world2pix(rs['ra_deg'], rs['dec_deg'], 1)
-        rs['pixel_x'] = float(x)
-        rs['pixel_y'] = float(y)
+    if ref_stars:      # v5.24: all stars in one call
+        xs, ys = wcs.all_world2pix([rs['ra_deg'] for rs in ref_stars], [rs['dec_deg'] for rs in ref_stars], 1)
+        for rs, x, y in zip(ref_stars, xs, ys):
+            rs['pixel_x'] = float(x)
+            rs['pixel_y'] = float(y)
 
     # Filter detected stars
     det_valid = []

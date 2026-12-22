@@ -265,7 +265,7 @@ def scan_folder(folder, max_depth=3, force_type=None, log=None):
                 continue
             p = os.path.join(dp, f)
             try:
-                fi = frame_info(p)
+                fi = _frame_info_cached(p)
             except Exception as e:
                 (log or print)(f"  (skipped {f}: {e})")
                 continue
@@ -616,6 +616,22 @@ def library_folder():
 
 
 _MASTER_SCAN = {}
+_MTYPE_CACHE = {}
+
+
+def _file_key(p):
+    st = os.stat(p)
+    return (os.path.abspath(p), st.st_size, int(st.st_mtime))
+
+
+def _frame_info_cached(p):
+    """v5.24: frame_info of a file, remembered for the session by (path, size, mtime) - every
+    rebuild of the master list read the headers of all frames in the folders again.
+    Returns a copy (callers change 'type')."""
+    key = _file_key(p)
+    if key not in _MASTER_SCAN:
+        _MASTER_SCAN[key] = frame_info(p)
+    return dict(_MASTER_SCAN[key])
 
 
 def _scan_masters_only(folder, max_depth):
@@ -657,10 +673,13 @@ def find_masters(folder=None, *more, library=None):
             continue
         seen.add(os.path.abspath(fi['path']))
         try:
-            h = fits.getheader(fi['path'])
+            mkey = _file_key(fi['path'])
+            imtyp = _MTYPE_CACHE.get(mkey)
+            if imtyp is None:                       # v5.24: header read once per file and session
+                imtyp = _MTYPE_CACHE[mkey] = str(fits.getheader(fi['path']).get('IMAGETYP', ''))
         except Exception:
             continue
-        t = str(h.get('IMAGETYP', '')).upper() + ' ' + os.path.basename(fi['path']).upper()
+        t = imtyp.upper() + ' ' + os.path.basename(fi['path']).upper()
         if 'DARKFLAT' in t.replace(' ', '').replace('_', '').replace('-', '') or 'FLATDARK' in t.replace('_', '').replace('-', ''):
             mt = 'DARKFLAT'
         elif 'FLAT' in t:

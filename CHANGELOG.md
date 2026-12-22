@@ -4,6 +4,37 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.24] — 2026-12-22 — Thread safety, speed, Stetson fields near the equator
+
+Changed files: `gui.py`, `python/faint_target.py`, `python/local_catalogs.py`, `python/master_frames.py`, `python/multiframe.py`, `python/period_analysis.py`, `python/plate_solve.py`, `python/shift_analysis.py`, `python/spectrum_window.py`, `python/star_detection.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.
+
+Items of section 3 (risks) and 5 (speed) of the code review of 2026-12-22.
+
+### Fixed
+- **Stetson fields near the equator**: `.pos` files that write the declination with a space after the sign (`+ 0.665…`) lost all those stars - L92 (SA 92), L104 (SA 104), NGC7089 (M 2) and NGC2264 had no standards at all. Now 788, 970, 1445 and 998.
+- **Plate solving** writes only the header (`mode='update'`; before the whole file was written anew from HDU 0 - with an empty suffix the raw frame itself) and reads ASTAP's `.wcs` with astropy's card parser (T/F, `1E-04`, `/` inside strings). The fixed 1 s pause per frame is gone (short retries only while Windows still holds the file).
+- **Light Curves, worker thread**: settings are read before the run starts (changes during a run no longer affect it); the plot, table and files are made in the main thread (`_in_main`), status lines via `root.after`; an invalid number in the settings gives a message instead of leaving the run "busy".
+- **Plate solving / OSC split** change the File Manager list only in the main thread, and find the entry by path (before: by its index at the start of the run).
+- **Session load** reads no FITS headers for files it knows (File Manager values with size and time stored in the session) and never opens a cloud-only OneDrive file (it is listed as "cloud-only - not read", or with the values of an earlier read).
+- Pop-up plots (plot customiser, accuracy, raw light curve) no longer stay in memory after the window is closed; grating spectra keep at most 2 field models (about 240 MB each) and don't remember failed builds.
+
+### Faster
+- Star detection: sky coordinates of all stars in one call, coordinate strings formatted directly (identical to astropy's); same in combined star lists and the shift analysis.
+- Faint target: each frame read and calibrated once (up to 1 GB kept between the two passes), FWHM remembered for the session.
+- Local catalogues: table index kept in memory (folder checked for new files; before: index file read and every file stat-ed on each query); exact RefCat2 tile range; the readability check of a tile only once per file.
+- Master frames: frame headers remembered per session (size and time); calibration settings saved 0.5 s after the last change (before: on every keystroke).
+- Output window: queued text inserted in blocks; the log file stays open.
+- PDM: frequencies in blocks (same theta).
+
+### Not changed (checked)
+- A session memo of catalogue queries was tried and dropped: the answer depends on several settings (local copies, APASS field files of fixed radius, online access), so a cached answer could come from the wrong source.
+- Detection itself: photutils' peak finder and the clipped image statistics take about 8 s of a 6248×4176 frame; an exact faster clipping gave only 10 %.
+
+### Tests
+- `test_v524_*` (6): Stetson declination with space, coordinate strings vs astropy, `.wcs` merge header-only, PDM, tile range, catalogue index sees a new file. 140 tests pass.
+
+---
+
 ## [5.23] — 2026-12-22 — Bug fixes from the code review (results and GUI)
 
 Changed files: `gui.py`, `python/aavso_sequences.py`, `python/aavso_tab.py`, `python/apass_dr10.py`, `python/calibration.py`, `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/data_mining.py`, `python/diff_photometry.py`, `python/faint_target.py`, `python/fits_viewer.py`, `python/globular_fit.py`, `python/instruments.py`, `python/local_catalogs.py`, `python/master_frames.py`, `python/neighbours.py`, `python/noise.py`, `python/osc_splitter.py`, `python/paths.py`, `python/planner.py`, `python/planner_tab.py`, `python/psf_fitting.py`, `python/spectra.py`, `python/time_series.py`, `python/version.py`, `tests/test_calibra.py`, `tools/catalog_overview.py`, `docs/user_manual.md`, `README.md`.

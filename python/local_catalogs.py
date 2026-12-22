@@ -486,8 +486,9 @@ def _tile_names(ra, dec, radius_deg):
     if max(abs(d0), abs(d1)) > 89.0 or dra >= 180:
         ras = range(0, 360)
     else:
-        ras = {int(np.floor(r)) % 360 for r in np.arange(ra - dra, ra + dra + 1.0, 1.0)}
-        ras.add(int(np.floor((ra + dra) % 360)))
+        # v5.24: exactly the tiles from floor(ra - dra) to floor(ra + dra) (the arange with a
+        # step of 1 deg and an end of +1 could add one more tile, which was then read in full)
+        ras = {k % 360 for k in range(int(np.floor(ra - dra)), int(np.floor(ra + dra)) + 1)}
     for dd in range(int(np.floor(d0)), int(np.floor(d1)) + 1):
         for rr in ras:
             names.add(f"{rr:03d}{dd:+03d}")
@@ -545,9 +546,39 @@ def _index_file(cat):
     return os.path.join(paths.CATALOG_CACHE_DIR, f"local_index_{cat}.json")
 
 
+_TILE_READABLE = set()       # v5.24: (tile file, mtime) known to give stars
+_TABLE_INDEX_MEMO = {}       # v5.24: (cat, folder) -> (time checked, index)
+_TABLE_INDEX_TTL = 300.0     # s; the folder is listed and its files stat-ed again after this
+
+
 def _table_index(cat, info, progress=None):
     """{path: {'mtime','size','ra0','ra1','dec0','dec1','n'}} - built once, updated for
-    new or changed files."""
+    new or changed files. v5.24: kept in memory and checked against the folder at most every
+    5 minutes (before: index file read, folder listed and every file stat-ed on every query)."""
+    mkey = (cat, info.get('path'))
+    stamp = _folder_stamp(info.get('path'))
+    hit = _TABLE_INDEX_MEMO.get(mkey)
+    if (hit is not None and progress is None and hit[1] == stamp
+            and time.monotonic() - hit[0] < _TABLE_INDEX_TTL):
+        return hit[2]
+    idx = _table_index_build(cat, info, progress)
+    _TABLE_INDEX_MEMO[mkey] = (time.monotonic(), stamp, idx)
+    return idx
+
+
+def _folder_stamp(folder):
+    """Modification times of the folder and its direct subfolders (they change when a file is
+    added or removed, e.g. a new APASS field download)."""
+    try:
+        out = [os.stat(folder).st_mtime]
+        with os.scandir(folder) as it:
+            out += sorted((e.name, e.stat().st_mtime) for e in it if e.is_dir())
+        return tuple(out)
+    except (OSError, TypeError):
+        return None
+
+
+def _table_index_build(cat, info, progress=None):
     try:
         with open(_index_file(cat), encoding='utf-8') as f:
             idx = json.load(f)
@@ -843,7 +874,9 @@ def _read_stetson_field(pos_path, pho_path):
     names_pos = {}
     with open(pos_path, encoding='latin-1') as f:
         for line in f:
-            t = line.split()
+            # v5.24: the declination may have a space after its sign ('+ 0.66515940030', fields
+            # near the equator such as L92, L104, NGC7089); join it before splitting.
+            t = re.sub(r'([+-])\s+(?=\d)', r'\1', line).split()
             if len(t) < 3:
                 continue
             try:
@@ -971,9 +1004,15 @@ def query(catalog_name, ra, dec, radius_arcmin, verbose=False):
         for f in files:
             _, header, delim = _file_layout(f)
             got = _rows_from_file(f, header, delim, ra, dec, rdeg, fixed_cols=REFCAT2_COLS)
-            if not got and os.path.getsize(f) > 0 and not _rows_from_file(f, header, delim, ra, dec, 180.0,
-                                                                           fixed_cols=REFCAT2_COLS)[:1]:
-                unread.append(os.path.relpath(f, info['path']))
+            # readability check of a tile without stars in the circle: v5.24 once per file
+            # (before: the whole tile read a second time on every query)
+            if not got and os.path.getsize(f) > 0:
+                fk = (f, os.path.getmtime(f))
+                if fk not in _TILE_READABLE:
+                    if _rows_from_file(f, header, delim, ra, dec, 180.0, fixed_cols=REFCAT2_COLS)[:1]:
+                        _TILE_READABLE.add(fk)
+                    else:
+                        unread.append(os.path.relpath(f, info['path']))
             rows += got
         if unread:                     # v4.45: tile files that exist but give no stars at all
             print(f"Local {cat}: {len(unread)} tile file(s) could not be read (format not recognised): "

@@ -187,8 +187,7 @@ def combine(frames, tol_arcsec=MATCH_ARCSEC, peak_limit=None, clip=CLIP, sigma_f
 
 def write_combined_csv(path, stars, airmass, mag_cal=None):
     """Pipeline CSV format (columns used by Differential Photometry / colour fit) + n_frames etc."""
-    from astropy.coordinates import SkyCoord
-    import astropy.units as u
+    from python.star_detection import format_hms, format_dms   # v5.24: no SkyCoord per star
     cols = ['id', 'raw_x', 'raw_y', 'refined_x', 'refined_y', 'ra_deg', 'dec_deg', 'ra_hms', 'dec_dms',
             'peak_adu', 'dao_flux', 'net_flux', 'flux_err', 'snr', 'mag_inst', 'mag_inst_err', 'mag_calibrated',
             'mag_calibrated_err', 'airmass', 'is_variable', 'peak_raw', 'saturated', 'blended', 'n_sky',
@@ -197,11 +196,9 @@ def write_combined_csv(path, stars, airmass, mag_cal=None):
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
         for k, s in enumerate(stars):
-            c = SkyCoord(s['ra_deg'] * u.deg, s['dec_deg'] * u.deg)
             row = {c_: '' for c_ in cols}
             row.update({'id': k + 1, 'ra_deg': f"{s['ra_deg']:.7f}", 'dec_deg': f"{s['dec_deg']:.7f}",
-                        'ra_hms': c.ra.to_string(unit='hour', sep='hms', precision=2, pad=True),
-                        'dec_dms': c.dec.to_string(unit='deg', sep='dms', precision=1, alwayssign=True, pad=True),
+                        'ra_hms': format_hms(s['ra_deg']), 'dec_dms': format_dms(s['dec_deg']),
                         'snr': f"{s['snr']:.2f}", 'mag_inst': f"{s['mag_inst']:.4f}",
                         'mag_inst_err': f"{s['mag_inst_err']:.4f}", 'airmass': f"{airmass:.4f}",
                         'is_variable': 'Yes' if s.get('is_variable') else 'No', 'saturated': 'No', 'blended': 'No',
