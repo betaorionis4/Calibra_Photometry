@@ -4,6 +4,30 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.27] — 2026-12-22 — Duplicated code merged (code review, section 4)
+
+Changed files: `gui.py`, `python/period_analysis.py`, `python/version.py`, `docs/user_manual.md`, `README.md`.
+
+### Changed (same behaviour, one place each)
+- `_info_popup()`: the seven "What does this do?" windows (pipeline, colour, differential photometry, calibration, plate solving, light curves, data mining) - texts, titles and sizes unchanged.
+- `_name_checker()` and `_radec_boxes()`: 'Check' of the reference-star and target names and the RA/Dec boxes of Differential Photometry (same widgets, same session keys `ref_*` / `target_*`); the result is passed to the window with `_later` (thread-safe).
+- `_diff_position()`: position of the reference star and the target when Differential Photometry starts (manual boxes, name, or id in the catalogue file).
+- `checked_iids()`: the ticked files of the File Manager (11 copies of the same list).
+- `draw_dm_scatter()` / `set_dm_headings()`: Data Mining RMS diagram and sort arrows (2 copies each).
+- `period_analysis.phase_binned()`: median phase curve of the phase-plot window and the Period Analysis tab.
+- `run_faint_target` uses `_measure_forced` (the same measurement call was written out twice).
+- gui.py: 11 534 -> 11 135 lines.
+
+### Fixed
+- Differential Photometry: a manually entered target with the reference star on 'auto' (the default) stopped with UnboundLocalError - a local `SkyCoord` import in the reference-star branch made the name local to the whole function.
+- Data Mining: after 'remove suspect' the redrawn diagram had lost the expected-noise curve.
+
+### Not merged (deliberately)
+- RA/Dec text formatting: the places use different formats (`hms` / `:` separators, 1 or 2 decimals) for different outputs; they are single astropy calls.
+- Colour calibration from a B/V pair and transformation coefficients from a standard field already share the fit (`perform_robust_fit`); the two workflows stay separate.
+
+---
+
 ## [5.26] — 2026-12-22 — Speed (remaining items of the code review), shorter manual intro
 
 Changed files: `python/psf_fitting.py`, `python/period_analysis.py`, `python/time_series.py`, `python/spectra_field.py`, `python/calibration.py`, `python/globular_fit.py`, `python/version.py`, `tests/test_calibra.py`, `docs/user_manual.md`, `README.md`.

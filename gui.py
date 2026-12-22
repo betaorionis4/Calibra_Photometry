@@ -579,6 +579,11 @@ def run_config_gui(pipeline_callback=None):
     # Shared File State
     loaded_files = [] # List of dictionaries containing file path and metadata
     unchecked_paths = set()  # v4.15: files the user un-ticked (survives table refreshes & sessions)
+
+    def checked_iids():
+        """v5.27: row ids of the ticked ([X]) files in the File Manager table (the same list
+        comprehension was written out in 11 places)."""
+        return [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
     vars_dict = {}    # Global-like storage for variable access
 
     def get_catalog_radius(file_path=None):
@@ -850,39 +855,37 @@ def run_config_gui(pipeline_callback=None):
             print(f"Error reading header for {filepath}: {e}")
         return metadata
 
-    def show_pipeline_info():
+    def _info_popup(title, heading, details, size=(620, 550)):
+        """v5.27: the 'What does this do?' window of a tab (was the same 60 lines in seven places):
+        read-only text with a heading bar, centred over the main window, closed with 'Got it!'."""
+        w_, h_ = size
         pop = tk.Toplevel(root)
-        pop.title("About the Photometric Analysis Pipeline")
-        pop.geometry("620x550")
+        pop.title(title)
+        pop.geometry(f"{w_}x{h_}")
         pop.resizable(False, False)
         pop.transient(root)
         pop.configure(bg="white")
-        
-        # Center popup over root window
         pop.update_idletasks()
-        rx = root.winfo_x()
-        ry = root.winfo_y()
-        rw = root.winfo_width()
-        rh = root.winfo_height()
-        px = rx + (rw - 620) // 2
-        py = ry + (rh - 550) // 2
+        px = root.winfo_x() + (root.winfo_width() - w_) // 2
+        py = root.winfo_y() + (root.winfo_height() - h_) // 2
         pop.geometry(f"+{px}+{py}")
-        
-        # Header Frame
         header = tk.Frame(pop, bg="#1a3a5f", pady=15)
         header.pack(fill="x", side=tk.TOP)
-        tk.Label(header, text=f"{get_icon('🌌', '')}  Photometric Analysis Pipeline".strip(), font=("Segoe UI", 13, "bold"), fg="white", bg="#1a3a5f").pack()
-        
-        # Main Content Area
+        tk.Label(header, text=heading, font=("Segoe UI", 13, "bold"), fg="white", bg="#1a3a5f").pack()
         content_frame = tk.Frame(pop, bg="white", padx=20, pady=15)
         content_frame.pack(fill="both", expand=True)
-        
-        # Text box (using a premium styled readonly scrolledtext)
-        info_box = scrolledtext.ScrolledText(content_frame, font=("Segoe UI", 9), bg="white", fg="#333333", relief="flat", wrap=tk.WORD)
+        info_box = scrolledtext.ScrolledText(content_frame, font=("Segoe UI", 9), bg="white", fg="#333333",
+                                             relief="flat", wrap=tk.WORD)
         info_box.pack(fill="both", expand=True)
-        
-        details = (
-            "WHAT THE PIPELINE DOES:\n"
+        info_box.insert(tk.END, details)
+        info_box.config(state=tk.DISABLED)
+        tk.Button(content_frame, text="Got it!", command=pop.destroy, bg="#2e7d32", fg="white",
+                  font=("Segoe UI", 10, "bold"), relief="flat", width=15, pady=8).pack(pady=(15, 0))
+        return pop
+
+    def show_pipeline_info():
+        _info_popup("About the Photometric Analysis Pipeline", f"{get_icon('🌌', '')}  Photometric Analysis Pipeline".strip(),
+                    "WHAT THE PIPELINE DOES:\n"
             "------------------------\n"
             "When you click 'Run Analysis Pipeline on Selected', Calibra processes each checked FITS file through a series of rigid, automated, consecutive steps:\n\n"
             "1. Star Detection (DAOStarFinder):\n"
@@ -901,44 +904,12 @@ def run_config_gui(pipeline_callback=None):
             "REQUIRED INPUTS:\n"
             "- FITS files loaded in the File Manager with active [X] checkboxes.\n"
             "- FITS files MUST have valid WCS headers (plate-solved RA/Dec coordinates). If they don't, run the 'WCS Plate Solving' tool in the Pre-processing tab first.\n"
-            "- Files should ideally be bias-subtracted and flat-field corrected first using 'FITS Calibration' under Pre-processing."
-        )
-        
-        info_box.insert(tk.END, details)
-        info_box.config(state=tk.DISABLED) # Read only
-        
-        btn_close = tk.Button(content_frame, text="Got it!", command=pop.destroy, 
-                              bg="#2e7d32", fg="white", font=("Segoe UI", 10, "bold"), 
-                              relief="flat", width=15, pady=8)
-        btn_close.pack(pady=(15, 0))
+            "- Files should ideally be bias-subtracted and flat-field corrected first using 'FITS Calibration' under Pre-processing.",
+                    size=(620, 550))
 
     def show_color_info():
-        pop = tk.Toplevel(root)
-        pop.title("About Color Coefficient Calibration (B-V Pairs)")
-        pop.geometry("620x650")
-        pop.resizable(False, False)
-        pop.transient(root)
-        pop.configure(bg="white")
-        
-        pop.update_idletasks()
-        rx, ry = root.winfo_x(), root.winfo_y()
-        rw, rh = root.winfo_width(), root.winfo_height()
-        px = rx + (rw - 620) // 2
-        py = ry + (rh - 650) // 2
-        pop.geometry(f"+{px}+{py}")
-        
-        header = tk.Frame(pop, bg="#1a3a5f", pady=15)
-        header.pack(fill="x", side=tk.TOP)
-        tk.Label(header, text=f"{get_icon('🌈', '')}  Color Coefficient Calibration (B-V Pairs)".strip(), font=("Segoe UI", 13, "bold"), fg="white", bg="#1a3a5f").pack()
-        
-        content_frame = tk.Frame(pop, bg="white", padx=20, pady=15)
-        content_frame.pack(fill="both", expand=True)
-        
-        info_box = scrolledtext.ScrolledText(content_frame, font=("Segoe UI", 9), bg="white", fg="#333333", relief="flat", wrap=tk.WORD)
-        info_box.pack(fill="both", expand=True)
-        
-        details = (
-            "WHAT COLOR CALIBRATION DOES:\n"
+        _info_popup("About Color Coefficient Calibration (B-V Pairs)", f"{get_icon('🌈', '')}  Color Coefficient Calibration (B-V Pairs)".strip(),
+                    "WHAT COLOR CALIBRATION DOES:\n"
             "-----------------------------\n"
             "Stellar photometry requires converting instrumental magnitudes (derived from pixel counts) to standard system magnitudes (like the standard Johnson B and V system).\n\n"
             "Because CCD camera sensitivities and filter transmission curves differ slightly from the standard definitions, standard transformation coefficients are needed:\n\n"
@@ -958,44 +929,12 @@ def run_config_gui(pipeline_callback=None):
             "-----------------------------\n"
             "OUTPUTS:\n"
             "- Regression fit lines and residual plots shown in the preview window.\n"
-            "- Extracted slope coefficients (Tbv, Tb_bv, Tv_bv) saved in 'output/color_coefficients.json' (user folder) and automatically updated inside the next tab!"
-        )
-        
-        info_box.insert(tk.END, details)
-        info_box.config(state=tk.DISABLED)
-        
-        btn_close = tk.Button(content_frame, text="Got it!", command=pop.destroy, 
-                              bg="#2e7d32", fg="white", font=("Segoe UI", 10, "bold"), 
-                              relief="flat", width=15, pady=8)
-        btn_close.pack(pady=(15, 0))
+            "- Extracted slope coefficients (Tbv, Tb_bv, Tv_bv) saved in 'output/color_coefficients.json' (user folder) and automatically updated inside the next tab!",
+                    size=(620, 650))
 
     def show_diff_info():
-        pop = tk.Toplevel(root)
-        pop.title("About Differential Photometry & Standard Calibration")
-        pop.geometry("620x550")
-        pop.resizable(False, False)
-        pop.transient(root)
-        pop.configure(bg="white")
-        
-        pop.update_idletasks()
-        rx, ry = root.winfo_x(), root.winfo_y()
-        rw, rh = root.winfo_width(), root.winfo_height()
-        px = rx + (rw - 620) // 2
-        py = ry + (rh - 550) // 2
-        pop.geometry(f"+{px}+{py}")
-        
-        header = tk.Frame(pop, bg="#1a3a5f", pady=15)
-        header.pack(fill="x", side=tk.TOP)
-        tk.Label(header, text=f"{get_icon('📊', '')}  Differential Photometry & Standard Calibration".strip(), font=("Segoe UI", 13, "bold"), fg="white", bg="#1a3a5f").pack()
-        
-        content_frame = tk.Frame(pop, bg="white", padx=20, pady=15)
-        content_frame.pack(fill="both", expand=True)
-        
-        info_box = scrolledtext.ScrolledText(content_frame, font=("Segoe UI", 9), bg="white", fg="#333333", relief="flat", wrap=tk.WORD)
-        info_box.pack(fill="both", expand=True)
-        
-        details = (
-            "WHAT THIS TAB DOES:\n"
+        _info_popup("About Differential Photometry & Standard Calibration", f"{get_icon('📊', '')}  Differential Photometry & Standard Calibration".strip(),
+                    "WHAT THIS TAB DOES:\n"
             "-------------------\n"
             "This tab calibrates a single pair of B and V photometry result files (CSVs generated during the Detection & Zero-Point step) using a reference star of known standard magnitude.\n\n"
             "It solves for the zero points (Z_B, Z_V, Z_BV) of the field, applies extinction and color corrections (using color coefficients Tbv, Tb_bv, Tv_bv), and outputs standardized B, V, and B-V magnitudes for all matched stars in the field.\n\n"
@@ -1015,44 +954,12 @@ def run_config_gui(pipeline_callback=None):
             "OUTPUTS:\n"
             "- 'differential_photometry_results.csv': A table listing the standardized B, V, and B-V magnitudes of all matched stars.\n"
             "- 'differential_photometry_report.md': A summary report including calculated zero points and reference star parameters.\n"
-            "- An accuracy evaluation plot displaying a Gaussian fit of calibration errors (Delta-B, Delta-V, Delta-BV) across all matched stars."
-        )
-        
-        info_box.insert(tk.END, details)
-        info_box.config(state=tk.DISABLED)
-        
-        btn_close = tk.Button(content_frame, text="Got it!", command=pop.destroy, 
-                              bg="#2e7d32", fg="white", font=("Segoe UI", 10, "bold"), 
-                              relief="flat", width=15, pady=8)
-        btn_close.pack(pady=(15, 0))
+            "- An accuracy evaluation plot displaying a Gaussian fit of calibration errors (Delta-B, Delta-V, Delta-BV) across all matched stars.",
+                    size=(620, 550))
 
     def show_calibration_info():
-        pop = tk.Toplevel(root)
-        pop.title("About FITS Calibration (Bias & Flats)")
-        pop.geometry("620x550")
-        pop.resizable(False, False)
-        pop.transient(root)
-        pop.configure(bg="white")
-        
-        pop.update_idletasks()
-        rx, ry = root.winfo_x(), root.winfo_y()
-        rw, rh = root.winfo_width(), root.winfo_height()
-        px = rx + (rw - 620) // 2
-        py = ry + (rh - 550) // 2
-        pop.geometry(f"+{px}+{py}")
-        
-        header = tk.Frame(pop, bg="#1a3a5f", pady=15)
-        header.pack(fill="x", side=tk.TOP)
-        tk.Label(header, text=f"{get_icon('⚙', '')}  FITS Instrumental Calibration".strip(), font=("Segoe UI", 13, "bold"), fg="white", bg="#1a3a5f").pack()
-        
-        content_frame = tk.Frame(pop, bg="white", padx=20, pady=15)
-        content_frame.pack(fill="both", expand=True)
-        
-        info_box = scrolledtext.ScrolledText(content_frame, font=("Segoe UI", 9), bg="white", fg="#333333", relief="flat", wrap=tk.WORD)
-        info_box.pack(fill="both", expand=True)
-        
-        details = (
-            "WHAT FITS CALIBRATION DOES:\n"
+        _info_popup("About FITS Calibration (Bias & Flats)", f"{get_icon('⚙', '')}  FITS Instrumental Calibration".strip(),
+                    "WHAT FITS CALIBRATION DOES:\n"
             "----------------------------\n"
             "Raw astronomical images suffer from noise, pixel imperfections, and dust. Calibration cleans raw observations, leaving only genuine starlight:\n\n"
             "1. Master Bias Subtraction:\n"
@@ -1084,44 +991,12 @@ def run_config_gui(pipeline_callback=None):
             "OUTPUTS:\n"
             "- 'Calibrate on the fly': nothing is written - frames are corrected in memory when measured.\n"
             "- 'Write Calibrated Files': copies cal_*.fits in a 'calibrated' folder next to the raw files;\n"
-            "  the File Manager table then lists these calibrated files."
-        )
-        
-        info_box.insert(tk.END, details)
-        info_box.config(state=tk.DISABLED)
-        
-        btn_close = tk.Button(content_frame, text="Got it!", command=pop.destroy, 
-                              bg="#2e7d32", fg="white", font=("Segoe UI", 10, "bold"), 
-                              relief="flat", width=15, pady=8)
-        btn_close.pack(pady=(15, 0))
+            "  the File Manager table then lists these calibrated files.",
+                    size=(620, 550))
 
     def show_plate_solve_info():
-        pop = tk.Toplevel(root)
-        pop.title("About ASTAP Plate Solving")
-        pop.geometry("620x550")
-        pop.resizable(False, False)
-        pop.transient(root)
-        pop.configure(bg="white")
-        
-        pop.update_idletasks()
-        rx, ry = root.winfo_x(), root.winfo_y()
-        rw, rh = root.winfo_width(), root.winfo_height()
-        px = rx + (rw - 620) // 2
-        py = ry + (rh - 550) // 2
-        pop.geometry(f"+{px}+{py}")
-        
-        header = tk.Frame(pop, bg="#1a3a5f", pady=15)
-        header.pack(fill="x", side=tk.TOP)
-        tk.Label(header, text="🌌  ASTAP Plate Solving & WCS Alignment", font=("Segoe UI", 13, "bold"), fg="white", bg="#1a3a5f").pack()
-        
-        content_frame = tk.Frame(pop, bg="white", padx=20, pady=15)
-        content_frame.pack(fill="both", expand=True)
-        
-        info_box = scrolledtext.ScrolledText(content_frame, font=("Segoe UI", 9), bg="white", fg="#333333", relief="flat", wrap=tk.WORD)
-        info_box.pack(fill="both", expand=True)
-        
-        details = (
-            "WHAT PLATE SOLVING DOES:\n"
+        _info_popup("About ASTAP Plate Solving", "🌌  ASTAP Plate Solving & WCS Alignment",
+                    "WHAT PLATE SOLVING DOES:\n"
             "-------------------------\n"
             "Plate solving compares the star patterns in your FITS image against standard celestial star catalogs to calculate the precise RA/Dec coordinates, scale, and rotation of your image.\n\n"
             "This embeds standard WCS (World Coordinate System) metadata into the FITS header, which is absolutely required to match stars automatically against online catalogs for zero-point and magnitude calibration.\n\n"
@@ -1148,44 +1023,12 @@ def run_config_gui(pipeline_callback=None):
             "-------------------------\n"
             "OUTPUTS:\n"
             "- Solved FITS copy generated with standard suffix (e.g. '_wcs').\n"
-            "- File Manager table automatically displays WCS success checkmarks (✓) for solved files!"
-        )
-        
-        info_box.insert(tk.END, details)
-        info_box.config(state=tk.DISABLED)
-        
-        btn_close = tk.Button(content_frame, text="Got it!", command=pop.destroy, 
-                              bg="#2e7d32", fg="white", font=("Segoe UI", 10, "bold"), 
-                              relief="flat", width=15, pady=8)
-        btn_close.pack(pady=(15, 0))
+            "- File Manager table automatically displays WCS success checkmarks (✓) for solved files!",
+                    size=(620, 550))
 
     def show_lightcurve_info():
-        pop = tk.Toplevel(root)
-        pop.title("About Time-Series Photometry & Light Curves")
-        pop.geometry("620x550")
-        pop.resizable(False, False)
-        pop.transient(root)
-        pop.configure(bg="white")
-        
-        pop.update_idletasks()
-        rx, ry = root.winfo_x(), root.winfo_y()
-        rw, rh = root.winfo_width(), root.winfo_height()
-        px = rx + (rw - 620) // 2
-        py = ry + (rh - 550) // 2
-        pop.geometry(f"+{px}+{py}")
-        
-        header = tk.Frame(pop, bg="#1a3a5f", pady=15)
-        header.pack(fill="x", side=tk.TOP)
-        tk.Label(header, text="📈  Time-Series Photometry & Light Curves", font=("Segoe UI", 13, "bold"), fg="white", bg="#1a3a5f").pack()
-        
-        content_frame = tk.Frame(pop, bg="white", padx=20, pady=15)
-        content_frame.pack(fill="both", expand=True)
-        
-        info_box = scrolledtext.ScrolledText(content_frame, font=("Segoe UI", 9), bg="white", fg="#333333", relief="flat", wrap=tk.WORD)
-        info_box.pack(fill="both", expand=True)
-        
-        details = (
-            "WHAT TIME-SERIES PHOTOMETRY DOES:\n"
+        _info_popup("About Time-Series Photometry & Light Curves", "📈  Time-Series Photometry & Light Curves",
+                    "WHAT TIME-SERIES PHOTOMETRY DOES:\n"
             "-----------------------------------\n"
             "Tracks the changing brightness of a variable target star over a sequence of observations. It performs differential ensemble photometry to yield high precision light curves.\n\n"
             "How it works:\n"
@@ -1209,16 +1052,8 @@ def run_config_gui(pipeline_callback=None):
             "Cancels first-order transparency/airmass changes. Each reference star is also shown relative to the sum of the other references as a stability diagnostic.\n"
             "- Raw ADU: the target's background-subtracted net flux in ADU (optionally ADU/s) with CCD-equation errors. No reference or check stars needed - ideal for a quick look, "
             "for eclipse timing on photometric nights, or for fields without good comparison stars. Selected reference/check stars are measured for display only.\n"
-            "If no reference star is selected, Calibra switches to Raw ADU automatically (can be disabled)."
-        )
-        
-        info_box.insert(tk.END, details)
-        info_box.config(state=tk.DISABLED)
-        
-        btn_close = tk.Button(content_frame, text="Got it!", command=pop.destroy, 
-                              bg="#2e7d32", fg="white", font=("Segoe UI", 10, "bold"), 
-                              relief="flat", width=15, pady=8)
-        btn_close.pack(pady=(15, 0))
+            "If no reference star is selected, Calibra switches to Raw ADU automatically (can be disabled).",
+                    size=(620, 550))
 
     def open_fits_viewer_for_item(item):
         if not item: return
@@ -1566,7 +1401,7 @@ def run_config_gui(pipeline_callback=None):
                     vars_vals[k] = None
                     bad_fields[k] = f"Setting '{k}' must be a valid {getattr(vtype, '__name__', 'value')} ({ve})."
             
-            selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
+            selected_iids = checked_iids()
             if not selected_iids:
                 messagebox.showwarning("No Selection", "Please check at least one FITS file in the File Manager.")
                 return
@@ -1750,7 +1585,7 @@ def run_config_gui(pipeline_callback=None):
             messagebox.showerror("Input Error", f"Please ensure all numerical fields contain valid numbers.\n\nDetail: {e}")
 
     def on_list_variables():
-        selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
+        selected_iids = checked_iids()
         if not selected_iids:
             messagebox.showwarning("No Selection", "Please check at least one FITS file in the File Manager.")
             return
@@ -2125,6 +1960,57 @@ def run_config_gui(pipeline_callback=None):
                    _fit, _failed, busy=_bg_busy, key='color'):
             messagebox.showinfo("Colour Calibration", "The colour calibration is still running.")
 
+    def _diff_position(mode, boxes, name_var, what=""):
+        """v5.27: position of the Differential Photometry reference star or target ("what" = "" or
+        "target "): mode 'manual' -> the RA/Dec boxes, 'name' -> local GCVS list / SIMBAD, else the
+        id in the reference catalogue file; other modes -> None. Returns (ok, (ra, dec) or None);
+        on errors a message is shown and ok is False."""
+        from astropy.coordinates.name_resolve import NameResolveError
+        if mode == "manual":
+            rh, rm, rs, dd, dm, ds = (v_.get() for v_ in boxes)
+            try:
+                c = SkyCoord(f"{rh}h{rm}m{rs}s {dd}d{dm}m{ds}s")
+                return True, (c.ra.deg, c.dec.deg)
+            except Exception as e:
+                messagebox.showerror("Coordinate Error", f"Invalid manual {what}coordinates format.\n{e}")
+                diff_status_var.set(f"Error: Invalid {what}coordinates." if what else "Error: Invalid manual coordinates.")
+                return False, None
+        if mode != "name":
+            return True, None
+        star_name = name_var.get().strip()
+        if not star_name:
+            messagebox.showerror("Name Error", f"Please enter a {what}star name.")
+            diff_status_var.set(f"Error: Empty {what}star name.")
+            return False, None
+        diff_status_var.set(f"Resolving '{star_name}' (local GCVS list, else Simbad)...")
+        root.update_idletasks()
+        try:
+            c = _resolve_name(star_name)
+            print(f"Resolved {what}'{star_name}' to RA: {c.ra.deg:.5f}, Dec: {c.dec.deg:.5f}")
+            return True, (c.ra.deg, c.dec.deg)
+        except NameResolveError:
+            coord = None
+            try:                                 # fallback: id in the local reference catalogue
+                from python.calibration import read_reference_catalog
+                cat_file = vars_dict["reference_catalog"][0].get()
+                if os.path.exists(cat_file):
+                    for s_ in read_reference_catalog(cat_file):
+                        if str(s_.get('id', '')).upper() == star_name.upper():
+                            coord = (s_['ra_deg'], s_['dec_deg'])
+                            print(f"Resolved {what}'{star_name}' to RA: {coord[0]:.5f}, Dec: {coord[1]:.5f} from local catalog.")
+                            break
+            except Exception:
+                pass
+            if coord is None:
+                messagebox.showerror("Resolution Error", f"Could not resolve {what}name '{star_name}' via the local GCVS list, Simbad or the local AAVSO catalogue.\n\nNote: Make sure your AAVSO CSV is loaded in the Analysis tab if you are using AUIDs like 000-BJS-555.")
+                diff_status_var.set(f"Error: Could not resolve {what}'{star_name}'.")
+                return False, None
+            return True, coord
+        except Exception as e:
+            messagebox.showerror("Resolution Error", f"Error looking up {what}'{star_name}':\n{e}")
+            diff_status_var.set(f"Error during {what}name resolution.")
+            return False, None
+
     last_diff_args = {}
 
     def on_run_diff():
@@ -2148,112 +2034,24 @@ def run_config_gui(pipeline_callback=None):
             diff_status_var.set("Running differential photometry...")
             root.update_idletasks()
             
-            manual_coord = None
-            if ref_mode_var.get() == "manual":
-                ra_str = f"{ra_h_var.get()}h{ra_m_var.get()}m{ra_s_var.get()}s"
-                dec_str = f"{dec_d_var.get()}d{dec_m_var.get()}m{dec_s_var.get()}s"
-                from astropy.coordinates import SkyCoord
-                import astropy.units as u
-                try:
-                    c = SkyCoord(f"{ra_str} {dec_str}")
-                    manual_coord = (c.ra.deg, c.dec.deg)
-                except Exception as e:
-                    messagebox.showerror("Coordinate Error", f"Invalid manual coordinates format.\n{e}")
-                    diff_status_var.set("Error: Invalid manual coordinates.")
-                    return
-            elif ref_mode_var.get() == "name":
-                star_name = star_name_var.get().strip()
-                if not star_name:
-                    messagebox.showerror("Name Error", "Please enter a star name.")
-                    diff_status_var.set("Error: Empty star name.")
-                    return
-                from astropy.coordinates import SkyCoord
-                from astropy.coordinates.name_resolve import NameResolveError
-                diff_status_var.set(f"Resolving '{star_name}' (local GCVS list, else Simbad)...")
-                root.update_idletasks()
-                try:
-                    c = _resolve_name(star_name)
-                    manual_coord = (c.ra.deg, c.dec.deg)
-                    print(f"Resolved '{star_name}' to RA: {c.ra.deg:.5f}, Dec: {c.dec.deg:.5f}")
-                except NameResolveError:
-                    # Fallback to local catalog
-                    try:
-                        from python.calibration import read_reference_catalog
-                        cat_file = vars_dict["reference_catalog"][0].get()
-                        if os.path.exists(cat_file):
-                            ref_stars = read_reference_catalog(cat_file)
-                            for s in ref_stars:
-                                if str(s.get('id', '')).upper() == star_name.upper():
-                                    manual_coord = (s['ra_deg'], s['dec_deg'])
-                                    print(f"Resolved '{star_name}' to RA: {manual_coord[0]:.5f}, Dec: {manual_coord[1]:.5f} from local catalog.")
-                                    break
-                    except Exception:
-                        pass
-                    
-                    if manual_coord is None:
-                        messagebox.showerror("Resolution Error", f"Could not resolve name '{star_name}' via the local GCVS list, Simbad or the local AAVSO catalogue.\n\nNote: Make sure your AAVSO CSV is loaded in the Analysis tab if you are using AUIDs like 000-BJS-555.")
-                        diff_status_var.set(f"Error: Could not resolve '{star_name}'.")
-                        return
-                except Exception as e:
-                    messagebox.showerror("Resolution Error", f"Error looking up '{star_name}':\n{e}")
-                    diff_status_var.set("Error during name resolution.")
-                    return
-            
-            manual_target_coord = None
-            target_mode = target_mode_var.get()
-            if target_mode == "manual":
-                ra_str = f"{target_ra_h_var.get()}h{target_ra_m_var.get()}m{target_ra_s_var.get()}s"
-                dec_str = f"{target_dec_d_var.get()}d{target_dec_m_var.get()}m{target_dec_s_var.get()}s"
-                try:
-                    c = SkyCoord(f"{ra_str} {dec_str}")
-                    manual_target_coord = (c.ra.deg, c.dec.deg)
-                except Exception as e:
-                    messagebox.showerror("Coordinate Error", f"Invalid manual target coordinates format.\n{e}")
-                    diff_status_var.set("Error: Invalid target coordinates.")
-                    return
-            elif target_mode == "name":
-                star_name = target_name_var.get().strip()
-                if not star_name:
-                    messagebox.showerror("Name Error", "Please enter a target star name.")
-                    diff_status_var.set("Error: Empty target star name.")
-                    return
-                from astropy.coordinates import SkyCoord
-                from astropy.coordinates.name_resolve import NameResolveError
-                diff_status_var.set(f"Resolving '{star_name}' (local GCVS list, else Simbad)...")
-                root.update_idletasks()
-                try:
-                    c = _resolve_name(star_name)
-                    manual_target_coord = (c.ra.deg, c.dec.deg)
-                    print(f"Resolved target '{star_name}' to RA: {c.ra.deg:.5f}, Dec: {c.dec.deg:.5f}")
-                except NameResolveError:
-                    # Fallback to local catalog
-                    try:
-                        from python.calibration import read_reference_catalog
-                        cat_file = vars_dict["reference_catalog"][0].get()
-                        if os.path.exists(cat_file):
-                            ref_stars = read_reference_catalog(cat_file)
-                            for s in ref_stars:
-                                if str(s.get('id', '')).upper() == star_name.upper():
-                                    manual_target_coord = (s['ra_deg'], s['dec_deg'])
-                                    print(f"Resolved target '{star_name}' to RA: {manual_target_coord[0]:.5f}, Dec: {manual_target_coord[1]:.5f} from local catalog.")
-                                    break
-                    except Exception:
-                        pass
-                        
-                    if manual_target_coord is None:
-                        messagebox.showerror("Resolution Error", f"Could not resolve target name '{star_name}' via the local GCVS list, Simbad or the local AAVSO catalogue.\n\nNote: Make sure your AAVSO CSV is loaded in the Analysis tab if you are using AUIDs like 000-BJS-555.")
-                        diff_status_var.set(f"Error: Could not resolve target '{star_name}'.")
-                        return
-                except Exception as e:
-                    messagebox.showerror("Resolution Error", f"Error looking up target '{star_name}':\n{e}")
-                    diff_status_var.set("Error during target name resolution.")
-                    return
+            # v5.27: reference star and target through one function (the two copies of 45 lines
+            # each also made SkyCoord a local name of on_run_diff - a manual target without a
+            # named/manual reference star then failed with UnboundLocalError)
+            ok_, manual_coord = _diff_position(ref_mode_var.get(), (ra_h_var, ra_m_var, ra_s_var, dec_d_var, dec_m_var, dec_s_var),
+                                               star_name_var, "")
+            if not ok_:
+                return
+            ok_, manual_target_coord = _diff_position(target_mode_var.get(),
+                                                      (target_ra_h_var, target_ra_m_var, target_ra_s_var,
+                                                       target_dec_d_var, target_dec_m_var, target_dec_s_var),
+                                                      target_name_var, "target ")
+            if not ok_:
+                return
 
             # v4.16: optional check star (name or "RA Dec")
             check_coord = None
             chk_txt = diff_check_var.get().strip()
             if chk_txt:
-                from astropy.coordinates import SkyCoord
                 try:
                     parts = chk_txt.replace(',', ' ').split()
                     if len(parts) == 2:
@@ -2281,7 +2079,7 @@ def run_config_gui(pipeline_callback=None):
                 Tbv=diff_tbv_var.get(), Tb_bv=diff_tbbv_var.get(), Tv_bv=diff_tvbv_var.get(),
                 radius_arcmin=get_catalog_radius(),
                 manual_ref_coord=manual_coord,
-                target_mode=target_mode,
+                target_mode=target_mode_var.get(),
                 manual_target_coord=manual_target_coord,
             )
         except Exception as e:
@@ -2586,7 +2384,7 @@ def run_config_gui(pipeline_callback=None):
         # files - i.e. usually the whole list - were removed first).
         selected = list(tree.selection())
         if not selected:
-            selected = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
+            selected = checked_iids()
             if not selected: return
             if not messagebox.askyesno("Remove Files", f"No rows are highlighted.\n\nRemove all {len(selected)} CHECKED file(s) from the list?"):
                 return
@@ -3913,7 +3711,7 @@ def run_config_gui(pipeline_callback=None):
     vars_dict['cal_after_load'] = lambda: (cal_sync(), cal_show_masters())
 
     def on_run_calibration():
-        selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
+        selected_iids = checked_iids()
         if not selected_iids:
             messagebox.showwarning("No Selection", "Please check at least one FITS file in the File Manager.")
             return
@@ -3947,7 +3745,7 @@ def run_config_gui(pipeline_callback=None):
 
     def on_check_calibration():
         """Show which masters would be used for the checked frames."""
-        selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
+        selected_iids = checked_iids()
         if not selected_iids:
             messagebox.showwarning("No Selection", "Please check at least one FITS file in the File Manager."); return
         cal_sync()
@@ -4084,7 +3882,7 @@ def run_config_gui(pipeline_callback=None):
     plate_status_label.pack(pady=5, fill="x")
 
     def on_run_plate_solve():
-        selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
+        selected_iids = checked_iids()
         if not selected_iids:
             messagebox.showwarning("No Selection", "Please check at least one FITS file in the File Manager.")
             return
@@ -4269,7 +4067,7 @@ def run_config_gui(pipeline_callback=None):
         messagebox.showinfo("About OSC Channel Splitter", info_text)
 
     def on_run_osc_split():
-        selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
+        selected_iids = checked_iids()
         if not selected_iids:
             messagebox.showwarning("No Selection", "Please check at least one FITS file in the File Manager.")
             return
@@ -4479,7 +4277,7 @@ def run_config_gui(pipeline_callback=None):
     color_coeff_toolbar.update()
 
     def get_checked_b_v_counts():
-        selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
+        selected_iids = checked_iids()
         b_count = 0
         v_count = 0
         
@@ -4653,42 +4451,61 @@ def run_config_gui(pipeline_callback=None):
     name_resolve_status_label = SelectableLabel(lf_ref, textvariable=name_resolve_status_var)
     name_resolve_status_label.grid(row=2, column=3, columnspan=4, sticky=tk.W, padx=5)
 
-    def check_star_name(*args):
-        if ref_mode_var.get() != "name": return
-        star_name = star_name_var.get().strip()
-        if not star_name:
-            name_resolve_status_var.set("Please enter a name.")
-            return
-        name_resolve_status_var.set("Resolving...")
-        root.update_idletasks()
-        
-        def resolve_thread():
-            from astropy.coordinates import SkyCoord
-            from python.calibration import resolve_auid
-            c = None
-            src = ''
-            try:
-                c = _resolve_name(star_name)
-                from python.names import LAST_SOURCE as _ls
-                src = _ls['source']
-            except Exception:
-                pass
-                
-            if not c:
-                res = resolve_auid(star_name, verbose=False)
-                if res:
-                    c = SkyCoord(ra=res['ra']*u.deg, dec=res['dec']*u.deg)
-                    src = 'AAVSO VSX'
-            
-            if c:
-                ra_hms = c.ra.to_string(unit='hour', sep='hms', precision=1)
-                dec_dms = c.dec.to_string(unit='degree', sep='dms', precision=1)
-                root.after(0, lambda: name_resolve_status_var.set(f"Found ({src}): {ra_hms}, {dec_dms}"))
-            else:
-                root.after(0, lambda: name_resolve_status_var.set("Not found in the local GCVS list, Simbad or VSX."))
-        
-        import threading
-        threading.Thread(target=resolve_thread, daemon=True).start()
+    def _name_checker(mode_var, name_var, status_var):
+        """v5.27: 'Check' button of a star-name field (reference star and target had the same 35 lines):
+        resolve the name in a thread (local GCVS list / SIMBAD, then AAVSO VSX) and show the position."""
+        def check(*args):
+            if mode_var.get() != "name":
+                return
+            star_name = name_var.get().strip()
+            if not star_name:
+                status_var.set("Please enter a name.")
+                return
+            status_var.set("Resolving...")
+
+            def resolve_thread():
+                from astropy.coordinates import SkyCoord
+                from python.calibration import resolve_auid
+                c = None
+                src = ''
+                try:
+                    c = _resolve_name(star_name)
+                    from python.names import LAST_SOURCE as _ls
+                    src = _ls['source']
+                except Exception:
+                    pass
+                if not c:
+                    res = resolve_auid(star_name, verbose=False)
+                    if res:
+                        c = SkyCoord(ra=res['ra']*u.deg, dec=res['dec']*u.deg)
+                        src = 'AAVSO VSX'
+                if c:
+                    ra_hms = c.ra.to_string(unit='hour', sep='hms', precision=1)
+                    dec_dms = c.dec.to_string(unit='degree', sep='dms', precision=1)
+                    _later(status_var.set, f"Found ({src}): {ra_hms}, {dec_dms}")
+                else:
+                    _later(status_var.set, "Not found in the local GCVS list, Simbad or VSX.")
+
+            threading.Thread(target=resolve_thread, daemon=True).start()
+        return check
+
+    def _radec_boxes(parent, key_prefix, row):
+        """v5.27: RA h m s / Dec d m s entry boxes in rows row and row+1 of parent, saved in vars_dict as
+        <key_prefix>_ra_h ... <key_prefix>_dec_s (reference star and target had the same 30 lines).
+        Returns the six StringVars."""
+        out = []
+        for r_, lab_, parts in ((row, "RA:", (("ra_h", "14", 4, "h"), ("ra_m", "34", 4, "m"), ("ra_s", "00.00", 6, "s"))),
+                                (row + 1, "Dec:", (("dec_d", "+43", 4, "d"), ("dec_m", "30", 4, "m"), ("dec_s", "00.0", 6, "s")))):
+            tk.Label(parent, text=lab_).grid(row=r_, column=0, sticky=tk.E, padx=(10, 2), pady=5)
+            for k_, (name_, default_, width_, unit_) in enumerate(parts):
+                v_ = tk.StringVar(value=default_)
+                vars_dict[f"{key_prefix}_{name_}"] = (v_, str)
+                ttk.Entry(parent, textvariable=v_, width=width_).grid(row=r_, column=1 + 2 * k_, sticky=tk.W, padx=2)
+                tk.Label(parent, text=unit_).grid(row=r_, column=2 + 2 * k_, sticky=tk.W, padx=0)
+                out.append(v_)
+        return out
+
+    check_star_name = _name_checker(ref_mode_var, star_name_var, name_resolve_status_var)
 
     check_name_btn = ttk.Button(lf_ref, text="Check", command=check_star_name, width=8)
     check_name_btn.grid(row=2, column=2, sticky=tk.W, padx=2)
@@ -4696,35 +4513,7 @@ def run_config_gui(pipeline_callback=None):
 
     ttk.Radiobutton(lf_ref, text="Manual Coordinates", variable=ref_mode_var, value="manual").grid(row=3, column=0, columnspan=4, sticky=tk.W, padx=10, pady=5)
     
-    # RA boxes
-    tk.Label(lf_ref, text="RA:").grid(row=4, column=0, sticky=tk.E, padx=(10, 2), pady=5)
-    ra_h_var = tk.StringVar(value="14")
-    vars_dict["ref_ra_h"] = (ra_h_var, str)
-    ttk.Entry(lf_ref, textvariable=ra_h_var, width=4).grid(row=4, column=1, sticky=tk.W, padx=2)
-    tk.Label(lf_ref, text="h").grid(row=4, column=2, sticky=tk.W, padx=0)
-    ra_m_var = tk.StringVar(value="34")
-    vars_dict["ref_ra_m"] = (ra_m_var, str)
-    ttk.Entry(lf_ref, textvariable=ra_m_var, width=4).grid(row=4, column=3, sticky=tk.W, padx=2)
-    tk.Label(lf_ref, text="m").grid(row=4, column=4, sticky=tk.W, padx=0)
-    ra_s_var = tk.StringVar(value="00.00")
-    vars_dict["ref_ra_s"] = (ra_s_var, str)
-    ttk.Entry(lf_ref, textvariable=ra_s_var, width=6).grid(row=4, column=5, sticky=tk.W, padx=2)
-    tk.Label(lf_ref, text="s").grid(row=4, column=6, sticky=tk.W, padx=0)
-    
-    # Dec boxes
-    tk.Label(lf_ref, text="Dec:").grid(row=5, column=0, sticky=tk.E, padx=(10, 2), pady=5)
-    dec_d_var = tk.StringVar(value="+43")
-    vars_dict["ref_dec_d"] = (dec_d_var, str)
-    ttk.Entry(lf_ref, textvariable=dec_d_var, width=4).grid(row=5, column=1, sticky=tk.W, padx=2)
-    tk.Label(lf_ref, text="d").grid(row=5, column=2, sticky=tk.W, padx=0)
-    dec_m_var = tk.StringVar(value="30")
-    vars_dict["ref_dec_m"] = (dec_m_var, str)
-    ttk.Entry(lf_ref, textvariable=dec_m_var, width=4).grid(row=5, column=3, sticky=tk.W, padx=2)
-    tk.Label(lf_ref, text="m").grid(row=5, column=4, sticky=tk.W, padx=0)
-    dec_s_var = tk.StringVar(value="00.0")
-    vars_dict["ref_dec_s"] = (dec_s_var, str)
-    ttk.Entry(lf_ref, textvariable=dec_s_var, width=6).grid(row=5, column=5, sticky=tk.W, padx=2)
-    tk.Label(lf_ref, text="s").grid(row=5, column=6, sticky=tk.W, padx=0)
+    ra_h_var, ra_m_var, ra_s_var, dec_d_var, dec_m_var, dec_s_var = _radec_boxes(lf_ref, "ref", 4)
 
     # v4.16: ensemble selection and optional check star
     tk.Label(lf_ref, text="Min SNR (comp stars):").grid(row=6, column=0, sticky=tk.E, padx=(10, 2), pady=5)
@@ -4772,42 +4561,7 @@ def run_config_gui(pipeline_callback=None):
     target_resolve_status_label = SelectableLabel(lf_target, textvariable=target_resolve_status_var)
     target_resolve_status_label.grid(row=2, column=3, columnspan=4, sticky=tk.W, padx=5)
 
-    def check_target_name(*args):
-        if target_mode_var.get() != "name": return
-        star_name = target_name_var.get().strip()
-        if not star_name:
-            target_resolve_status_var.set("Please enter a name.")
-            return
-        target_resolve_status_var.set("Resolving...")
-        root.update_idletasks()
-        
-        def resolve_thread():
-            from astropy.coordinates import SkyCoord
-            from python.calibration import resolve_auid
-            c = None
-            src = ''
-            try:
-                c = _resolve_name(star_name)
-                from python.names import LAST_SOURCE as _ls
-                src = _ls['source']
-            except Exception:
-                pass
-                
-            if not c:
-                res = resolve_auid(star_name, verbose=False)
-                if res:
-                    c = SkyCoord(ra=res['ra']*u.deg, dec=res['dec']*u.deg)
-                    src = 'AAVSO VSX'
-            
-            if c:
-                ra_hms = c.ra.to_string(unit='hour', sep='hms', precision=1)
-                dec_dms = c.dec.to_string(unit='degree', sep='dms', precision=1)
-                root.after(0, lambda: target_resolve_status_var.set(f"Found ({src}): {ra_hms}, {dec_dms}"))
-            else:
-                root.after(0, lambda: target_resolve_status_var.set("Not found in the local GCVS list, Simbad or VSX."))
-        
-        import threading
-        threading.Thread(target=resolve_thread, daemon=True).start()
+    check_target_name = _name_checker(target_mode_var, target_name_var, target_resolve_status_var)
 
     check_target_btn = ttk.Button(lf_target, text="Check", command=check_target_name, width=8)
     check_target_btn.grid(row=2, column=2, sticky=tk.W, padx=2)
@@ -4815,34 +4569,9 @@ def run_config_gui(pipeline_callback=None):
 
     ttk.Radiobutton(lf_target, text="Manual Coordinates", variable=target_mode_var, value="manual").grid(row=3, column=0, columnspan=4, sticky=tk.W, padx=10, pady=5)
     
-    # RA boxes
-    tk.Label(lf_target, text="RA:").grid(row=4, column=0, sticky=tk.E, padx=(10, 2), pady=5)
-    target_ra_h_var = tk.StringVar(value="14")
-    ttk.Entry(lf_target, textvariable=target_ra_h_var, width=4).grid(row=4, column=1, sticky=tk.W, padx=2)
-    tk.Label(lf_target, text="h").grid(row=4, column=2, sticky=tk.W, padx=0)
-    target_ra_m_var = tk.StringVar(value="34")
-    ttk.Entry(lf_target, textvariable=target_ra_m_var, width=4).grid(row=4, column=3, sticky=tk.W, padx=2)
-    tk.Label(lf_target, text="m").grid(row=4, column=4, sticky=tk.W, padx=0)
-    target_ra_s_var = tk.StringVar(value="00.00")
-    ttk.Entry(lf_target, textvariable=target_ra_s_var, width=6).grid(row=4, column=5, sticky=tk.W, padx=2)
-    tk.Label(lf_target, text="s").grid(row=4, column=6, sticky=tk.W, padx=0)
-    
-    # Dec boxes
-    tk.Label(lf_target, text="Dec:").grid(row=5, column=0, sticky=tk.E, padx=(10, 2), pady=5)
-    target_dec_d_var = tk.StringVar(value="+43")
-    ttk.Entry(lf_target, textvariable=target_dec_d_var, width=4).grid(row=5, column=1, sticky=tk.W, padx=2)
-    tk.Label(lf_target, text="d").grid(row=5, column=2, sticky=tk.W, padx=0)
-    target_dec_m_var = tk.StringVar(value="30")
-    ttk.Entry(lf_target, textvariable=target_dec_m_var, width=4).grid(row=5, column=3, sticky=tk.W, padx=2)
-    tk.Label(lf_target, text="m").grid(row=5, column=4, sticky=tk.W, padx=0)
-    target_dec_s_var = tk.StringVar(value="00.0")
-    # v5.23: saved with the session like the reference-star coordinates (were lost on restart)
-    for _k, _v in (("target_ra_h", target_ra_h_var), ("target_ra_m", target_ra_m_var), ("target_ra_s", target_ra_s_var),
-                   ("target_dec_d", target_dec_d_var), ("target_dec_m", target_dec_m_var), ("target_dec_s", target_dec_s_var)):
-        vars_dict[_k] = (_v, str)
-    ttk.Entry(lf_target, textvariable=target_dec_s_var, width=6).grid(row=5, column=5, sticky=tk.W, padx=2)
-    tk.Label(lf_target, text="s").grid(row=5, column=6, sticky=tk.W, padx=0)
-    
+    (target_ra_h_var, target_ra_m_var, target_ra_s_var,
+     target_dec_d_var, target_dec_m_var, target_dec_s_var) = _radec_boxes(lf_target, "target", 4)
+
     def toggle_target_entries(*args):
         mode = target_mode_var.get()
         name_state = tk.NORMAL if mode == "name" else tk.DISABLED
@@ -6574,23 +6303,11 @@ def run_config_gui(pipeline_callback=None):
 
     def run_faint_target(files, tar_c, resolved_ensemble, check_star_data, lc_mode, flux_per_second,
                          stack_mode, sky_factor, update_prog):
-        from python.faint_target import measure_frames, groups_consecutive
+        from python.faint_target import groups_consecutive
         prm = _faint_params()
-        nb_mode_, nb_field_ = _ts_neighbour_opts(tar_c.ra.deg, tar_c.dec.deg, list(resolved_ensemble) + [check_star_data])
-        frames, info = measure_frames(
-            files, {'ra': tar_c.ra.deg, 'dec': tar_c.dec.deg}, resolved_ensemble, check_star_data,
-            neighbour_mode=nb_mode_, field=nb_field_,
-            aperture_radius=float(vars_dict["aperture_radius"][0].get()),
-            annulus_inner=float(vars_dict["annulus_inner"][0].get()),
-            annulus_outer=float(vars_dict["annulus_outer"][0].get()),
-            fwhm_factor=prm['fwhm_factor'],
-            annulus_inner_gap=float(vars_dict["annulus_inner_gap"][0].get()),
-            annulus_width=float(vars_dict["annulus_width"][0].get()),
-            gain=float(vars_dict["ccd_gain"][0].get()), stack_mode=stack_mode, sky_noise_factor=sky_factor,
-            max_shift=float(vars_dict['centroid_tracking_shift'][0].get()) if 'centroid_tracking_shift' in vars_dict else 4.0,
-            initial_radius=float(vars_dict['centroid_initial_radius'][0].get()) if 'centroid_initial_radius' in vars_dict else 15.0,
-            site_lat=ts_lat_var.get(), site_long=ts_lon_var.get(),
-            cancel_event=cancel_event, update_progress=update_prog)
+        # v5.27: the same measurement as the on-demand fixed-position runs (the call was written out twice)
+        frames, info = _measure_forced(files, tar_c.ra.deg, tar_c.dec.deg, resolved_ensemble, check_star_data,
+                                       stack_mode, sky_factor, update_prog=update_prog)
         if not frames:
             return None, "No frame could be measured (WCS? target on the images?)", None
         state = {'frames': frames, 'info': info, 'params': prm,
@@ -7068,7 +6785,7 @@ def run_config_gui(pipeline_callback=None):
                 on_done(False)
 
     def _on_run_ts_impl(on_done=None):
-        selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
+        selected_iids = checked_iids()
         if not selected_iids:
             messagebox.showwarning("No Selection", "Please check at least one FITS file in the File Manager.")
             return
@@ -7928,7 +7645,7 @@ def run_config_gui(pipeline_callback=None):
         from astropy.io import fits as dm_fits
         from astropy.wcs import WCS as dm_WCS
         
-        selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
+        selected_iids = checked_iids()
         if not selected_iids:
             messagebox.showerror("No Files", "Please select at least one FITS file in the File Manager.")
             return
@@ -8056,74 +7773,10 @@ def run_config_gui(pipeline_callback=None):
                 def update_ui():
                     dm_tree.final_stats = final_stats
                     
-                    # Reset sorting column text highlights (removing / adding arrows)
-                    col_headers = {
-                        "ID": "ID",
-                        "RA (hms)": "RA (hms)",
-                        "Dec (dms)": "Dec (dms)",
-                        "RA (deg)": "RA (deg)",
-                        "Dec (deg)": "Dec (deg)",
-                        "Mean Mag": "Mean Mag",
-                        "RMS": "RMS",
-                        "Excess": "Excess RMS",
-                        "Valid": "Valid",
-                        "Flag": "Flag",
-                        "VSX Name": "VSX Name",
-                        "VSX Type": "VSX Type",
-                        "Catalog ID": "Catalog ID"
-                    }
-                    for c_id, base_text in col_headers.items():
-                        if c_id == dm_tree.sort_col:
-                            arrow = " ▼" if dm_tree.sort_desc else " ▲"
-                            dm_tree.heading(c_id, text=base_text + arrow)
-                        else:
-                            dm_tree.heading(c_id, text=base_text)
-                            
+                    set_dm_headings(dm_tree.sort_col)      # sort arrows (v5.27: shared function)
                     populate_dm_tree()
-                    
-                    dm_fig.clear()
-                    ax = dm_fig.add_subplot(111)
-                    dm_tree.ax = ax  # Store active axis reference
-                    dm_tree.highlight_artists = []  # Clear highlights
-                    
-                    mags = np.array([s['mean_mag'] for s in final_stats])
-                    rms = np.array([s['rms'] for s in final_stats])
-                    
-                    stable_stars_list = [s for s in final_stats if not s.get('is_suspect') and not s.get('is_noisy')]
-                    suspect_stars_list = [s for s in final_stats if s.get('is_suspect')]
-                    noisy_stars_list = [s for s in final_stats if s.get('is_noisy')]
-                    
-                    mags_stable = np.array([s['mean_mag'] for s in stable_stars_list])
-                    rms_stable = np.array([s['rms'] for s in stable_stars_list])
-                    
-                    mags_sus = np.array([s['mean_mag'] for s in suspect_stars_list])
-                    rms_sus = np.array([s['rms'] for s in suspect_stars_list])
-                    
-                    mags_noisy = np.array([s['mean_mag'] for s in noisy_stars_list])
-                    rms_noisy = np.array([s['rms'] for s in noisy_stars_list])
-                    
-                    # Task 4: Added picker=5 to enable clicks on points
-                    sc_stable = ax.scatter(mags_stable, rms_stable, c='blue', alpha=0.5, s=10, label='Stable', picker=5)
-                    sc_suspect = ax.scatter(mags_sus, rms_sus, c='red', alpha=0.9, s=40, label='Suspect', marker='*', picker=5)
-                    sc_noisy = ax.scatter(mags_noisy, rms_noisy, c='#ff9100', alpha=0.8, s=30, label='Noisy (outliers)', marker='^', picker=5)
-                    
-                    # Task 4: Store lists on collections to map indexes back to stars
-                    sc_stable.star_list = stable_stars_list
-                    sc_suspect.star_list = suspect_stars_list
-                    sc_noisy.star_list = noisy_stars_list
-                    
-                    if exp_func:
-                        x_curve = np.linspace(np.min(mags), np.max(mags), 100)
-                        y_curve = exp_func(x_curve)
-                        ax.plot(x_curve, y_curve, c='green', lw=2, label='Expected Noise Floor')
-                        
-                    ax.set_xlabel("Mean Instrumental Mag")
-                    ax.set_ylabel("RMS (std dev)")
-                    ax.set_title("Stellar Variability Diagram")
-                    ax.legend()
-                    if not ax.xaxis_inverted():
-                        ax.invert_xaxis()
-                    dm_canvas.draw()
+                    dm_tree.exp_func = exp_func
+                    stable_stars_list, suspect_stars_list, noisy_stars_list = draw_dm_scatter()
                     
                     # Update summary statistics banner
                     n_suspects = len(suspect_stars_list)
@@ -8131,7 +7784,7 @@ def run_config_gui(pipeline_callback=None):
                     n_total = len(final_stats)
                     n_known = sum(1 for s in final_stats if s.get('is_suspect') and s.get('vsx_name'))
                     n_new = max(0, n_suspects - n_known)
-                    med_rms = float(np.median(rms))
+                    med_rms = float(np.median([s_["rms"] for s_ in final_stats]))
                     
                     dm_summary_labels["total_stars"].config(text=str(n_total))
                     dm_summary_labels["total_suspects"].config(text=str(n_suspects), fg="#d32f2f" if n_suspects > 0 else "#1a3a5f")
@@ -8328,32 +7981,8 @@ def run_config_gui(pipeline_callback=None):
     export_all_btn.pack(side=tk.LEFT, padx=10)
 
     def show_dm_help():
-        pop = tk.Toplevel(root)
-        pop.title("About Data Mining (Variable Star Discovery)")
-        pop.geometry("650x550")
-        pop.resizable(False, False)
-        pop.transient(root)
-        pop.configure(bg="white")
-        
-        pop.update_idletasks()
-        rx, ry = root.winfo_x(), root.winfo_y()
-        rw, rh = root.winfo_width(), root.winfo_height()
-        px = rx + (rw - 650) // 2
-        py = ry + (rh - 550) // 2
-        pop.geometry(f"+{px}+{py}")
-        
-        header = tk.Frame(pop, bg="#1a3a5f", pady=15)
-        header.pack(fill="x", side=tk.TOP)
-        tk.Label(header, text=f"{get_icon('🚀', '')}  Data Mining & Discovery".strip(), font=("Segoe UI", 13, "bold"), fg="white", bg="#1a3a5f").pack()
-        
-        content_frame = tk.Frame(pop, bg="white", padx=20, pady=15)
-        content_frame.pack(fill="both", expand=True)
-        
-        info_box = scrolledtext.ScrolledText(content_frame, font=("Segoe UI", 9), bg="white", fg="#333333", relief="flat", wrap=tk.WORD)
-        info_box.pack(fill="both", expand=True)
-        
-        details = (
-            "WHAT DATA MINING DOES:\n"
+        _info_popup("About Data Mining (Variable Star Discovery)", f"{get_icon('🚀', '')}  Data Mining & Discovery".strip(),
+                    "WHAT DATA MINING DOES:\n"
             "----------------------------\n"
             "This tool automatically scans your entire FITS sequence to discover unknown variable stars! It operates without requiring any prior knowledge of targets or reference stars.\n\n"
             "HOW IT WORKS:\n"
@@ -8373,15 +8002,8 @@ def run_config_gui(pipeline_callback=None):
             "- Row Coloring: Suspects passing the threshold are highlighted in red. 'Borderline' candidates (high excess scatter but not meeting full threshold criteria) are highlighted in amber for manual review.\n"
             "- Right-Click Context Menu: Right-click any suspect to copy its RA/Dec, send it to the Time-Series/Light Curves tab, or copy the row data as CSV.\n"
             "- Variability Diagram: Stable stars are plotted as small blue dots. The green line represents the expected noise floor. Discovered Suspects are highlighted as large red stars.\n"
-            "- Exporting: Use 'Export All Results' to output coordinates and photometry stats for every single tracked star in the field (both stable and variable) to a CSV for external analysis.\n"
-        )
-        info_box.insert(tk.END, details)
-        info_box.config(state=tk.DISABLED)
-        
-        btn_close = tk.Button(content_frame, text="Got it!", command=pop.destroy, 
-                              bg="#2e7d32", fg="white", font=("Segoe UI", 10, "bold"), 
-                              relief="flat", width=15, pady=8)
-        btn_close.pack(pady=(15, 0))
+            "- Exporting: Use 'Export All Results' to output coordinates and photometry stats for every single tracked star in the field (both stable and variable) to a CSV for external analysis.\n",
+                    size=(650, 550))
     
     tk.Button(dm_btn_frame, text="❓ What does this do?", command=show_dm_help, bg="#f0f2f5", fg="#00796b", font=("Arial", 9, "bold"), pady=10, padx=15).pack(side=tk.LEFT, padx=10)
 
@@ -8506,30 +8128,56 @@ def run_config_gui(pipeline_callback=None):
             dm_tree.sort_col = col
             dm_tree.sort_desc = False
             
-        col_headers = {
-            "ID": "ID",
-            "RA (hms)": "RA (hms)",
-            "Dec (dms)": "Dec (dms)",
-            "RA (deg)": "RA (deg)",
-            "Dec (deg)": "Dec (deg)",
-            "Mean Mag": "Mean Mag",
-            "RMS": "RMS",
-            "Excess": "Excess RMS",
-            "Valid": "Valid",
-            "Flag": "Flag",
-            "VSX Name": "VSX Name",
-            "VSX Type": "VSX Type",
-            "Catalog ID": "Catalog ID"
-        }
-        for c_id, base_text in col_headers.items():
-            if c_id == col:
-                arrow = " ▼" if dm_tree.sort_desc else " ▲"
-                dm_tree.heading(c_id, text=base_text + arrow)
-            else:
-                dm_tree.heading(c_id, text=base_text)
+        set_dm_headings(col)
                 
         populate_dm_tree()
         
+    _DM_HEADINGS = {"ID": "ID", "RA (hms)": "RA (hms)", "Dec (dms)": "Dec (dms)", "RA (deg)": "RA (deg)",
+                    "Dec (deg)": "Dec (deg)", "Mean Mag": "Mean Mag", "RMS": "RMS", "Excess": "Excess RMS",
+                    "Valid": "Valid", "Flag": "Flag", "VSX Name": "VSX Name", "VSX Type": "VSX Type",
+                    "Catalog ID": "Catalog ID"}
+
+    def set_dm_headings(sort_col):
+        """v5.27: column headings of the Data Mining table with the sort arrow (was written out twice)."""
+        for c_id, base_text in _DM_HEADINGS.items():
+            if c_id == sort_col:
+                dm_tree.heading(c_id, text=base_text + (" ▼" if dm_tree.sort_desc else " ▲"))
+            else:
+                dm_tree.heading(c_id, text=base_text)
+
+    def draw_dm_scatter():
+        """v5.27: the RMS-magnitude diagram of Data Mining (was written out twice; after 'remove suspect'
+        the expected-noise curve was lost - it is now kept in dm_tree.exp_func). New axes, points
+        clickable (star_list on each collection). Returns (stable, suspect, noisy) star lists."""
+        final_stats = dm_tree.final_stats
+        dm_fig.clear()
+        ax = dm_fig.add_subplot(111)
+        dm_tree.ax = ax
+        dm_tree.highlight_artists = []
+        groups = ([s for s in final_stats if not s.get('is_suspect') and not s.get('is_noisy')],
+                  [s for s in final_stats if s.get('is_suspect')],
+                  [s for s in final_stats if s.get('is_noisy')])
+        styles = (dict(c='blue', alpha=0.5, s=10, label='Stable'),
+                  dict(c='red', alpha=0.9, s=40, label='Suspect', marker='*'),
+                  dict(c='#ff9100', alpha=0.8, s=30, label='Noisy (outliers)', marker='^'))
+        for lst, st in zip(groups, styles):
+            sc = ax.scatter(np.array([s['mean_mag'] for s in lst]), np.array([s['rms'] for s in lst]),
+                            picker=5, **st)
+            sc.star_list = lst
+        exp_func = getattr(dm_tree, 'exp_func', None)
+        if exp_func and final_stats:
+            mags = np.array([s['mean_mag'] for s in final_stats])
+            x_curve = np.linspace(np.min(mags), np.max(mags), 100)
+            ax.plot(x_curve, exp_func(x_curve), c='green', lw=2, label='Expected Noise Floor')
+        ax.set_xlabel("Mean Instrumental Mag")
+        ax.set_ylabel("RMS (std dev)")
+        ax.set_title("Stellar Variability Diagram")
+        ax.legend()
+        if not ax.xaxis_inverted():
+            ax.invert_xaxis()
+        dm_canvas.draw()
+        return groups
+
     # Task 3: Draw a bright yellow halo and label over selected star in plot
     def highlight_star_in_plot(star):
         if not hasattr(dm_tree, 'ax') or not dm_tree.ax:
@@ -8661,7 +8309,7 @@ def run_config_gui(pipeline_callback=None):
         menu.add_command(label="Send to Light Curves", command=local_send_to_lc)
         
         def open_in_viewer():
-            selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
+            selected_iids = checked_iids()
             if not selected_iids:
                 messagebox.showwarning("No Selection", "Please check a FITS file in the File Manager to view it.")
                 return
@@ -8724,41 +8372,8 @@ def run_config_gui(pipeline_callback=None):
                 
                 # Refresh plot and banner
                 if not hasattr(dm_tree, 'ax') or not dm_tree.ax: return
-                ax = dm_tree.ax
-                ax.clear()
-                dm_tree.highlight_artists = []
-                
                 final_stats = dm_tree.final_stats
-                stable_stars_list = [s for s in final_stats if not s.get('is_suspect') and not s.get('is_noisy')]
-                suspect_stars_list = [s for s in final_stats if s.get('is_suspect')]
-                noisy_stars_list = [s for s in final_stats if s.get('is_noisy')]
-                
-                mags_stable = np.array([s['mean_mag'] for s in stable_stars_list])
-                rms_stable = np.array([s['rms'] for s in stable_stars_list])
-                
-                mags_sus = np.array([s['mean_mag'] for s in suspect_stars_list])
-                rms_sus = np.array([s['rms'] for s in suspect_stars_list])
-                
-                mags_noisy = np.array([s['mean_mag'] for s in noisy_stars_list])
-                rms_noisy = np.array([s['rms'] for s in noisy_stars_list])
-                
-                if len(mags_stable) > 0:
-                    sc_stable = ax.scatter(mags_stable, rms_stable, c='blue', alpha=0.5, s=10, label='Stable', picker=5)
-                    sc_stable.star_list = stable_stars_list
-                if len(mags_sus) > 0:
-                    sc_suspect = ax.scatter(mags_sus, rms_sus, c='red', alpha=0.9, s=40, label='Suspect', marker='*', picker=5)
-                    sc_suspect.star_list = suspect_stars_list
-                if len(mags_noisy) > 0:
-                    sc_noisy = ax.scatter(mags_noisy, rms_noisy, c='#ff9100', alpha=0.8, s=30, label='Noisy (outliers)', marker='^', picker=5)
-                    sc_noisy.star_list = noisy_stars_list
-                    
-                ax.set_xlabel("Mean Instrumental Mag")
-                ax.set_ylabel("RMS (std dev)")
-                ax.set_title("Stellar Variability Diagram")
-                ax.legend()
-                if not ax.xaxis_inverted():
-                    ax.invert_xaxis()
-                dm_canvas.draw()
+                stable_stars_list, suspect_stars_list, noisy_stars_list = draw_dm_scatter()
                 
                 # Update summary banner
                 n_suspects = len(suspect_stars_list)
@@ -10051,17 +9666,9 @@ def run_config_gui(pipeline_callback=None):
                 ax.plot(pp, mm, '-', color='red', lw=1.4, zorder=5,
                         label=f"fit (sine + {nh_ - 1} harmonics)" if nh_ > 1 else "fit (sine)")
             elif curve.startswith("Binned"):
-                nb = int(num('bins', 0) or 0)
-                if nb <= 0:
-                    nb = int(max(8, min(50, round(np.sqrt(len(ph)) * 1.5))))
-                edges = np.linspace(0, 1, nb + 1)
-                cen, med = [], []
-                for a_, b_ in zip(edges[:-1], edges[1:]):
-                    m_ = (ph >= a_) & (ph < b_)
-                    if m_.sum() >= 2:
-                        cen.append(0.5 * (a_ + b_)); med.append(np.median(v_[m_]))
-                if cen:
-                    cen = np.array(cen); med = np.array(med)
+                from python.period_analysis import phase_binned
+                cen, med, nb = phase_binned(ph, v_, int(num('bins', 0) or 0))
+                if len(cen):
                     X = np.concatenate([cen + s_ for s_ in shifts]); Y = np.concatenate([med for _ in shifts])
                     o_ = np.argsort(X); X, Y = X[o_], Y[o_]
                     k_ = (X >= x0) & (X <= x1)
@@ -10309,15 +9916,9 @@ def run_config_gui(pipeline_callback=None):
                 elif curve.startswith("Binned"):
                     # v4.23: model-free mean curve (median per phase bin) - shows the real shape
                     # (e.g. the sawtooth of a delta Scuti star) without assuming a sinusoid
-                    nb = int(max(8, min(50, round(np.sqrt(len(ph)) * 1.5))))
-                    edges = np.linspace(0, 1, nb + 1)
-                    cen, med = [], []
-                    for a_, b_ in zip(edges[:-1], edges[1:]):
-                        m_ = (ph >= a_) & (ph < b_)
-                        if m_.sum() >= 2:
-                            cen.append(0.5 * (a_ + b_)); med.append(np.median(yres[m_]))
-                    if cen:
-                        cen = np.array(cen); med = np.array(med)
+                    from python.period_analysis import phase_binned
+                    cen, med, nb = phase_binned(ph, yres)
+                    if len(cen):
                         ax3.plot(np.concatenate([cen, cen + 1]), np.concatenate([med, med]), '-o', ms=3,
                                  color='black', lw=1.2, label=f"median of {nb} phase bins")
                         ax3.legend(fontsize=7, loc='upper right')

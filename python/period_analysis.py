@@ -218,6 +218,23 @@ def false_alarm_probability(ls, power_max, freq):
         return np.nan
 
 
+def phase_binned(ph, y, nb=None):
+    """Model-free mean phase curve: median of y in nb equal phase bins (bins with < 2 points left
+    out); nb default 1.5 sqrt(N) between 8 and 50. Returns (bin centres, medians, nb) - empty
+    arrays if no bin has 2 points. (v5.27: shared by the phase-plot window and the Period Analysis
+    tab, was written out in both.)"""
+    ph = np.asarray(ph, float); y = np.asarray(y, float)
+    if not nb or nb <= 0:
+        nb = int(max(8, min(50, round(np.sqrt(len(ph)) * 1.5))))
+    edges = np.linspace(0, 1, nb + 1)
+    cen, med = [], []
+    for a_, b_ in zip(edges[:-1], edges[1:]):
+        m_ = (ph >= a_) & (ph < b_)
+        if m_.sum() >= 2:
+            cen.append(0.5 * (a_ + b_)); med.append(np.median(y[m_]))
+    return np.array(cen), np.array(med), nb
+
+
 def spectral_window(t, freq):
     """Spectral window |sum exp(2 pi i f t)| / N (1 at f = 0). Peaks show the
     aliases produced by the sampling (e.g. 1 c/d for single-site nightly data; Deeming 1975,
