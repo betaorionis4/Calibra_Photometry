@@ -10,6 +10,7 @@ papers I/II (Greisen & Calabretta 2002, A&A 395, 1061; Calabretta & Greisen 2002
 """
 import subprocess
 import os
+import re
 import time
 from astropy.io import fits
 from astropy.wcs import WCS
@@ -216,8 +217,22 @@ def read_wcs_cards(wcs_file):
     return cards
 
 
+_OLD_WCS = re.compile(r'^(CTYPE|CRVAL|CRPIX|CDELT|CUNIT|CROTA)\d$|^(CD|PC|PV)\d_\d+$|'
+                      r'^(A|B|AP|BP)_(ORDER|\d+_\d+|DMAX)$|^(LONPOLE|LATPOLE|WCSAXES)$')
+
+
 def merge_wcs_cards(header, cards):
-    """Put the solution cards into header (structural keywords left alone)."""
+    """Put the solution cards into header (structural keywords left alone).
+    v5.28: the WCS keywords of an earlier solution (CD/PC matrix, CDELT, CROTA, SIP A_/B_ terms ...)
+    are removed first when the new cards contain a solution. Before, e.g. PC or SIP cards of an
+    older solve stayed next to the new CD matrix, and astropy read a mix of the two solutions."""
+    new_keys = {c.keyword.upper() for c in cards}
+    if 'CRVAL1' in new_keys and ('CD1_1' in new_keys or 'CDELT1' in new_keys or 'PC1_1' in new_keys):
+        for k in [k_ for k_ in list(header.keys()) if _OLD_WCS.match(str(k_).upper())]:
+            try:
+                del header[k]
+            except KeyError:
+                pass
     for c in cards:
         k = c.keyword.upper()
         if k in _STRUCTURAL:

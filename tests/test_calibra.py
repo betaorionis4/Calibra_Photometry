@@ -3628,3 +3628,133 @@ def test_v526_hjd_array_equals_scalar():
     many = get_hjd(None, ras, decs, h)
     one = [get_hjd(None, r, d, h) for r, d in zip(ras, decs)]
     assert np.allclose(many, one, rtol=0, atol=1e-10)
+
+
+# ---------------------------------------------------------------- v5.28 (second code review)
+def test_v528_faint_jd_from_frame_start_time():
+    from astropy.io import fits
+    from python.faint_target import _jd_mid
+    h = fits.Header({'DATE-OBS': '2026-11-01', 'TIME-OBS': '21:36:33', 'EXPTIME': 60.0})
+    jd, ex = _jd_mid(h)
+    assert abs(jd - (2461346.400382 + 30 / 86400)) < 1e-4 and ex == 60.0       # not midnight
+    jd2, _ = _jd_mid(fits.Header({'MJD-OBS': 61345.9, 'EXPTIME': 0.0}))
+    assert abs(jd2 - 2461346.4) < 1e-6                                         # MJD-OBS alone (was NaN)
+    assert np.isnan(_jd_mid(fits.Header({'DATE-OBS': '2026-11-01'}))[0])       # no time of day -> skipped
+
+
+def _ft_frame(t, ft, refs, sat=()):
+    return {'file': f"f{t}", 'jd': 2461000.0 + t, 'hjd': 2461000.0 + t, 'exptime': 60.0, 'airmass': np.nan,
+            'fwhm': 3.0, 'dx': 0.0, 'dy': 0.0, 'n_off_refs': 2, 'check': None,
+            'target': {'flux': ft, 'err': 1.0},
+            'refs': {n: dict({'flux': f, 'err': 1.0}, **({'saturated': True} if n in sat else {}))
+                     for n, f in refs.items()}}
+
+
+def test_v528_faint_relative_missing_and_saturated_reference():
+    from python.faint_target import combine
+    ens = [{'name': 'A', 'ra': 0, 'dec': 0, 'mag_std': 10.0}, {'name': 'B', 'ra': 0, 'dec': 0, 'mag_std': 10.0}]
+    fr = [_ft_frame(0, 1000.0, {'A': 5000.0, 'B': 5000.0}),
+          _ft_frame(1, 1000.0, {'A': 5000.0}),                                   # B off the image
+          _ft_frame(2, 1000.0, {'A': 5000.0, 'B': 4000.0}, sat=('B',))]          # B saturated
+    out = combine(fr, [[0], [1], [2]], 'relative', ens)
+    y = [r['flux'] for r in out]
+    assert np.allclose(y, 0.1, rtol=1e-6)                                      # no jump (was 0.2 / 0.111)
+    assert out[0]['ens_complete'] and not out[1]['ens_complete']
+
+
+def test_v528_saturation_level_summed_stack():
+    from python.time_series import saturation_adu
+    h = {'STACKCNT': 4}
+    assert abs(saturation_adu(h, 'sum') / saturation_adu(h, 'average') - 4.0) < 1e-9
+    assert saturation_adu({'SATURATE': 50000, 'STACKCNT': 4}, 'sum') == 0.95 * 50000
+
+
+def test_v528_multi_target_keeps_caller_dicts(tmp_path):
+    from python.time_series import run_multi_target_photometry
+    ens = [{'name': 'A', 'ra': 10.0, 'dec': 20.0, 'mag_std': 10.0, 'bv_std': 0.5}]
+    chk = {'name': 'K', 'ra': 10.1, 'dec': 20.1, 'mag_std': 11.0}
+    run_multi_target_photometry([], [{'name': 'T', 'ra': 10.05, 'dec': 20.05, 'ensemble': ens, 'check': chk}])
+    assert 'locked' not in ens[0] and 'locked' not in chk and ens[0]['ra'] == 10.0
+
+
+def test_v528_merge_wcs_cards_removes_old_solution():
+    from astropy.io import fits
+    from python.plate_solve import merge_wcs_cards
+    h = fits.Header({'NAXIS': 2, 'CTYPE1': 'RA---TAN-SIP', 'CRVAL1': 1.0, 'PC1_1': 1.0, 'CDELT1': -0.0003,
+                     'A_ORDER': 2, 'A_1_1': 1e-6, 'OBJECT': 'X'})
+    new = [fits.Card('CTYPE1', 'RA---TAN'), fits.Card('CRVAL1', 2.0), fits.Card('CD1_1', -0.0003)]
+    merge_wcs_cards(h, new)
+    assert h['CRVAL1'] == 2.0 and h['CTYPE1'] == 'RA---TAN' and h['OBJECT'] == 'X'
+    assert not any(k in h for k in ('PC1_1', 'CDELT1', 'A_ORDER', 'A_1_1'))
+
+
+def test_v528_number_cells_and_south_auid_regex():
+    import re
+    from python.calibration import _num_or_nan
+    assert _num_or_nan('+0.512 (0.020)') == 0.512 and np.isnan(_num_or_nan('&mdash;'))
+    pat = rf'<td>{re.escape("000-ABC-123")}</td>\s*<td>.*?\[([-+]?[\d.]+)&deg;\]</td>\s*<td>.*?\[([-+]?[\d.]+)&deg;\]</td>'
+    html = "<td>000-ABC-123</td><td>05:00:00 [75.0&deg;]</td><td>-12:30:00 [-12.5&deg;]</td>"
+    m = re.search(pat, html)
+    assert m and float(m.group(2)) == -12.5
+
+
+def test_v528_planner_local_zone_has_dst():
+    import datetime as d
+    from python import planner as P
+    tz = P.get_tz('')
+    w = d.datetime(2027, 1, 15, 22, tzinfo=tz)
+    s = d.datetime(2027, 7, 15, 22, tzinfo=tz)
+    ref_w = d.datetime(2027, 1, 15, 22).astimezone().utcoffset()
+    ref_s = d.datetime(2027, 7, 15, 22).astimezone().utcoffset()
+    assert w.utcoffset() == ref_w and s.utcoffset() == ref_s                   # each date its own offset
+
+
+def test_v528_combine_equal_weight_includes_transparency():
+    from python.cluster_cmd import combine_equal
+    rng = np.random.default_rng(1)
+
+    def frame(scale_flux, noise):
+        stars = []
+        for i in range(60):
+            f = (2000.0 + 400 * i) / scale_flux
+            e = noise * np.sqrt(f)
+            stars.append({'idx': i, 'flux': f + rng.normal(0, e), 'flux_err': e, 'snr': f / e, 'sat': False,
+                          'blend': False, 'ra': 0, 'dec': 0, 'x': 0, 'y': 0, 'r': 3, 'peak': 100.0, 'edge': False})
+        return {'exptime': 60.0, 'apcorr': 0.0, 'stars': stars, 'file': 'x', 'band': 'V', 'airmass': None, 'fwhm': 3.0}
+    f1, f2 = frame(1.0, 1.0), frame(4.0, 1.0)            # frame 2 through cloud: 4x less light, same noise/sqrt(f)
+    out = combine_equal([f1, f2], log=lambda *a: None)
+    i = 5
+    e1 = f1['stars'][i]['flux_err'] / 60.0                 # combine_equal works in flux per second
+    e2_scaled = f2['stars'][i]['flux_err'] / 60.0 * out['scales'][1]
+    best = 1 / np.sqrt(1 / e1 ** 2 + 1 / e2_scaled ** 2)
+    assert out['stars'][i]['flux_err'] <= e1 * 1.001 and out['stars'][i]['flux_err'] < 1.2 * best
+
+
+def test_v528_sequence_repair_only_old_files():
+    from python import aavso_sequences as aseq
+    star = {'auid': '000-AAA-001', 'V_mag': 11.0, 'B_mag': 11.0, 'B_err': None}
+    aseq.save('V0001 Tst', [dict(star)], 20.0)
+    assert aseq.load('V0001 Tst')['stars'][0]['B_mag'] == 11.0                  # B = V kept (format 2)
+    import json
+    p = aseq.path_for('V0001 Tst')
+    d = json.load(open(p, encoding='utf-8')); d.pop('format')
+    json.dump(d, open(p, 'w', encoding='utf-8'))
+    assert np.isnan(aseq.load('V0001 Tst')['stars'][0]['B_mag'])               # old file: fill-in removed
+
+
+def test_v528_aavso_cmag_kmag_single_comp_instrumental(tmp_path):
+    from python.time_series import save_aavso_report
+    rows = [{'jd': 2461000.5, 'hjd': 2461000.5, 'mag': 12.3456, 'mag_err': 0.01, 'check_mag': 13.111,
+             'airmass': 1.2, 'comp_inst': -11.2345, 'check_inst': -9.8761}]
+    p1, p2 = tmp_path / "single.txt", tmp_path / "ens.txt"
+    save_aavso_report(rows, str(p1), "X Tst", "V", "TST01", comp_name="000-AAA-001", comp_mag=11.5,
+                      check_name="000-AAA-002", check_mag=13.0)
+    save_aavso_report(rows, str(p2), "X Tst", "V", "TST01", comp_name="ENSEMBLE", comp_mag="na",
+                      check_name="000-AAA-002", check_mag=13.0)
+    f1 = [l for l in open(p1) if not l.startswith('#')][0].split(',')
+    f2 = [l for l in open(p2) if not l.startswith('#')][0].split(',')
+    assert f1[7:11] == ['000-AAA-001', '-11.235', '000-AAA-002', '-9.876']     # instrumental (AAVSO definition)
+    assert f2[7:11] == ['ENSEMBLE', 'na', '000-AAA-002', '13.111']             # ensemble unchanged
+    rows[0]['check_inst'] = float('nan')
+    save_aavso_report(rows, str(p1), "X Tst", "V", "TST01", comp_name="000-AAA-001", comp_mag=11.5)
+    assert [l for l in open(p1) if not l.startswith('#')][0].split(',')[10] == 'na'

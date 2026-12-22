@@ -62,7 +62,27 @@ def get_tz(name):
         if m:
             off = int(m.group(2)) * 60 + int(m.group(3) or 0)
             return _dt.timezone(_dt.timedelta(minutes=off if m.group(1) == '+' else -off))
-    return _dt.datetime.now().astimezone().tzinfo
+    return _SystemLocal()
+
+
+class _SystemLocal(_dt.tzinfo):
+    """v5.28: the computer's local time zone WITH its daylight-saving rules (offset taken for each
+    date from the operating system). The fallback used to be today's fixed offset
+    (datetime.now().astimezone().tzinfo), so a summer night planned in winter was 1 h off."""
+
+    def utcoffset(self, dt):
+        if dt is None:
+            return _dt.datetime.now().astimezone().utcoffset()
+        return dt.replace(tzinfo=None).astimezone().utcoffset()
+
+    def dst(self, dt):
+        return None
+
+    def tzname(self, dt):
+        return (dt or _dt.datetime.now()).replace(tzinfo=None).astimezone().tzname()
+
+    def fromutc(self, dt):
+        return dt.replace(tzinfo=_dt.timezone.utc).astimezone().replace(tzinfo=self)
 
 
 def parse_hhmm(s):

@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.27 — 2026-12-22  
+**Version:** 5.28 — 2026-12-22  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -25,6 +25,22 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Grating spectra**: slitless spectra (e.g. Star Analyser) in the FITS viewer - extraction, wavelength scale, line identification, deblending in crowded fields and spectral classification with the Pickles library.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.28 (2026-12-22)
+
+- Fixes from the second code review that can change results:
+  - **Faint-target mode** now uses the same frame time and the same saturation check as normal Light Curves, and no longer jumps when a comparison star is missing in some frames.
+  - **Light-curve files keep the labels of their run** (target, filter, transformation, chart): regrouping after a multiband run no longer writes R data under the V name.
+  - **Multiband:** a cancelled run writes no submission file.
+  - **Field Variables** uses the colour coefficient of its own band.
+  - **"Toggle SUSPECT"** also rewrites the CSV and the AAVSO file.
+  - **AAVSO charts:** stars with a missing value ("—") are kept, and AUIDs south of the equator are found.
+  - **Plate solving:** a re-solve removes the old WCS keywords.
+  - **Planner:** correct summer time without a time-zone setting, and the right night when dusk falls after midnight.
+  - **Cluster CMD:** stacking weights include transparency, and the parallax zero point is chosen by Gaia release.
+  - **FITS viewer:** no variable name for stars that are only near a variable, and measurements on the calibrated frame.
+  - **Data Mining:** "Clear Measurement Cache" works, and CST stars are no longer counted as known variables.
+  - **AAVSO files with a single comparison star** give instrumental CMAG/KMAG, as the AAVSO Extended Format defines them (ensembles unchanged).
 
 ## What's new in v5.27 (2026-12-22)
 

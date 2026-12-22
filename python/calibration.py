@@ -586,7 +586,7 @@ def _dra(ra1, ra2):
 
 def _num_or_nan(text):
     """v5.23: first number of a catalogue cell ('12.345 (0.021)' -> 12.345); NaN if there is none."""
-    m_ = re.match(r'\s*(-?\d+(?:\.\d*)?|-?\.\d+)', str(text or ''))
+    m_ = re.match(r'\s*([-+]?\d+(?:\.\d*)?|[-+]?\.\d+)', str(text or ''))   # v5.28: also a leading '+'
     return float(m_.group(1)) if m_ else np.nan
 
 
@@ -1226,7 +1226,8 @@ def resolve_auid(auid, target_hint=None, verbose=True):
                 
                 # Look for AUID followed by Coords: <td>AUID</td>\s*<td>.*?\[([\d.]+)&deg;\]</td>\s*<td>.*?\[([\d.]+)&deg;\]</td>
                 # Example: <td>000-BJS-559</td>\s*<td>09:37:11.94 [144.29974365&deg;]</td>\s*<td>43:58:20.9 [43.97247314&deg;]</td>
-                pattern = rf'<td>{re.escape(auid)}</td>\s*<td>.*?\[([\d.]+)&deg;\]</td>\s*<td>.*?\[([\d.]+)&deg;\]</td>'
+                # v5.28: with sign - AUIDs south of the equator ([-12.3&deg;]) were not found
+                pattern = rf'<td>{re.escape(auid)}</td>\s*<td>.*?\[([-+]?[\d.]+)&deg;\]</td>\s*<td>.*?\[([-+]?[\d.]+)&deg;\]</td>'
                 match = re.search(pattern, html, re.DOTALL | re.IGNORECASE)
                 
                 if match:
@@ -1352,22 +1353,22 @@ def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
                 v_mag = np.nan
                 b_mag = np.nan
                 
-                # V Mag
+                # V Mag. v5.28: each cell parsed on its own (_num_or_nan); a '&mdash;' (no value) in V, B
+                # or B-V used to raise in float() and drop the whole star, including its valid V
                 v_idx = col_map.get('V', 4)
                 if len(cells) > v_idx:
-                    v_val = cells[v_idx].split('(')[0].strip()
-                    if v_val: v_mag = float(v_val)
+                    v_mag = _num_or_nan(cells[v_idx])
                 
                 # B or B-V Mag
                 b_idx = col_map.get('B', -1)
                 bv_idx = col_map.get('B-V', -1)
                 
                 if b_idx != -1 and len(cells) > b_idx and cells[b_idx]:
-                    b_val = cells[b_idx].split('(')[0].strip()
-                    if b_val: b_mag = float(b_val)
+                    b_mag = _num_or_nan(cells[b_idx])
                 elif bv_idx != -1 and len(cells) > bv_idx and cells[bv_idx]:
-                    bv_val = cells[bv_idx].split('(')[0].strip()
-                    if bv_val: b_mag = v_mag + float(bv_val)
+                    b_mag = v_mag + _num_or_nan(cells[bv_idx])
+                if not (np.isfinite(v_mag) or np.isfinite(b_mag)):
+                    continue
                 
 
                 # v5.7.2: Rc, Ic and the errors given by the chart

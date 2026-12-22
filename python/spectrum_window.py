@@ -589,7 +589,9 @@ class SpectrumWindow:
                     spec = []
                     for i in fm.isolated_with_colour():
                         e = fm.extract(i)
-                        spec.append((e['s'] / fm.k, e['flux'],
+                        # v5.28: wavelength with the Balmer-refined dispersion res['k'] (as the target and the
+                        # non-deblended path); before the Settings value fm.k
+                        spec.append((e['s'] / res['k'], e['flux'],
                                      float(fm.stars[i]['B_mag']) - float(fm.stars[i]['V_mag'])))
                     lr, n = sc.response(spec, tpl, ebv=ebv or 0.0)
                     if lr is not None:

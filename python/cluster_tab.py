@@ -562,6 +562,7 @@ def build(parent, root, vars_dict, hooks):
 
     def members_loaded(members, origin):
         st['members'] = members
+        st['members_origin'] = origin                    # v5.28: Gaia DR2 or DR3 parallaxes (zero point)
         names = cc.cluster_names(members)
         mcl_cb['values'] = [n for n, _ in names]
         want = cc.name_key(mcl_var.get() or name_var.get())
@@ -808,7 +809,10 @@ def build(parent, root, vars_dict, hooks):
             except Exception as e:
                 fit = dict(fit, iso_error=str(e))
         st['fit'] = fit
-        st['plx'] = cc.parallax_distance(st['stars'], st['mask'])
+        # v5.28: the parallax zero point of the member list's Gaia release (CG20 = DR2: -0.029 mas, Lindegren et al.
+        # 2018, A&A 616, A2; DR3: -0.017 mas, Lindegren et al. 2021); before always the DR3 value
+        st['plx'] = cc.parallax_distance(st['stars'], st['mask'],
+                                         plx_zero=-0.029 if 'DR2' in str(st.get('members_origin', '')) else -0.017)
         fit_txt.delete('1.0', 'end')
         fit_txt.insert('end', "\n".join(cc.fit_lines(fit, st['stars'], st['mask'], st['plx'], name_var.get().strip())))
         if fit.get('iso_error'):

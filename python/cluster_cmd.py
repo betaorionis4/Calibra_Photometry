@@ -508,12 +508,15 @@ def combine_equal(frames, log=print):
     # not per star and frame: in a crowded core the flux of a star can jump between frames (light shared with
     # a close neighbour), and a low flux has a small error - per-star weights then pull the mean low (M 15 B:
     # +0.5 mag at 1-3')
+    # v5.28: with the transparency scale sc of the frame - its values AND errors are multiplied by c * sc
+    # below, so its relative noise is median(q) * sc (before without sc: a frame through thin cloud
+    # (sc > 1) got too much weight, and faint stars came out worse than in the best single frame)
     fw_ = [1.0]
-    for tj, cj in T[1:]:
+    for (tj, cj), sc_j in zip(T[1:], scales[1:]):
         q = [s['flux_err'] * cj / (r0[i]['flux_err'] * c0) for i, s in tj.items()
              if i in r0 and np.isfinite(s['flux_err']) and np.isfinite(r0[i]['flux_err']) and s['flux_err'] > 0
              and r0[i]['flux_err'] > 0 and 3 < r0[i]['snr'] < 30 and not s['blend']]
-        fw_.append(1.0 / float(np.median(q)) ** 2 if len(q) >= 10 else 1.0)
+        fw_.append(1.0 / (float(np.median(q)) * sc_j) ** 2 if len(q) >= 10 else 1.0 / sc_j ** 2)
     ids = sorted(set().union(*[set(t.keys()) for t, _ in T]))
     stars = []
     for i in ids:
@@ -1716,7 +1719,8 @@ def fit_main_sequence(stars, mask, band1, band2, mag_band, E_fixed=None, seq=Non
 
 
 def parallax_distance(stars, mask, plx_zero=-0.017):
-    """Median Gaia parallax (mas) of the selected members (zero point -0.017 mas: Lindegren et al. 2021, A&A 649, A4)
+    """Median Gaia parallax (mas) of the selected members (zero point -0.017 mas for DR3: Lindegren et al. 2021,
+    A&A 649, A4; -0.029 mas for DR2: Lindegren et al. 2018, A&A 616, A2 - passed by the caller)
     -> (plx, error, n, distance pc) or None."""
     p = np.array([s.get('plx', np.nan) for s, k in zip(stars, mask) if k and s.get('member')], float)
     p = p[np.isfinite(p)]

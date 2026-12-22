@@ -124,10 +124,13 @@ def frame_start_time(header):
         return None
 
 
-def saturation_adu(header):
+def saturation_adu(header, stack_mode='average'):
     """v5.23: pixel level from which a star counts as saturated: SATURATE / DATAMAX of the header,
     else 95 % of the saturation limit of the Pre-processing settings (default 63000 ADU). Data that
-    never reach it (e.g. normalised stacks) are never flagged."""
+    never reach it (e.g. normalised stacks) are never flagged.
+    v5.28: a SUMMED stack of N frames (stack_mode 'sum', N from the stack keywords) without
+    SATURATE / DATAMAX gets N x the single-frame limit; before, every bright star of such a stack
+    counted as saturated."""
     for k in ('SATURATE', 'DATAMAX'):
         try:
             v = float((header or {}).get(k))
@@ -135,11 +138,15 @@ def saturation_adu(header):
                 return 0.95 * v
         except (TypeError, ValueError):
             pass
+    n = 1
+    if str(stack_mode).lower() == 'sum':
+        from python.noise import stack_count
+        n = stack_count(header)
     try:
         from python.master_frames import get_config
-        return 0.95 * float(get_config().get('sat_limit') or 63000.0)
+        return 0.95 * n * float(get_config().get('sat_limit') or 63000.0)
     except Exception:
-        return 0.95 * 63000.0
+        return 0.95 * n * 63000.0
 
 
 def _header_airmass(header):
@@ -382,8 +389,11 @@ def run_multi_target_photometry(fits_files, targets,
         mode = (t.get('lc_mode') or 'calibrated').lower()
         if mode not in ('calibrated', 'relative', 'raw'):
             raise ValueError(f"Unknown lc_mode '{mode}'")
-        ens = t.get('ensemble') or []
-        chk = t.get('check')
+        # v5.28: copies - the positions below follow the centroids ('locked'); before, the caller's
+        # dicts were changed, so a later fixed-position run (Combine) and the CSV '# star:' lines
+        # used the frame-1 centroids instead of the chart positions
+        ens = [dict(s) for s in (t.get('ensemble') or [])]
+        chk = dict(t['check']) if t.get('check') else None
         msg = None
         if mode == 'calibrated' and not ens:
             msg = "Calibrated mode requires at least one reference star."
@@ -521,7 +531,7 @@ def run_multi_target_photometry(fits_files, targets,
                     
                     _SESSION_HEADER_CACHE[fpath] = {
                         'jd': jd, 'airmass': airmass, 'lat': lat, 'lon': lon, '_mtime': _mt,
-                        'JD': header.get('JD'), 'DATE-OBS': header.get('DATE-OBS'),
+                        'JD': header.get('JD'), 'JD_SOBJ': header.get('JD_SOBJ'), 'DATE-OBS': header.get('DATE-OBS'),
                         'MJD-OBS': header.get('MJD-OBS'), 'SATURATE': header.get('SATURATE'), 'DATAMAX': header.get('DATAMAX'), 'MJD': header.get('MJD'), 'TIME-OBS': header.get('TIME-OBS'),
                         'UT': header.get('UT'), 'UTSTART': header.get('UTSTART'),
                         'EXPTIME': header.get('EXPTIME', 0.0),
@@ -701,7 +711,7 @@ def run_multi_target_photometry(fits_files, targets,
                         target_locked = True
                 
                     # Measure Ensemble
-                    _sat_lev = saturation_adu(hdr_for_hjd)
+                    _sat_lev = saturation_adu(hdr_for_hjd, stack_mode)
                     ensemble_res = []
                     for s in ensemble_stars:
                         s_max_shift = centroid_tracking_shift if s.get('locked') else centroid_initial_radius
@@ -892,6 +902,7 @@ def run_multi_target_photometry(fits_files, targets,
                 
                         # 5. Check Star Calibration
                         check_mag_std = np.nan
+                        check_inst = np.nan
                         if check_star:
                             c_max_shift = centroid_tracking_shift if check_star.get('locked') else centroid_initial_radius
                             check_res = check_pre if check_pre is not None else get_cached_measurement(fpath, check_star['ra'], check_star['dec'], curr_ap, curr_ann_in, curr_ann_out, data, wcs, gain, max_shift=c_max_shift)
@@ -901,6 +912,7 @@ def run_multi_target_photometry(fits_files, targets,
                                     check_star['ra'], check_star['dec'] = float(c.ra.deg), float(c.dec.deg)
                                     check_star['locked'] = True
                             
+                                check_inst = float(check_res['mag_inst'])
                                 c_inst_corr = check_res['mag_inst'] - (k_coeff * _am(airmass))
                                 safe_check_bv = check_star['bv_std'] if check_star.get('bv_std') is not None and not np.isnan(check_star.get('bv_std', 0.0)) else 0.0
                                 check_mag_std = c_inst_corr + coeff_term * safe_check_bv + zv_avg
@@ -926,6 +938,12 @@ def run_multi_target_photometry(fits_files, targets,
                             'zp_err': zv_err,
                             'n_ensemble': len(ensemble_res),
                             'ref_mags': ref_mags,
+                            # v5.28: instrumental magnitudes (-2.5 log10 net flux) of the comparison star (only
+                            # with exactly ONE comparison star) and of the check star - CMAG / KMAG of the AAVSO
+                            # Extended Format for a single comparison star
+                            'comp_inst': (float(-2.5 * np.log10(ensemble_res[0]['flux']))
+                                          if len(ensemble_stars) == 1 and ensemble_res[0]['flux'] > 0 else np.nan),
+                            'check_inst': check_inst,
                             **({'nb_corr_mag': nb_corr} if nb_corr is not None else {})
                         })
                     else:
@@ -1120,6 +1138,13 @@ def save_aavso_report(results, output_path, target_name, filter_name, obs_code,
     'cname'/'cmag', 'kname'/'kmag_ref' (catalogue value of the check star) and 'notes' - used for
     multi-filter submission files. """
     try:
+        def _inst(v):
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                return "na"
+            return v if np.isfinite(v) else "na"
+
         def fmt_mag(val, precision=3):
             if val is None or val == "" or str(val).lower() in ("none", "nan"):
                 return "na"
@@ -1171,6 +1196,13 @@ def save_aavso_report(results, output_path, target_name, filter_name, obs_code,
                 if k_val is None or not isinstance(k_val, (int, float)) or np.isnan(k_val):
                     k_val = "na"
                 k_mag_str = fmt_mag(k_val, 3)
+                # v5.28: ONE comparison star -> CMAG and KMAG are the INSTRUMENTAL magnitudes of the comparison
+                # and check star (AAVSO Extended Format field definitions); before, CMAG was the catalogue and
+                # KMAG the calculated magnitude. An ensemble keeps CNAME=ENSEMBLE, CMAG=na and the calculated
+                # check magnitude in KMAG (format's ensemble section).
+                if str(r.get('cname', comp_name)).strip().upper() not in ('ENSEMBLE', 'NA', ''):
+                    c_mag_str = fmt_mag(_inst(r.get('comp_inst')), 3)
+                    k_mag_str = fmt_mag(_inst(r.get('check_inst')), 3)
                 
                 line = f"{target_name},{date_str},{mag_str},{err_str},{txt(r.get('aavso_filter', filter_name))},{trans},STD,"
                 am = r.get('airmass', np.nan)

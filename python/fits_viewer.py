@@ -77,8 +77,19 @@ class FITSViewer:
                 # v4.16: float32 halves the memory (a 6248x4176 frame used 209 MB as float64)
                 self.data = np.asarray(data_, dtype=np.float32)
                 self.header = hdu.header
-                self.wcs = WCS(self.header)
+                # v5.28: celestial part only - a cube with a 3-axis WCS (e.g. RGB) gave a 3-D WCS, and the
+                # pixel <-> sky conversions failed
+                self.wcs = WCS(self.header).celestial
                 self.has_wcs = self.wcs.has_celestial
+            # v5.28: bias/flat on the fly (if switched on in Pre-processing), as Light Curves and the pipeline
+            # measure; before, the viewer measured the raw frame and mixed it with calibrated pipeline fluxes
+            try:
+                from python.master_frames import apply_on_the_fly
+                cal_, ok_ = apply_on_the_fly(self.data, self.header, fits_path)
+                if ok_:
+                    self.data = np.asarray(cal_, dtype=np.float32)
+            except Exception as e_:
+                print(f"FITS Viewer: calibration on the fly not applied ({e_})")
         except Exception as e:
             messagebox.showerror("Error", f"Could not load FITS file: {e}")
             self.parent.destroy()
@@ -575,7 +586,8 @@ class FITSViewer:
                 have = np.array([[v['ra_deg'], v['dec_deg']] for v in lst]) if lst else np.zeros((0, 2))
                 for t in gc:
                     if have.size:
-                        d = np.hypot((have[:, 0] - t['ra']) * np.cos(np.radians(dec)), have[:, 1] - t['dec']) * 3600
+                        d = np.hypot(((have[:, 0] - t['ra'] + 180.0) % 360.0 - 180.0) * np.cos(np.radians(dec)),
+                                     have[:, 1] - t['dec']) * 3600            # v5.28: RA wrap
                         if d.min() < 5.0:
                             continue
                     lst.append({'id': t.get('name', ''), 'ra_deg': t['ra'], 'dec_deg': t['dec'],
@@ -687,7 +699,7 @@ class FITSViewer:
         cosd = np.cos(np.radians(dec))
         best, bd = None, 1e9
         for v in self._vsx_list:
-            d = np.hypot((v['ra_deg'] - ra) * cosd, v['dec_deg'] - dec) * 3600.0
+            d = np.hypot(((v['ra_deg'] - ra + 180.0) % 360.0 - 180.0) * cosd, v['dec_deg'] - dec) * 3600.0   # v5.28: RA wrap
             if d < bd:
                 best, bd = v, d
         return best if bd <= max_arcsec else None
@@ -1288,23 +1300,22 @@ class FITSViewer:
                 # Cross-check with AAVSO VSX for variability (already uses disk cache);
                 # v4.34: the frame's variable list if it is loaded (no extra query)
                 vsx = ([v_ for v_ in self._vsx_list
-                        if np.hypot((v_['ra_deg'] - ra) * np.cos(np.radians(dec)), v_['dec_deg'] - dec) * 60 <= 1.0]
+                        if np.hypot(((v_['ra_deg'] - ra + 180.0) % 360.0 - 180.0) * np.cos(np.radians(dec)),
+                                    v_['dec_deg'] - dec) * 60 <= 1.0]
                        if self._vsx_list is not None else get_vsx_stars(ra, dec, radius_arcmin=1.0, verbose=False))
                 if vsx:
                     vsx_coords = SkyCoord(ra=[s['ra_deg'] for s in vsx]*u.deg, dec=[s['dec_deg'] for s in vsx]*u.deg)
                     idx_v, d2d_v, _ = target_coord.match_to_catalog_sky(vsx_coords)
                     nearest_vsx = vsx[idx_v]
 
-                    var_type = nearest_vsx.get('Type', '')
-                    star['vsx_name'] = nearest_vsx.get('id', '')
-                    star['var_type'] = var_type
-
-                    # Distance check for VSX match (5 arcsec tolerance)
+                    # Distance check for VSX match (5 arcsec tolerance). v5.28: name and type only for a
+                    # match within 5" - before, the nearest variable within 1' named the star, so a constant
+                    # star could be shown and exported under a variable's name
                     dist_v = d2d_v[0].arcsec if hasattr(d2d_v, '__len__') else d2d_v.arcsec
-                    if dist_v < 5.0 and 'CST' not in str(var_type or '').upper():
-                        star['is_variable'] = True
-                    else:
-                        star['is_variable'] = False
+                    var_type = nearest_vsx.get('Type', '') if dist_v < 5.0 else ''
+                    star['vsx_name'] = nearest_vsx.get('id', '') if dist_v < 5.0 else ''
+                    star['var_type'] = var_type
+                    star['is_variable'] = dist_v < 5.0 and 'CST' not in str(var_type or '').upper()
                 else:
                     star['is_variable'] = False
                     star['vsx_name'] = ''

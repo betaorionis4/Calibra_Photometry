@@ -349,7 +349,7 @@ def aavso_reports(res, out_dir, target, obs_code='na', version=''):
         fn = os.path.join(out_dir, f"aavso_{safe}_{band}_2band_{p[0]}{p[1]}_{date_label([r['hjd'] for r in d['rows']])}.txt")
         save_aavso_report(d['rows'], fn, target, band, obs_code or "na",       # AAVSO codes B, V, R (= Rc), I (= Ic)
                           comp_name="ENSEMBLE" if len(ens) > 1 else (ens[0]['name'] if ens else "na"),
-                          comp_mag="na" if len(ens) != 1 else ens[0]['mag_used'],
+                          comp_mag="na",   # v5.28: one comparison star -> instrumental (row's comp_inst)
                           check_name=chk['name'] if chk else "na", check_mag=chk['mag_used'] if chk else "na",
                           trans="YES", software_version=version,
                           comments=f"RefCat: {d['meta'].get('reference_catalogue', 'na')} | two-band transformation "
@@ -456,7 +456,7 @@ def submission_report(chosen, out_dir, target, obs_code='na', version='', gap=0.
             rr = dict(r)
             rr.update(aavso_filter=band,
                       cname="ENSEMBLE" if len(ens) > 1 else (ens[0]['name'] if ens else "na"),
-                      cmag="na" if len(ens) != 1 else ens[0]['mag_used'],
+                      cmag="na",           # v5.28: one comparison star -> the writer uses the row's comp_inst
                       kname=chk['name'] if chk else "na", kmag_ref=chk['mag_used'] if chk else "na",
                       notes=f"Ensemble of {len(ens)}- " + " ".join(s['name'] for s in ens)
                             + f" | two-band {p[0]}-{p[1]}; target colour from the same night")

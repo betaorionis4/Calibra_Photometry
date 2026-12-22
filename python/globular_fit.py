@@ -220,6 +220,16 @@ def fit_globular(stars, mask, band1='B', band2='V', mag_band='V', E_fixed=None, 
         raise ValueError("the giant branch does not overlap the isochrones - check the HB level and the selection")
     T = np.array([t[:4] for t in table])
     mode = 'feh' if feh_fixed is not None else ('E' if E_fixed is not None else 'slope')
+
+    def _at_or_nearest(mh_):
+        '''v5.28: at(mh_); if the giant branch does not overlap there (None - it used to raise a TypeError
+        further down), the nearest grid metallicity that has a result.'''
+        r_ = at(mh_)
+        if r_ is not None:
+            return mh_, r_
+        g_ = float(T[np.argmin(np.abs(T[:, 0] - mh_)), 0])
+        notes.append(f"no overlap with the isochrone at [M/H] {mh_:+.2f} - nearest grid value {g_:+.1f} used")
+        return g_, at(g_)
     if mode == 'feh':
         mh = float(feh_fixed) + ALPHA_MH
         if not (grid[0] - 0.05 <= mh <= grid[-1] + 0.05):
@@ -243,7 +253,7 @@ def fit_globular(stars, mask, band1='B', band2='V', mag_band='V', E_fixed=None, 
             mh = float(mh_s[np.argmin(np.abs(d_s))])
             notes.append(f"the giant-branch colour lies outside the grid ([M/H] {grid[0]:+.1f} ... {grid[-1]:+.1f}) "
                          f"for E(B-V) = {E:.3f} - nearest value taken; check E(B-V)")
-        r = at(mh)
+        mh, r = _at_or_nearest(mh)
     else:
         # both free: the slope of the residuals (RGB too steep/shallow) picks [M/H]
         sl = T[:, 2]
@@ -255,7 +265,7 @@ def fit_globular(stars, mask, band1='B', band2='V', mag_band='V', E_fixed=None, 
             mh = float(mh_s[i] + (mh_s[i + 1] - mh_s[i]) * s_s[i] / (s_s[i] - s_s[i + 1]))
         else:
             mh = float(mh_s[np.argmin(np.abs(s_s))])
-        r = at(mh)
+        mh, r = _at_or_nearest(mh)
         E = r[0]
         notes.append("E(B-V) and [Fe/H] both fitted: the slope of the giant branch decides the metallicity, the "
                      "colour then gives E(B-V). The two are nearly degenerate (0.1 in E(B-V) ~ 0.4 dex) - fix one "
@@ -271,7 +281,7 @@ def fit_globular(stars, mask, band1='B', band2='V', mag_band='V', E_fixed=None, 
     dm0 = dm_app - A_V
     # errors: HB level (statistical), M_V(HB) relation (0.1 mag systematic), E(B-V) error from the RGB
     eE = 0.0 if mode == 'E' else float(1.2533 * max(scat, 0.02) / np.sqrt(max(used.sum(), 1)))
-    edm_stat = float(np.hypot(eV_HB, cc.EXTINCTION['V'] * eE))
+    edm_stat = float(np.hypot(eV_HB, R_V_HARRIS * eE))      # v5.28: the same R_V as A_V above (was 3.315)
     edm_sys = 0.10
     dist = 10 ** (dm0 / 5 + 1)
     edist = dist * np.log(10) / 5 * float(np.hypot(edm_stat, edm_sys))

@@ -36,9 +36,15 @@ def load(target):
         return None
     if not isinstance(d, dict) or not d.get('stars') or _key(d.get('target', '')) != _key(target):
         return None
-    for s_ in d['stars']:
-        _fix_missing_mags(s_)
+    # v5.28: only files without the format stamp (written before 5.28) are repaired; before, every load
+    # did it, so a real chart star with B = V (B-V = 0.000, no B error) lost its B each time
+    if int(d.get('format', 1) or 1) < _FORMAT:
+        for s_ in d['stars']:
+            _fix_missing_mags(s_)
     return d
+
+
+_FORMAT = 2          # v5.28: 2 = written by 5.28 or later (no pre-5.23 fill-ins)
 
 
 def _fix_missing_mags(star):
@@ -62,7 +68,7 @@ def save(target, stars, fov_arcmin, catalog=None):
     """Store a sequence (stars incl. catalogue cross-match). Returns the file path."""
     os.makedirs(paths.AAVSO_SEQUENCES_DIR, exist_ok=True)
     p = path_for(target)
-    d = {'target': target, 'fetched': time.strftime('%Y-%m-%d %H:%M:%S'),
+    d = {'target': target, 'fetched': time.strftime('%Y-%m-%d %H:%M:%S'), 'format': _FORMAT,
          'fov_arcmin': float(fov_arcmin), 'catalog': catalog or '', 'n': len(stars), 'stars': stars}
     tmp = p + ".tmp"
     with open(tmp, 'w', encoding='utf-8') as f:
@@ -78,6 +84,7 @@ def update_crossmatch(target, stars, catalog):
         return None
     d['stars'] = stars
     d['catalog'] = catalog
+    d['format'] = _FORMAT                   # the stars were repaired by load()
     paths.write_json_atomic(path_for(target), d, indent=1, default=float)     # v5.23: atomic (as save())
     return path_for(target)
 

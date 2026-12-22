@@ -4,6 +4,46 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.28] — 2026-12-22 — Result bugs from the second code review
+
+Changed files: `gui.py`, `python/faint_target.py`, `python/time_series.py`, `python/calibration.py`, `python/plate_solve.py`, `python/planner.py`, `python/planner_tab.py`, `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/globular_fit.py`, `python/aavso_tab.py`, `python/aavso_sequences.py`, `python/color_calibration.py`, `python/fits_viewer.py`, `python/data_mining.py`, `python/spectrum_window.py`, `python/version.py`, `tests/test_calibra.py` (9 new tests, 152 pass), `docs/user_manual.md`, `README.md`.
+
+### Fixed - faint-target / fixed-position mode (two 5.23 fixes had only gone into time_series)
+- Frame time from `time_series.frame_start_time`: a date-only DATE-OBS (with TIME-OBS) gave midnight for JD, date and UT (0.9 d off, night groups not split); a header with only MJD-OBS gave JD = NaN (`X,nan,...` in the AAVSO file). Frames without a time are skipped with a message.
+- Saturation check: the peak in the aperture is returned by `_forced_flux`; a saturated reference star still gives the position offset, but its flux is not used in that frame (logged per star).
+- Relative mode: when a reference star is missing (or saturated) in a group, the summed reference flux is scaled by the share of the missing stars (median over complete frames), as in time_series `_finalise` - the ratio jumped before.
+- AIRMASS below 1 or not a number -> NaN, as in Light Curves.
+
+### Fixed - Light Curves
+- `ts_publish` used the target, filter, colour, transformation, coefficient, chart, observer and catalogue from the GUI at the time of writing. A Combine / regroup after a multiband run (or after changing filter or target) wrote e.g. R data as the V light curve and overwrote the V files. The values are now taken when the run starts (`_ts_meta_now`) and kept with the run.
+- `run_multi_target_photometry` changed the caller's comparison/check-star dicts (frame-1 centroids, `locked`): later fixed-position runs measured against the centroids and the CSV `# star:` lines listed them. It now works on copies.
+- Multiband: Cancel during a band ends the whole run without two-band and submission files (the next band's run cleared the flag before).
+- "Toggle SUSPECT / OK" writes the CSV, AAVSO report and plot again (before only the plot changed; Period Analysis reads the flag from the CSV).
+- `saturation_adu`: summed stacks (stack mode 'sum') without SATURATE/DATAMAX get N x the single-frame limit.
+- The header cache keeps JD_SOBJ, so a cached re-run takes the HJD from the same time as the first run.
+
+### Fixed - other
+- Field Variables: colour coefficient of the Field Variables band from the instrument setup (the Light Curves value only for the same band); TRANS follows.
+- AAVSO data tab: one default phase epoch for all observers (each observer group had its own `min(t)`).
+- Period Analysis: the tab keeps the same harmonic frequencies as the phase window (`harmonic_family`).
+- AAVSO chart (web): a '&mdash;' in V, B or B-V no longer drops the star; `resolve_auid` finds stars with Dec < 0 (regex without sign); `_num_or_nan` accepts a leading '+'.
+- Plate solving: `merge_wcs_cards` removes the WCS keywords of an earlier solution (PC/CD, CDELT, CROTA, SIP) before writing the new one.
+- Planner: without a time-zone setting the computer's zone with its daylight-saving rules is used (was today's fixed offset: summer plans made in winter 1 h off); with dusk after midnight the plan is made for the right night.
+- Cluster CMD: `combine_equal` frame weights include the transparency scale; the parallax distance uses the zero point of the member list's Gaia release (DR2 -0.029 mas, DR3 -0.017 mas); globular fit: the distance error uses the same R_V = 3.1 as A_V, and a metallicity without isochrone overlap falls back to the nearest grid value (was a TypeError).
+- Colour calibration: B/V detections matched one-to-one.
+- AAVSO sequences: the repair of pre-5.23 fill-ins only for files without the new format stamp (a real star with B = V lost its B on every load).
+- FITS viewer: a VSX name only for a match within 5" (was the nearest variable within 1'); RA wrap at 0h; the frame is calibrated on the fly like everywhere else; cubes use the celestial WCS.
+- Data Mining: "Clear Measurement Cache" (ImportError); at least 2 valid frames per star; CST stars are not "Known" and stay usable as comparison stars; cubes use the celestial WCS.
+- Spectra: deblended response with the Balmer-refined dispersion.
+- AAVSO files with ONE comparison star: CMAG and KMAG are now the instrumental magnitudes (-2.5 log10 net flux) of the comparison and check star, as the AAVSO Extended Format defines them (before: catalogue CMAG, calculated KMAG). The rows carry `comp_inst` / `check_inst` (also in the CSV, combined points and two-band files). Ensembles are not affected.
+
+### Not changed (checked)
+- `apass_dr10.already_downloaded`: the cos(dec) handling is consistent (box in coordinate degrees, request radius on the sky).
+- Ensemble AAVSO files: CNAME = ENSEMBLE, CMAG = na, KMAG = calculated magnitude of the check star - as the format's ensemble section asks (https://archive.aavso.org/aavso-extended-file-format/#ensemble); unchanged.
+- Points flagged SUSPECT stay in the AAVSO file; the flag is visible and the user decides.
+
+---
+
 ## [5.27] — 2026-12-22 — Duplicated code merged (code review, section 4)
 
 Changed files: `gui.py`, `python/period_analysis.py`, `python/version.py`, `docs/user_manual.md`, `README.md`.

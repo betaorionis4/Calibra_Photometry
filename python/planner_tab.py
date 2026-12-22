@@ -293,11 +293,16 @@ def build(parent, root, vars_dict, hooks):
             dark_alt = {"civil": -6.0, "nautical": -12.0, "astronomical": -18.0}.get(dark_var.get().split()[0], 90.0)
             ev, mo = P.twilight_times(date, tz, lat, lon, -12.0 if dark_alt > 0 else dark_alt)
             t0, t1 = t0_var.get().strip().lower(), t1_var.get().strip().lower()
+            grid_date = date
             if t0 == 'dusk':
                 t0 = ev.strftime("%H:%M") if ev else "18:00"
+                # v5.28: dusk after midnight (light summer nights in the north): the grid starts on the
+                # next calendar day; before, it started on `date` itself - one night too early
+                if ev and ev.date() > date:
+                    grid_date = ev.date()
             if t1 == 'dawn':
                 t1 = mo.strftime("%H:%M") if mo else "06:00"
-            times, jd = P.time_grid(date, t0, t1, tz, step_min=10)
+            times, jd = P.time_grid(grid_date, t0, t1, tz, step_min=10)
             alt_min = numv(alt_var) or 0.0
             a0_, a1_ = float(str(az0_var.get()).replace(',', '.')), float(str(az1_var.get()).replace(',', '.'))
             sector = (0, 360) if (a0_ % 360 == a1_ % 360 or (a0_ <= 0 and a1_ >= 360)) else (a0_ % 360, a1_ % 360 if a1_ != 360 else 360.0)

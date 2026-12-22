@@ -349,10 +349,13 @@ def build(parent, root, vars_dict, hooks):
     tb_f = tk.Frame(f4, bg="white"); tb_f.pack(fill="x")
     NavigationToolbar2Tk(canvas, tb_f).update()
 
-    def phase_of(t):
+    def phase_of(t, e0=None):
+        '''Phase of the times t. Epoch: the Epoch field, else e0 (v5.28: ONE default epoch for the whole
+        plot - the earliest time of all data shown; before min(t) of each observer group, so every
+        observer was folded with its own epoch), else min(t).'''
         try:
             P = float(period_var.get())
-            E = float(epoch_var.get()) if epoch_var.get().strip() else float(np.min(t))
+            E = float(epoch_var.get()) if epoch_var.get().strip() else (float(e0) if e0 is not None else float(np.min(t)))
         except ValueError:
             return None
         if P <= 0:
@@ -371,13 +374,15 @@ def build(parent, root, vars_dict, hooks):
         else:
             t, kind = np.array([]), ('HJD' if ra is not None else 'JD')
         use_phase = xmode_var.get() == "phase"
-        ph = phase_of(t) if (use_phase and t.size) else None
+        t_all = [t] + [o['t'] for o in st['own'] if o['t'].size]
+        e0 = min(float(np.min(x_)) for x_ in t_all if x_.size) if any(x_.size for x_ in t_all) else None
+        ph = phase_of(t, e0) if (use_phase and t.size) else None
         if use_phase and ph is None and t.size:
             status_var.set("Phase plot: enter the period P in days (epoch optional).")
         t0 = 2400000.0
         def X(tt):
             if use_phase and ph is not None:
-                return phase_of(tt)
+                return phase_of(tt, e0)
             return tt - t0
         me = obs_code()
         by = color_var.get()

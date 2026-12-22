@@ -117,7 +117,10 @@ def derive_color_terms(results_b, results_v, catalog_stars, output_dir, airmass_
     
     idx, d2d, d3d = coords_b.match_to_catalog_sky(coords_v)
     max_sep = 2.0 * u.arcsec
-    mask = d2d < max_sep
+    # v5.28: one-to-one - a pair only if the B star is also the nearest B detection of its V star
+    # (before, two B detections could take the same V star, e.g. a close pair blended in V)
+    idx_back, _, _ = coords_v.match_to_catalog_sky(coords_b)
+    mask = (d2d < max_sep) & (idx_back[idx] == np.arange(len(idx)))
     
     matched_pairs = []
     for i, is_match in enumerate(mask):

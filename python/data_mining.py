@@ -225,7 +225,7 @@ def track_and_measure(fits_files, master_catalog, aperture_radius=5.0,
                 curr_filter = header.get('FILTER', 'UNKNOWN')
                 with warnings.catch_warnings():
                     warnings.simplefilter('ignore', AstropyWarning)
-                    wcs = WCS(header)
+                    wcs = WCS(header).celestial         # v5.28: 2-D part (cubes)
                 if not wcs.has_celestial:
                     raise ValueError("no plate solution (WCS)")      # v5.23: see above
                 g_eff, _ = effective_gain(gain, header, stack_mode)
@@ -332,7 +332,7 @@ def _detect_all_stars_uncached(fits_path, detect_sigma, saturation_limit, edge_b
                 
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', AstropyWarning)
-            wcs = WCS(header)
+            wcs = WCS(header).celestial         # v5.28: 2-D part (cubes)
             
         if not wcs.has_celestial:
             print(f"Error: {fits_path} missing valid WCS.")
@@ -420,7 +420,8 @@ def calibrate_and_analyze(track_results, master_catalog, out_csv_path, min_valid
         return [], None
         
     num_frames = len(track_results)
-    min_valid_frames = int(num_frames * min_valid_fraction)
+    # v5.28: at least 2 (a fraction of 0 let stars without any valid frame in: NaN mean -> NaN noise floor -> no suspects)
+    min_valid_frames = max(2, int(num_frames * min_valid_fraction))
     
     # 1. Reorganize data: star_id -> array of mag_inst indexed by FRAME.
     # v4.15: pre-filled with NaN and written by frame index. Previously values were

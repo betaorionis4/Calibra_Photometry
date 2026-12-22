@@ -76,15 +76,17 @@ def _read_frame(fpath):
 
 
 def _jd_mid(header):
-    exptime = float(header.get('EXPTIME', 0.0) or 0.0)
-    jd_raw = header.get('JD') or (header.get('MJD') + 2400000.5 if header.get('MJD') else None)
-    if not jd_raw and header.get('DATE-OBS'):
-        try:
-            from astropy.time import Time
-            jd_raw = Time(header['DATE-OBS']).jd
-        except Exception:
-            jd_raw = None
-    return (float(jd_raw) + exptime / 2.0 / 86400.0) if jd_raw else np.nan, exptime
+    """Mid-exposure JD and exposure time. v5.28: the start time from time_series.frame_start_time,
+    as in normal Light Curves (JD / MJD-OBS / MJD / DATE-OBS, a date-only DATE-OBS with TIME-OBS).
+    Before, a date-only DATE-OBS gave midnight and a header with only MJD-OBS gave NaN. NaN if the
+    frame has no usable time (the frame is then skipped)."""
+    from python.time_series import frame_start_time
+    try:
+        exptime = float(header.get('EXPTIME', 0.0) or 0.0)
+    except (TypeError, ValueError):
+        exptime = 0.0
+    t0 = frame_start_time(header)
+    return (float(t0.jd) + exptime / 2.0 / 86400.0) if t0 is not None else np.nan, exptime
 
 
 def _pix(wcs, ra, dec):
@@ -109,7 +111,11 @@ def _forced_flux(data, x, y, r_ap, r_in, r_out, g_eff, sky_factor=1.0):
         return None
     net = raw - sky_med * ap.area
     err = float(np.sqrt(flux_variance(net, ap.area, sky_std, n_sky, g_eff, sky_factor)))
-    return {'flux': float(net), 'err': err, 'x': x, 'y': y, 'sky': float(sky_med)}
+    try:                     # v5.28: highest pixel in the aperture (saturation test of reference stars)
+        peak = float(np.nanmax(ap.to_mask(method='center').get_values(data)))
+    except Exception:
+        peak = np.nan
+    return {'flux': float(net), 'err': err, 'x': x, 'y': y, 'sky': float(sky_med), 'peak': peak}
 
 
 def frame_fwhm(data, wcs, stars, box=15):
@@ -154,7 +160,7 @@ def measure_frames(fits_files, target, ensemble, check=None,
     """
     from python.noise import effective_gain, stack_count
     from python.fastphot import track_centroid
-    from python.time_series import get_hjd
+    from python.time_series import get_hjd, saturation_adu, _header_airmass
     ens = [s for s in (ensemble or []) if s.get('ra') is not None and s.get('dec') is not None]
     n = len(fits_files)
 
@@ -210,6 +216,7 @@ def measure_frames(fits_files, target, ensemble, check=None,
         + (f" (median FWHM {med_fwhm:.2f} px x {fwhm_factor:g})" if med_fwhm else ""))
 
     frames = []
+    n_sat = {}               # v5.28: reference star -> number of frames in which it is saturated
     ref_locked = {}          # name -> last good offset (for tracking)
     p0 = 30.0 if fwhms else 0.0
     for i, f in enumerate(fits_files):
@@ -226,6 +233,11 @@ def measure_frames(fits_files, target, ensemble, check=None,
                 log(f"  - {os.path.basename(f)}: no WCS (plate-solve first) - skipped")
                 continue
             jd, exptime = _jd_mid(hdr)
+            if not np.isfinite(jd):
+                log(f"  - {os.path.basename(f)}: no observation time in the header "
+                    f"(JD, MJD-OBS or DATE-OBS with time of day) - skipped")
+                continue
+            sat_lev = saturation_adu(hdr, stack_mode)
             g_eff, _ = effective_gain(gain, {'STACKCNT': stack_count(hdr)}, stack_mode)
             sig_w = max((fwhms.get(f) or med_fwhm or 3.0) / 2.355, 1.0)
             half_box = max(5, int(np.ceil(3 * sig_w)) + 1)
@@ -244,6 +256,11 @@ def measure_frames(fits_files, target, ensemble, check=None,
                     continue
                 m['ok_centroid'] = bool(ok)
                 m['dx'], m['dy'] = xc - xw, yc - yw
+                # v5.28: a saturated reference star still gives the position offset, but its flux is
+                # not used (combine() treats it as not measured in this frame)
+                if sat_lev and np.isfinite(m.get('peak', np.nan)) and m['peak'] >= sat_lev:
+                    m['saturated'] = True
+                    n_sat[s['name']] = n_sat.get(s['name'], 0) + 1
                 refs[s['name']] = m
                 if ok and m['flux'] > 0 and np.hypot(m['dx'], m['dy']) < max(initial_radius, 1.0):
                     ref_locked[s['name']] = (m['dx'], m['dy'])
@@ -278,11 +295,8 @@ def measure_frames(fits_files, target, ensemble, check=None,
                                    (dx, dy), g_eff, log)
             lat = hdr.get('SITELAT', site_lat)
             lon = hdr.get('SITELONG', site_long)
-            hjd = get_hjd(None, target['ra'], target['dec'], hdr, lat, lon) if np.isfinite(jd) else None
-            try:
-                airmass = float(hdr.get('AIRMASS', np.nan))
-            except (TypeError, ValueError):
-                airmass = np.nan
+            hjd = get_hjd(None, target['ra'], target['dec'], hdr, lat, lon)
+            airmass = _header_airmass(hdr)       # v5.28: NaN if missing or < 1 (as in Light Curves)
             frames.append({'file': os.path.basename(f), 'path': f, 'jd': jd, 'hjd': hjd if hjd else jd,
                            'exptime': exptime, 'airmass': airmass, 'fwhm': fwhms.get(f, med_fwhm or np.nan),
                            'dx': dx, 'dy': dy, 'n_off_refs': len(offs),
@@ -292,6 +306,8 @@ def measure_frames(fits_files, target, ensemble, check=None,
     if update_progress:
         update_progress(100)
     frames.sort(key=lambda fr: fr['hjd'])
+    for nm, k in sorted(n_sat.items()):
+        log(f"Faint target: reference star {nm} saturated in {k} of {n} frames - not used in those frames.")
     if neighbour_mode in ('catalogue', 'psf'):
         # summed over all frames: how much light of neighbours was removed from the target
         f0 = sum(fr['target'].get('flux_ap0', fr['target']['flux']) for fr in frames)
@@ -463,6 +479,10 @@ def combine_results(results, groups, lc_mode='calibrated'):
             cm = np.array([r.get('check_mag', np.nan) for r in good], float)
             cf = 10 ** (-0.4 * cm[np.isfinite(cm)])
             rec['check_mag'] = -2.5 * np.log10(np.mean(cf)) if cf.size else np.nan
+            for k_ in ('comp_inst', 'check_inst'):       # v5.28: instrumental magnitudes (AAVSO CMAG / KMAG)
+                v_ = np.array([r.get(k_, np.nan) for r in good], float)
+                v_ = 10 ** (-0.4 * v_[np.isfinite(v_)])
+                rec[k_] = float(-2.5 * np.log10(np.mean(v_))) if v_.size else np.nan
         else:
             fl = [r.get('flux', np.nan) for r in good]
             fe = [r.get('flux_err', np.nan) for r in good]
@@ -508,10 +528,28 @@ def combine(frames, groups, lc_mode='calibrated', ensemble=None, check=None,
     run_time_series_photometry() (plot, table, CSV, AAVSO report) plus:
       n_frames, t_span_min, frames ('first .. last'), upper_limit, mag_limit,
       wcs_dx/wcs_dy (mean reference-star offset, px).
-    A reference star is used in a group only if it was measured in ALL frames of the group.
+    A reference star is used in a group only if it was measured (and not saturated) in ALL frames
+    of the group.
+    v5.28, relative mode: when a reference star is missing in a group, the summed reference flux is
+    scaled up by the share the missing stars have in the complete ensemble (median over the frames
+    with all stars), as in normal Light Curves (time_series _finalise). Before, the ratio jumped.
     """
     from python.time_series import ut_date, ut_hms
     ens = {s['name']: s for s in (ensemble or [])}
+
+    def _ok(fr, n):
+        m = fr['refs'].get(n)
+        return m is not None and not m.get('saturated')
+    share = {}
+    if lc_mode == 'relative' and ens:
+        sh = {n: [] for n in ens}
+        for fr in frames:
+            if all(_ok(fr, n) and fr['refs'][n]['flux'] > 0 for n in ens):
+                tot = sum(fr['refs'][n]['flux'] for n in ens)
+                for n in ens:
+                    sh[n].append(fr['refs'][n]['flux'] / tot)
+        if all(sh.values()):
+            share = {n: float(np.median(v)) for n, v in sh.items()}
     out = []
     for g in groups:
         frs = [frames[i] for i in g]
@@ -523,7 +561,7 @@ def combine(frames, groups, lc_mode='calibrated', ensemble=None, check=None,
         Ft = float(sum(fr['target']['flux'] for fr in frs))
         sFt = float(np.sqrt(sum(fr['target']['err'] ** 2 for fr in frs)))
         snr = Ft / sFt if sFt > 0 else 0.0
-        names = [n for n in ens if all(n in fr['refs'] for fr in frs)] if ens else []
+        names = [n for n in ens if all(_ok(fr, n) for fr in frs)] if ens else []
         R = {n: (float(sum(fr['refs'][n]['flux'] for fr in frs)),
                  float(np.sqrt(sum(fr['refs'][n]['err'] ** 2 for fr in frs)))) for n in names}
         R = {n: v for n, v in R.items() if v[0] > 0}
@@ -575,6 +613,9 @@ def combine(frames, groups, lc_mode='calibrated', ensemble=None, check=None,
                 cbv = cbv if (cbv is not None and np.isfinite(cbv)) else 0.0
                 cm = _m(chk[0]) + coeff_term * cbv + zp
             rec['check_mag'] = cm
+            # v5.28: instrumental magnitudes of the summed fluxes (AAVSO CMAG / KMAG with one comparison star)
+            rec['comp_inst'] = _m(R[names_[0]][0]) if len(ens) == 1 and len(names_) == 1 else np.nan
+            rec['check_inst'] = _m(chk[0]) if chk else np.nan
             if is_lim:
                 rec.update({'mag': np.nan, 'mag_err': np.nan, 'upper_limit': True,
                             'mag_limit': _m(lim_flux) + coeff_term * bv_t + zp, 'flag': 'LIMIT'})
@@ -589,6 +630,15 @@ def combine(frames, groups, lc_mode='calibrated', ensemble=None, check=None,
                     continue
                 S = sum(v[0] for v in R.values())
                 sS = float(np.sqrt(sum(v[1] ** 2 for v in R.values())))
+                frac = sum(share.get(n, 0.0) for n in R) if share else 1.0
+                rec['ens_complete'] = len(R) == len(ens)
+                if share and len(R) < len(ens):
+                    if not frac > 0.05:
+                        rec.update({'flux': np.nan, 'flux_err': np.nan, 'mag': np.nan, 'mag_err': np.nan,
+                                    'check_flux': np.nan, 'check_mag': np.nan, 'flag': 'FAILED'})
+                        out.append(rec)
+                        continue
+                    S, sS = S / frac, sS / frac
                 y = Ft / S
                 sy = float(np.sqrt((sFt / S) ** 2 + (Ft * sS / S ** 2) ** 2))
                 rec.update({'flux_unit': 'ratio', 'ens_flux': S / nfr, 'ens_flux_err': sS / nfr})

@@ -6302,7 +6302,7 @@ def run_config_gui(pipeline_callback=None):
             cancel_event=cancel_event, update_progress=update_prog)
 
     def run_faint_target(files, tar_c, resolved_ensemble, check_star_data, lc_mode, flux_per_second,
-                         stack_mode, sky_factor, update_prog):
+                         stack_mode, sky_factor, update_prog, meta=None):
         from python.faint_target import groups_consecutive
         prm = _faint_params()
         # v5.27: the same measurement as the on-demand fixed-position runs (the call was written out twice)
@@ -6312,9 +6312,9 @@ def run_config_gui(pipeline_callback=None):
             return None, "No frame could be measured (WCS? target on the images?)", None
         state = {'frames': frames, 'info': info, 'params': prm,
                  'args': {'lc_mode': lc_mode, 'ensemble': resolved_ensemble, 'check': check_star_data,
-                          'target_bv': ts_target_bv_var.get(),
-                          'coeff_term': ts_coeff_var.get() if ts_do_trans_var.get() else 0.0,
-                          'flux_per_second': flux_per_second},
+                          'target_bv': meta['target_bv'] if meta else ts_target_bv_var.get(),
+                          'coeff_term': meta['coeff'] if meta else (ts_coeff_var.get() if ts_do_trans_var.get() else 0.0),
+                          'flux_per_second': flux_per_second, 'meta': meta},
                  'ensemble': resolved_ensemble, 'check_star': check_star_data}
         results, ctx = faint_publish(groups_consecutive(frames, prm['group']), state)
         return results, "Success", ctx
@@ -6331,7 +6331,8 @@ def run_config_gui(pipeline_callback=None):
         out = faint_publish(groups, state)
         if out:
             results, ctx = out
-            ts_publish(results, state['args']['lc_mode'], state['ensemble'], state['check_star'], ctx)
+            ts_publish(results, state['args']['lc_mode'], state['ensemble'], state['check_star'], ctx,
+                       meta=state['args'].get('meta'))
 
     # ---------------------------------------------------------------- v5.6: combining normal runs
     def _comb_state():
@@ -6385,7 +6386,7 @@ def run_config_gui(pipeline_callback=None):
             n_avg += len(idx) > 1
         n_frames = sum(len(g['idx']) for g in st['groups'])
         if n_avg == 0 and n_fix == 0:
-            ts_publish(results, lc_mode, a['ensemble'], a['check'], None)
+            ts_publish(results, lc_mode, a['ensemble'], a['check'], None, meta=a.get('meta'))
             return
         summary = (f"Combined frames: {len(results)} points from {n_frames} frames - {n_avg} group(s) averaged "
                    f"(centroided measurements, weighted in flux), {n_fix} group(s) at a fixed position (fluxes summed, "
@@ -6393,7 +6394,8 @@ def run_config_gui(pipeline_callback=None):
         fi = st.get('forced_info')
         if n_fix and fi:
             summary += (f"  Fixed-position aperture r = {fi['r_ap']:.2f} px, sky annulus {fi['r_in']:.2f}-{fi['r_out']:.2f} px\n")
-        ts_publish(results, lc_mode, a['ensemble'], a['check'], {'summary': summary, 'suffix': '_combined'})
+        ts_publish(results, lc_mode, a['ensemble'], a['check'], {'summary': summary, 'suffix': '_combined'},
+                   meta=a.get('meta'))
 
     def _rows_to_merged(groups, rows):
         rows = sorted({r for r in rows if 0 <= r < len(groups)})
@@ -6481,15 +6483,35 @@ def run_config_gui(pipeline_callback=None):
     def _ts_outdir():
         return ts_out_dir['dir'] or paths.OUTPUT_DIR
 
-    def ts_publish(results, lc_mode, resolved_ensemble, check_star_data, faint=None):
+    def _ts_meta_now():
+        """v5.28: the GUI values a light curve is labelled with, read when the run STARTS (main thread).
+        ts_publish used to read them when writing, so a Combine / regroup after a multiband run (or after
+        changing the filter or target) wrote e.g. R data under the V name and overwrote the V files."""
+        try:
+            cat_ = vars_dict["reference_catalog"][0].get()
+        except Exception:
+            cat_ = "na"
+        do_tr_ = bool(ts_do_trans_var.get())
+        return {'target': ts_target_name_var.get(), 'target_ra': ts_target_ra_var.get(),
+                'target_dec': ts_target_dec_var.get(), 'filter': ts_filter_var.get(),
+                'target_bv': ts_target_bv_var.get(), 'do_trans': do_tr_,
+                'coeff': float(ts_coeff_var.get()) if do_tr_ else 0.0,
+                'chart': ts_chart_var.get(), 'obs': ts_obs_var.get(), 'catalog': cat_}
+
+    def ts_publish(results, lc_mode, resolved_ensemble, check_star_data, faint=None, meta=None):
         """v4.44: write CSV / AAVSO report / plot and fill table + summary for a finished light curve
-        (normal run, or faint-target run / re-combination; `faint` = dict with info for the summary)."""
+        (normal run, or faint-target run / re-combination; `faint` = dict with info for the summary).
+        v5.28: meta = the run's labels (_ts_meta_now at the start of the run); the GUI only as fallback."""
         from python.time_series import save_aavso_report, plot_light_curve
-        base_name = ts_target_name_var.get().replace(' ','_')
+        meta = meta or _ts_meta_now()
+        # v5.28: what is needed to write the files again (Toggle SUSPECT / OK)
+        vars_dict["ts_last_publish"] = {'lc_mode': lc_mode, 'ensemble': resolved_ensemble, 'check': check_star_data,
+                                        'faint': faint, 'meta': meta, 'outdir': ts_out_dir['dir']}
+        base_name = meta['target'].replace(' ','_')
         suffix = {"calibrated": "", "relative": "_relflux", "raw": "_rawADU"}.get(lc_mode, "")
         # v5.8: band in the file names (not for V, as before) - a V and an R light curve of the
         # same night no longer overwrite each other
-        band_sfx_ = ts_filter_var.get().upper()
+        band_sfx_ = meta['filter'].upper()
         band_sfx_ = "" if band_sfx_ in ("V", "") else f"_{band_sfx_}"
         base_name += band_sfx_
         if faint:
@@ -6520,8 +6542,8 @@ def run_config_gui(pipeline_callback=None):
             from python.time_series import comparison_star_records, catalogue_offset, lc_header_lines
             from python.version import __version__ as _ver
             import datetime as _dt
-            cat_name_ = vars_dict["reference_catalog"][0].get()
-            band_ = ts_filter_var.get().upper()
+            cat_name_ = meta['catalog']
+            band_ = meta['filter'].upper()
             recs_ = comparison_star_records(resolved_ensemble, check_star_data, cat_name_, 'V' if band_ == 'L' else band_)
             off_, n_off_ = catalogue_offset(recs_)
             vars_dict['ts_cat_used'] = {str(r_.get('cat_source', '')) for r_ in recs_ if r_.get('cat_source')}   # v5.22.2
@@ -6533,12 +6555,12 @@ def run_config_gui(pipeline_callback=None):
                     if ml_ is not None and np.isfinite(ml_):
                         r_['mag_limit_catalogue'] = ml_ + off_
             meta_ = {'version': _ver, 'written': _dt.datetime.now().strftime('%Y-%m-%d %H:%M'),
-                     'target': ts_target_name_var.get(), 'target_ra': ts_target_ra_var.get(),
-                     'target_dec': ts_target_dec_var.get(), 'filter': band_, 'mode': lc_mode,
-                     'target_colour': ts_target_bv_var.get(),
-                     'transformation': 'YES' if ts_do_trans_var.get() else 'NO',
-                     'coefficient': ts_coeff_var.get() if ts_do_trans_var.get() else 0.0,
-                     'chart': ts_chart_var.get(), 'reference_catalogue': cat_name_}
+                     'target': meta['target'], 'target_ra': meta['target_ra'],
+                     'target_dec': meta['target_dec'], 'filter': band_, 'mode': lc_mode,
+                     'target_colour': meta['target_bv'],
+                     'transformation': 'YES' if meta['do_trans'] else 'NO',
+                     'coefficient': meta['coeff'],
+                     'chart': meta['chart'], 'reference_catalogue': cat_name_}
             header_lines = lc_header_lines(meta_, recs_)
             try:                                              # v5.22: masters used
                 from python import master_frames as _mf3
@@ -6568,10 +6590,10 @@ def run_config_gui(pipeline_callback=None):
             comp_mag = "na" if len(resolved_ensemble) > 1 else resolved_ensemble[0]['mag_std']
             check_name = check_star_data['name'] if check_star_data else "na"
             check_mag = check_star_data['mag_std'] if check_star_data else "na"
-            is_trans = "YES" if ts_do_trans_var.get() and abs(ts_coeff_var.get()) > 1e-5 else "NO"
+            is_trans = "YES" if meta['do_trans'] and abs(meta['coeff']) > 1e-5 else "NO"
 
             # Construct header comments (Fix)
-            cat_name = vars_dict.get("reference_catalog", (tk.StringVar(value="na"), None))[0].get()
+            cat_name = meta['catalog']
             import re as _re22                                # v5.22.2: name the catalogue that answered
             used_ = vars_dict.get('ts_cat_used') or set()
             m_ = [_re22.search(r'local (.+?) copy instead of', u_) for u_ in used_]
@@ -6599,17 +6621,17 @@ def run_config_gui(pipeline_callback=None):
                 aavso_rows_ = [dict(r_, notes=report_notes + forced_note_) if r_.get('combined') == 'fixed position'
                                else r_ for r_ in results]
 
-            save_aavso_report(aavso_rows_, out_aavso, ts_target_name_var.get(), aavso_band(ts_filter_var.get()), ts_obs_var.get(),
+            save_aavso_report(aavso_rows_, out_aavso, meta['target'], aavso_band(meta['filter']), meta['obs'],
                               comp_name=comp_name, comp_mag=comp_mag, 
                               check_name=check_name, check_mag=check_mag,
                               trans=is_trans, software_version=APP_VERSION,
                               comments=report_comments,
                               notes=report_notes,
-                              chart=ts_chart_var.get())
+                              chart=meta['chart'])
             try:                                         # v5.20.1: own record of the stars used
                 from python import lc_autofill as _la
-                _la.record_use(os.path.join(paths.CACHE_DIR, "lc_star_history.json"), ts_target_name_var.get(),
-                               ts_filter_var.get(), [s_['name'] for s_ in resolved_ensemble],
+                _la.record_use(os.path.join(paths.CACHE_DIR, "lc_star_history.json"), meta['target'],
+                               meta['filter'], [s_['name'] for s_ in resolved_ensemble],
                                check_star_data['name'] if check_star_data else '', os.path.abspath(out_aavso))
             except Exception as e_:
                 print(f"Light Curves: stars used not recorded ({e_})")
@@ -6670,7 +6692,7 @@ def run_config_gui(pipeline_callback=None):
         # Save a plot file (thread-safe, object-oriented matplotlib)
         try:
             mode_lbl = {"raw": " - Raw ADU", "relative": " - Relative flux"}.get(lc_mode, "")
-            plot_light_curve(results, f"{ts_target_name_var.get()} ({ts_filter_var.get()} Filter){mode_lbl}", out_plot,
+            plot_light_curve(results, f"{meta['target']} ({meta['filter']} Filter){mode_lbl}", out_plot,
                              plot_options={"y_quantity": get_ts_y_quantity()})
         except Exception as e:
             print(f"Warning: could not save plot: {e}")
@@ -6717,7 +6739,7 @@ def run_config_gui(pipeline_callback=None):
 
         # Update summary
         mode_names = {"calibrated": "Calibrated magnitudes", "relative": "Relative flux (ensemble ADU, no catalogue mags)", "raw": "Raw ADU (target only)"}
-        summary_text = f"Target: {ts_target_name_var.get()}  |  Filter: {ts_filter_var.get()}  |  " + (f"Points: {len(results)} (from {sum(r.get('n_frames', 1) for r in results)} frames)\n" if faint else f"Files: {len(results)}\n")
+        summary_text = f"Target: {meta['target']}  |  Filter: {meta['filter']}  |  " + (f"Points: {len(results)} (from {sum(r.get('n_frames', 1) for r in results)} frames)\n" if faint else f"Files: {len(results)}\n")
         summary_text += f"Mode:         {mode_names.get(lc_mode, lc_mode)}\n"
         summary_text += f"Saved CSV:    {os.path.abspath(out_csv)}\n"
         summary_text += f"Saved Plot:   {os.path.abspath(out_plot)}\n"
@@ -6918,6 +6940,7 @@ def run_config_gui(pipeline_callback=None):
             print_psf_fitting=bool(vars_dict.get("print_psf_fitting", [None, None])[0].get()) if "print_psf_fitting" in vars_dict else False,
         )
         _ts_faint_on = bool(ts_faint_var.get())
+        _ts_meta = _ts_meta_now()                        # v5.28: labels of this run (filter, target, TRANS, ...)
         _ts_target_bv = ts_target_bv_var.get()
         _ts_coeff_term = ts_coeff_var.get() if ts_do_trans_var.get() else 0.0
 
@@ -7000,11 +7023,12 @@ def run_config_gui(pipeline_callback=None):
             if _ts_faint_on:
                 # v4.44: faint target - forced photometry at a fixed position, frames combined afterwards
                 results, msg, faint_ctx = run_faint_target(files, tar_c, resolved_ensemble, check_star_data, lc_mode,
-                                                           flux_per_second, lc_stack_mode, lc_sky_factor, update_prog)
+                                                           flux_per_second, lc_stack_mode, lc_sky_factor, update_prog,
+                                                           meta=_ts_meta)
                 root.after(0, lambda: cancel_btn.pack_forget())
                 if results:
                     vars_dict["ts_last_run_kind"] = 'faint'          # v5.6
-                    _in_main(ts_publish, results, lc_mode, resolved_ensemble, check_star_data, faint_ctx)
+                    _in_main(ts_publish, results, lc_mode, resolved_ensemble, check_star_data, faint_ctx, _ts_meta)
                     return True
                 else:
                     _later(ts_status_var.set, f"Failed: {msg}")
@@ -7038,9 +7062,10 @@ def run_config_gui(pipeline_callback=None):
                     'args': {'lc_mode': lc_mode, 'ensemble': resolved_ensemble, 'check': check_star_data,
                              'target': (tar_c.ra.deg, tar_c.dec.deg), 'target_bv': _ts_target_bv,
                              'coeff_term': _ts_coeff_term,
-                             'flux_per_second': flux_per_second, 'stack_mode': lc_stack_mode, 'sky_factor': lc_sky_factor}}
+                             'flux_per_second': flux_per_second, 'stack_mode': lc_stack_mode, 'sky_factor': lc_sky_factor,
+                             'meta': _ts_meta}}
                 vars_dict["ts_last_run_kind"] = 'normal'
-                _in_main(ts_publish, results, lc_mode, resolved_ensemble, check_star_data, faint_ctx)
+                _in_main(ts_publish, results, lc_mode, resolved_ensemble, check_star_data, faint_ctx, _ts_meta)
                 return True
             else:
                 _later(ts_status_var.set, f"Failed: {msg}")
@@ -7127,7 +7152,9 @@ def run_config_gui(pipeline_callback=None):
         ts_out_dir['dir'] = tmp_dir
 
         def next_band():
-            if state['i'] >= len(bands) or cancel_event.is_set():
+            if cancel_event.is_set():
+                state['cancelled'] = True
+            if state['i'] >= len(bands) or state.get('cancelled'):
                 finish()
                 return
             b = bands[state['i']]
@@ -7137,6 +7164,14 @@ def run_config_gui(pipeline_callback=None):
             ts_status_var.set(f"Multiband {state['i'] + 1}/{len(bands)}: light curve {b} ...")
 
         def band_done(b, ok):
+            # v5.28: Cancel during a band ends the whole multiband run (the next run cleared the flag, so the
+            # later bands ran and the submission file was written from an incomplete band)
+            if cancel_event.is_set() or state.get('cancelled'):
+                state['cancelled'] = True
+                state['faint_redo'] = None
+                ts_faint_var.set(state['faint_was'])
+                finish()
+                return
             if state['faint_redo'] == b:                 # v5.9.1: fixed-position re-run of a faint band finished
                 state['faint_redo'] = None
                 ts_faint_var.set(state['faint_was'])
@@ -7189,6 +7224,10 @@ def run_config_gui(pipeline_callback=None):
                 ts_filter_var.set(state['orig'])
             except tk.TclError:
                 pass
+            if state.get('cancelled'):               # v5.28: no two-band or submission files from a cancelled run
+                ts_status_var.set("Multiband analysis cancelled - no two-band or AAVSO submission file written "
+                                  "(light curves of the bands measured so far are in output/temp).")
+                return
             target = ts_target_name_var.get().strip() or 'target'
             setup_ = vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else ""
             lines = [f"Multiband analysis of {target} - Calibra {APP_VERSION}",
@@ -7533,6 +7572,19 @@ def run_config_gui(pipeline_callback=None):
                 vals[-1] = new_flag
                 ts_tree.item(item, values=vals)
         on_inline_toggle()
+        # v5.28: the CSV (read by Period Analysis and two-band), the AAVSO file and the plot are written
+        # again with the new flags; before, only the plot changed
+        lp_ = vars_dict.get("ts_last_publish")
+        if lp_ and results:
+            was_ = ts_out_dir['dir']
+            ts_out_dir['dir'] = lp_.get('outdir')
+            try:
+                ts_publish(results, lp_['lc_mode'], lp_['ensemble'], lp_['check'], lp_['faint'], meta=lp_['meta'])
+                ts_status_var.set("Flag changed - CSV, AAVSO report and plot written again.")
+            except Exception as e_:
+                messagebox.showerror("Toggle Flag", f"The files could not be written again: {e_}")
+            finally:
+                ts_out_dir['dir'] = was_
 
     ts_tree.bind("<Button-3>", on_ts_tree_right_click)
 
@@ -7540,6 +7592,11 @@ def run_config_gui(pipeline_callback=None):
     # =========================================================================
     # --- TAB: DATA MINING ---
     # =========================================================================
+    def _dm_known_var(s_):
+        '''v5.28: a star matched to a VSX variable - not one listed as constant (CST). CST stars keep their
+        VSX name in the table, but they used to count as "Known" and were excluded as comparison stars.'''
+        return bool(str(s_.get('vsx_name', '')).strip()) and 'constant' not in str(s_.get('vsx_type', '')).lower()
+
     dm_container = tk.Frame(tab_datamining, bg="white")
     dm_container.pack(fill="both", expand=True, padx=20, pady=10)
 
@@ -7606,7 +7663,7 @@ def run_config_gui(pipeline_callback=None):
 
     def on_clear_dm_cache():
         import shutil as _sh
-        from python.data_mining import DM_CACHE_DIR
+        DM_CACHE_DIR = paths.DM_CACHE_DIR      # v5.28: was imported from data_mining (ImportError - it lives in paths)
         if os.path.isdir(DM_CACHE_DIR) and messagebox.askyesno("Clear Data Mining Cache",
                 f"Delete all stored Data Mining measurements in\n{os.path.abspath(DM_CACHE_DIR)} ?"):
             _sh.rmtree(DM_CACHE_DIR, ignore_errors=True)
@@ -7782,7 +7839,7 @@ def run_config_gui(pipeline_callback=None):
                     n_suspects = len(suspect_stars_list)
                     n_noisy = len(noisy_stars_list)
                     n_total = len(final_stats)
-                    n_known = sum(1 for s in final_stats if s.get('is_suspect') and s.get('vsx_name'))
+                    n_known = sum(1 for s in final_stats if s.get('is_suspect') and _dm_known_var(s))
                     n_new = max(0, n_suspects - n_known)
                     med_rms = float(np.median([s_["rms"] for s_ in final_stats]))
                     
@@ -7840,8 +7897,8 @@ def run_config_gui(pipeline_callback=None):
                 continue
             if s_.get('is_suspect') or s_.get('is_noisy') or s_.get('high_bg_var'):
                 continue
-            if str(s_.get('vsx_name', '')).strip():
-                continue                                  # known variable
+            if _dm_known_var(s_):
+                continue                                  # known variable (v5.28: not a CST star)
             if int(s_.get('n_valid', 0)) < 0.95 * n_max:
                 continue
             nr = s_.get('noise_ratio', np.nan)
@@ -8377,7 +8434,7 @@ def run_config_gui(pipeline_callback=None):
                 
                 # Update summary banner
                 n_suspects = len(suspect_stars_list)
-                n_known = sum(1 for s in final_stats if s.get('is_suspect') and s.get('vsx_name'))
+                n_known = sum(1 for s in final_stats if s.get('is_suspect') and _dm_known_var(s))
                 n_new = max(0, n_suspects - n_known)
                 
                 dm_summary_labels["total_suspects"].config(text=str(n_suspects), fg="#d32f2f" if n_suspects > 0 else "#1a3a5f")
@@ -9001,6 +9058,25 @@ def run_config_gui(pipeline_callback=None):
     tk.Label(fv_container, textvariable=fv_status_var, fg="#d32f2f", bg="white", font=("Arial", 10, "bold"),
              wraplength=800, justify="left").pack(anchor="w", pady=4)
 
+    def _fv_coeff(filt):
+        '''v5.28: colour coefficient for the Field Variables band: from the instrument setup for THAT band;
+        the Light Curves Color Term field only when Light Curves has the same band. Before, the Light
+        Curves value (and TRANS=YES) was used whatever the Field Variables filter was.'''
+        if not ts_do_trans_var.get():
+            return 0.0
+        try:
+            from python.transforms import setup_coeff
+            setup_ = vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else ""
+            val_, _c = setup_coeff(setup_, filt)
+            if val_ is not None:
+                return float(val_)
+        except Exception:
+            pass
+        if filt == ts_filter_var.get().upper():
+            return float(ts_coeff_var.get())
+        print(f"Field Variables: no colour coefficient for band {filt} in the instrument setup - not transformed.")
+        return 0.0
+
     def on_fv_run():
         use = [t for t in fv_targets if t.get('use', True) and t.get('ra') is not None]
         if not use:
@@ -9039,7 +9115,7 @@ def run_config_gui(pipeline_callback=None):
                 centroid_tracking_shift=float(vars_dict["centroid_tracking_shift"][0].get()) if "centroid_tracking_shift" in vars_dict else 4.0,
                 stack_mode=vars_dict["stack_mode"][0].get() if "stack_mode" in vars_dict else "average",
                 sky_noise_factor=float(vars_dict["sky_noise_factor"][0].get()) if "sky_noise_factor" in vars_dict else 1.0,
-                coeff_term=float(ts_coeff_var.get()) if ts_do_trans_var.get() else 0.0)
+                coeff_term=_fv_coeff(filt))
             try:
                 settings['k_coeff'] = extinction_k(filt)
             except (KeyError, tk.TclError, ValueError):
@@ -9050,7 +9126,7 @@ def run_config_gui(pipeline_callback=None):
         cat_type = vars_dict["reference_catalog"][0].get() if "reference_catalog" in vars_dict else "ATLAS"
         obs_code, chart = ts_obs_var.get(), ts_chart_var.get()
         write_aavso = bool(fv_aavso_var.get())
-        is_trans = "YES" if ts_do_trans_var.get() and abs(float(ts_coeff_var.get())) > 1e-5 else "NO"
+        is_trans = "YES" if abs(settings['coeff_term']) > 1e-5 else "NO"
         ra_c, dec_c, rad = field
         w0, shape0 = good_fp[0][1], good_fp[0][2]
         fv_cancel.clear()
@@ -9875,7 +9951,7 @@ def run_config_gui(pipeline_callback=None):
         elif bottom.startswith("O"):
             _pa_draw_oc(ax3)
         else:
-            f_ph, others, label = None, None, ""
+            f_ph, label = None, ""
             sel = pa_selected_freq()
             if pa['preview'] is not None:
                 f_ph, label = pa['preview'], f"preview f = {pa['preview']:.6f} c/d (P = {1 / pa['preview']:.6g} d)"
@@ -9885,10 +9961,10 @@ def run_config_gui(pipeline_callback=None):
                 f_ph = fit['freqs'][i]
                 # data minus all OTHER frequencies; v4.23: frequencies that are harmonics of the
                 # selected one (2f, 3f, ...) are kept, they belong to the shape of its light curve
-                from python.period_analysis import model_curve
-                res_ = 1.0 / max(t.max() - t.min(), 1e-6)
-                keep = [j for j, fj in enumerate(fit['freqs'])
-                        if j == i or (fj > f_ph and abs(fj / f_ph - round(fj / f_ph)) * f_ph < res_ and round(fj / f_ph) >= 2)]
+                # v5.28: the same harmonic test as the phase window and times_of_maximum (harmonic_family);
+                # the tab used its own tolerance (1/T), so the two plots could keep different frequencies
+                from python.period_analysis import model_curve, harmonic_family
+                keep = harmonic_family(fit, i)
                 only = dict(fit, freqs=[fit['freqs'][j] for j in keep], components=[fit['components'][j] for j in keep],
                             nharm=[fit['nharm'][j] for j in keep], offset=0.0)
                 yres = fit['residuals'] + model_curve(only, t)
