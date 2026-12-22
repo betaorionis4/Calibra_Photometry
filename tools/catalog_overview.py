@@ -139,6 +139,14 @@ def main(argv=None, emit=None):
     ap.add_argument('--report', default='catalog_overview.csv')
     a = ap.parse_args(argv)
     root = os.path.abspath(a.root)
+    if a.reduce:
+        # v5.23: the reduced copies must not land inside the catalogue folder (with --reduce equal to
+        # the root, a copy overwrote its own input before it was read)
+        red_root = os.path.normcase(os.path.abspath(a.reduce))
+        r_ = os.path.normcase(root)
+        if red_root == r_ or red_root.startswith(r_.rstrip(os.sep) + os.sep):
+            _emit("--reduce must be a folder outside the catalogue folder.")
+            return 2
     found = lc.detect_catalogs(root)
     if not found:
         _emit(f"No catalogues recognised in {root}.")

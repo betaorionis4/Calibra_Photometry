@@ -65,9 +65,18 @@ class FITSViewer:
         # Load FITS Data and WCS header
         try:
             with fits.open(fits_path) as hdul:
+                # v5.23: the first HDU with an image (an empty primary HDU, e.g. compressed .fz or
+                # extension files, crashed); a cube (e.g. RGB) shows its first plane
+                hdu = next((h for h in hdul if getattr(h, 'data', None) is not None
+                            and getattr(h.data, 'ndim', 0) >= 2), None)
+                if hdu is None:
+                    raise ValueError("no image data in the file")
+                data_ = hdu.data
+                while data_.ndim > 2:
+                    data_ = data_[0]
                 # v4.16: float32 halves the memory (a 6248x4176 frame used 209 MB as float64)
-                self.data = hdul[0].data.astype(np.float32)
-                self.header = hdul[0].header
+                self.data = np.asarray(data_, dtype=np.float32)
+                self.header = hdu.header
                 self.wcs = WCS(self.header)
                 self.has_wcs = self.wcs.has_celestial
         except Exception as e:
@@ -1369,8 +1378,12 @@ class FITSViewer:
 
         star_data = self._mark_star(x, y, "Check", "blue")
         if star_data:
+            # v5.23: _mark_star removes a marked star within 10 px of the click (then check_star is None);
+            # only a check star that is still marked is demoted - one 5-10 px away used to become an
+            # invisible reference whose removed markers raised on 'Clear All'
+            old_still_marked = old_check is not None and self.check_star is old_check
             self.check_star = star_data
-            if old_check:
+            if old_check and old_still_marked:
                 # Demote old check star to reference list
                 if np.sqrt((old_check['x'] - star_data['x'])**2 + (old_check['y'] - star_data['y'])**2) > 5.0:
                     old_check['role'] = 'Reference'
@@ -1626,6 +1639,8 @@ class FITSViewer:
                 self.on_the_spot_zp = median_zp
             elif zps:
                 self.on_the_spot_zp = np.median(zps)
+            else:
+                self.on_the_spot_zp = None      # v5.23: no stale ZP when no reference has a catalogue value
             if self.on_the_spot_zp is not None:
                 cat_ = str(self.ref_catalog or 'catalogue')
                 cat_ = os.path.basename(cat_) if os.path.isfile(cat_) else cat_

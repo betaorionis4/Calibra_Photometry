@@ -4,6 +4,50 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.23] — 2026-12-22 — Bug fixes from the code review (results and GUI)
+
+Changed files: `gui.py`, `python/aavso_sequences.py`, `python/aavso_tab.py`, `python/apass_dr10.py`, `python/calibration.py`, `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/data_mining.py`, `python/diff_photometry.py`, `python/faint_target.py`, `python/fits_viewer.py`, `python/globular_fit.py`, `python/instruments.py`, `python/local_catalogs.py`, `python/master_frames.py`, `python/neighbours.py`, `python/noise.py`, `python/osc_splitter.py`, `python/paths.py`, `python/planner.py`, `python/planner_tab.py`, `python/psf_fitting.py`, `python/spectra.py`, `python/time_series.py`, `python/version.py`, `tests/test_calibra.py`, `tools/catalog_overview.py`, `docs/user_manual.md`, `README.md`.
+
+All items of the code review of 2026-12-22 (`R1`–`R26`, `G1`–`G18`).
+
+### Fixed - results
+- **Missing magnitudes**: a reference CSV or AAVSO chart star without B−V (or without B) no longer gets B = V (colour 0); a missing V is no longer read as V = 0.0. Stored AAVSO sequences are repaired on loading.
+- **RA near 0h/24h**: catalogue matches, the VSX cache distance, field centres (colour calibration, Differential Photometry) and the local-catalogue index test wrap RA correctly.
+- **Matching one-to-one**: each reference star keeps only its nearest detection (zero points), and B and V detections are paired both ways (Differential Photometry).
+- **Frame times**: `JD`, `MJD-OBS`, `MJD`, `DATE-OBS` (with `T` or space) or a date-only `DATE-OBS` plus `TIME-OBS`/`UT`/`UTSTART`; a frame without a time is skipped with a message instead of getting JD 0. Time-zone offsets in `DATE-OBS` are respected (master selection by date).
+- **Airmass**: a frame without `AIRMASS` gives "na" in the AAVSO report (was 1.0); the extinction term still uses 1.0.
+- **HJD**: when the HJD cannot be computed the JD is used with a message (was None).
+- **Saturated comparison stars** (peak ≥ 95 % of `SATURATE`/`DATAMAX` or of the setup's saturation level) are left out of the ensemble for that frame.
+- **Ensemble zero point** (calibrated mode, faint target): weighted mean with an error floor of 0.01 mag and 3σ (MAD) clipping from 3 stars on; the error is never below the scatter/√N.
+- **Faint target, combined points**: the zero-point error is no longer divided by √n (it is the same in all frames of a group).
+- **AAVSO report**: `KMAG` "na" when the check star was not measured; `#DATE=JD` when HJD is not used.
+- **Neighbour subtraction** removes the neighbour's light inside the aperture, not its total light.
+- **PSF photometry**: saturation is tested inside the aperture only; a fit that moves the star by more than max(1.5 px, FWHM/2) keeps the detected position.
+- **Master frames**: flats with median ≤ 0 are left out; the cache tag includes darks and "flat already bias-subtracted"; filter from file name needs a separator for single letters (`_V_`, not any `V`).
+- **Globular-cluster fit**: A_V = 3.1·E(B−V) (Harris catalogue convention); HB peak threshold corrected.
+- **Debayer**: R/B fill identical for all four Bayer patterns.
+- **Grating spectra**: the cut-out is sized from the tilt guess.
+- **Planner**: time grid and transit in UTC (nights across a DST change were off by one hour).
+- **AAVSO Data**: short JD forms (< 20000 → +2450000), nights grouped by whole JD; "last" without a number no longer fails.
+
+### Fixed - GUI
+- *Run Analysis Pipeline* no longer fails on an invalid field that the run does not use.
+- Differential Photometry: min S/N and check-star fields stay editable; target coordinates saved in the session.
+- *Load Session* (button and at start) restores everything (instrument setup, calibration, local catalogues, AAVSO IDs, file table).
+- *Clear AAVSO Cache & Re-fetch* really re-fetches.
+- Period Analysis: preparing new data resets fit, frequencies and plots; invalid harmonics or P ≤ 0 give a message.
+- Data Mining: invalid settings give a message before anything changes; the Cancel button is removed after the run; frames without data or WCS are skipped with a message.
+- Light Curves: a second click on *Generate Light Curve* or *Multiband Analysis* while a run is going shows a message instead of starting a second run; the Cancel button is hidden after errors too.
+- FITS Viewer: files whose image is not in the first HDU, and cubes (first plane); the check star is demoted only if still marked; errors shown in a pop-up.
+- Cluster CMD: the E(B−V) field accepts a comma; per-cluster buttons use their own value.
+- JSON settings (instruments, master config, local catalogues, APASS log, AAVSO cross-match) are written atomically; renaming an instrument setup only in case works.
+- `tools/catalog_overview.py --reduce` refuses the catalogue root itself.
+
+### Tests
+- 13 new tests `test_v523_*`; fixture `_star_field` with valid times. 134 tests pass.
+
+---
+
 ## [5.22.2] — 2026-12-20 — Light Curves: colour term from the instrument setup
 
 Changed files: `gui.py`, `python/version.py`, `docs/user_manual.md`, `README.md`.

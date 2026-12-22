@@ -573,6 +573,18 @@ def save_to_cache(ref_stars, ra, dec, radius, catalog_name, cache_dir=None, verb
     if verbose:
         print(f"Saved catalog to cache: {cache_file}")
 
+def _dra(ra1, ra2):
+    """v5.23: RA difference ra1 - ra2 in degrees, wrapped into -180..180 (fields near RA 0h,
+    e.g. NGC 7790 at 359.7 deg: a star at RA 0.1 deg is 0.4 deg away, not 359.6)."""
+    return (np.asarray(ra1, dtype=float) - ra2 + 180.0) % 360.0 - 180.0
+
+
+def _num_or_nan(text):
+    """v5.23: first number of a catalogue cell ('12.345 (0.021)' -> 12.345); NaN if there is none."""
+    m_ = re.match(r'\s*(-?\d+(?:\.\d*)?|-?\.\d+)', str(text or ''))
+    return float(m_.group(1)) if m_ else np.nan
+
+
 def read_reference_catalog(csv_path):
     """
     Reads the AAVSO reference star CSV.
@@ -591,8 +603,8 @@ def read_reference_catalog(csv_path):
                 auid = row.get('AUID', 'Unknown')
                 ra_str = row.get('RA', '')
                 dec_str = row.get('Dec', '')
-                v_str = row.get('V', '')
-                bv_str = row.get('B-V', '0.0')
+                v_str = row.get('V', '') or ''
+                bv_str = row.get('B-V', '') or ''
                 
                 # Extract decimal degrees inside brackets e.g. [144.38566589°]
                 ra_match = re.search(r'\[(.*?)[°]\]', ra_str)
@@ -606,12 +618,16 @@ def read_reference_catalog(csv_path):
                     ra_deg = float(ra_str)
                     dec_deg = float(dec_str)
                 
-                # Extract magnitudes, ignoring uncertainties in parentheses
-                v_mag = float(v_str.split()[0]) if v_str else np.nan
-                bv_mag = float(bv_str.split()[0]) if bv_str else 0.0
-                
-                # Calculate B magnitude: B = (B-V) + V
-                b_mag = bv_mag + v_mag
+                # Extract magnitudes, ignoring uncertainties in parentheses.
+                # v5.23: each field on its own; a missing or non-numeric value ('', '—') is NaN.
+                # Before, an empty B-V gave B = V (a B calibrator with colour 0) and a '—' dropped
+                # the whole row, including its valid V.
+                v_mag = _num_or_nan(v_str)
+                bv_mag = _num_or_nan(bv_str)
+                # B = (B-V) + V, only if both are known
+                b_mag = bv_mag + v_mag if np.isfinite(bv_mag) and np.isfinite(v_mag) else np.nan
+                if not np.isfinite(v_mag) and not np.isfinite(b_mag):
+                    continue
                 
                 ref_stars.append({
                     'id': auid,
@@ -785,7 +801,7 @@ def get_vsx_stars(ra_deg, dec_deg, radius_arcmin=15, cache_dir=None, verbose=Tru
                             c_rad = float(parts[3])
                             
                             # Check if the center is within 0.05 degrees (3 arcmin)
-                            dist_deg = np.sqrt(((c_ra - ra_deg) * np.cos(np.radians(dec_deg)))**2 + (c_dec - dec_deg)**2)
+                            dist_deg = np.sqrt((_dra(c_ra, ra_deg) * np.cos(np.radians(dec_deg)))**2 + (c_dec - dec_deg)**2)   # v5.23: RA wrap
                             if dist_deg < 0.05:
                                 # Check if cached radius adjusted for the offset covers the requested radius (with a 2 arcmin tolerance)
                                 if (c_rad - dist_deg * 60.0) >= (radius_arcmin - 2.0):
@@ -814,7 +830,7 @@ def get_vsx_stars(ra_deg, dec_deg, radius_arcmin=15, cache_dir=None, verbose=Tru
                     # Only keep stars within the requested radius of the requested center
                     star_ra = float(row['ra_deg'])
                     star_dec = float(row['dec_deg'])
-                    dist_arcmin = np.sqrt(((star_ra - ra_deg) * np.cos(np.radians(dec_deg)))**2 + (star_dec - dec_deg)**2) * 60.0
+                    dist_arcmin = np.sqrt((_dra(star_ra, ra_deg) * np.cos(np.radians(dec_deg)))**2 + (star_dec - dec_deg)**2) * 60.0   # v5.23: RA wrap
                     if dist_arcmin <= radius_arcmin:
                         max_val = float(row['max']) if row.get('max') and row['max'] != 'nan' else np.nan
                         min_val = float(row['min']) if row.get('min') and row['min'] != 'nan' else np.nan
@@ -1029,18 +1045,24 @@ def match_and_calibrate(results, ref_catalog_file, filter_name, tolerance_arcsec
                 det_dec.append(float(rs['dec_deg']))
             
     if not det_valid:
-        print(f"WARNING: No detected stars with SNR >= {snr_threshold} to match.")
+        print(f"WARNING: No detected stars with SNR >= {snr_threshold} to match - no zero point.")
         for rs in results:
             rs['mag_calibrated'] = np.nan
-        return
+            rs['mag_calibrated_err'] = np.nan
+        return np.nan, np.nan        # v5.23: before None, and the caller reported the default ZP as used
         
     det_coords = SkyCoord(ra=det_ra*u.deg, dec=det_dec*u.deg)
     
-    idx, d2d, d3d = det_coords.match_to_catalog_sky(ref_coords)
+    idx, d2d, _ = det_coords.match_to_catalog_sky(ref_coords)
     
     match_mask = d2d.arcsec < tolerance_arcsec
+    # v5.23: one detection per reference star - the closest one (a double detection of one star
+    # used to count twice in the zero point)
+    for j in np.unique(idx[match_mask]):
+        dup = np.where(match_mask & (idx == j))[0]
+        if len(dup) > 1:
+            match_mask[dup[np.argsort(d2d.arcsec[dup])[1:]]] = False
     matched_det = np.array(det_valid)[match_mask]
-    matched_ref_mags = ref_mags[idx[match_mask]]
     
     if len(matched_det) == 0:
         print(f"WARNING: No matches found within {tolerance_arcsec} arcsec. Applying default Zero Point: {default_zp:.3f}")
@@ -1310,9 +1332,10 @@ def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
                 ra = float(coord_matches[0])
                 dec = float(coord_matches[1])
                 
-                # 3. Magnitudes
-                v_mag = 0.0
-                b_mag = 0.0
+                # 3. Magnitudes (v5.23: NaN when the chart has no value; before, a missing V was
+                # 0.0 and a missing B was set to V, so B light curves used V for such stars)
+                v_mag = np.nan
+                b_mag = np.nan
                 
                 # V Mag
                 v_idx = col_map.get('V', 4)
@@ -1331,7 +1354,6 @@ def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
                     bv_val = cells[bv_idx].split('(')[0].strip()
                     if bv_val: b_mag = v_mag + float(bv_val)
                 
-                if b_mag == 0.0: b_mag = v_mag
 
                 # v5.7.2: Rc, Ic and the errors given by the chart
                 def _cell(key):
@@ -1354,8 +1376,8 @@ def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
                     'auid': auid,
                     'ra': ra,
                     'dec': dec,
-                    'V_mag': round(v_mag, 3),
-                    'B_mag': round(b_mag, 3),
+                    'V_mag': round(v_mag, 3) if np.isfinite(v_mag) else np.nan,
+                    'B_mag': round(b_mag, 3) if np.isfinite(b_mag) else np.nan,
                     'R_mag': r_mag, 'I_mag': i_mag,                        # v5.7.2 (Cousins Rc, Ic)
                     'V_err': v_err, 'B_err': b_err, 'R_err': r_err, 'I_err': i_err,
                 })

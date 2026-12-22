@@ -86,9 +86,7 @@ def _load_log():
 
 def _save_log(entries):
     try:
-        os.makedirs(os.path.dirname(paths.APASS_LOG_FILE), exist_ok=True)
-        with open(paths.APASS_LOG_FILE, 'w', encoding='utf-8') as f:
-            json.dump(entries[-2000:], f, indent=1)
+        paths.write_json_atomic(paths.APASS_LOG_FILE, entries[-2000:], indent=1)     # v5.23: atomic
     except OSError:
         pass
 

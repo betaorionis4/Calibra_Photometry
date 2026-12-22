@@ -298,7 +298,9 @@ def build(parent, root, vars_dict, hooks):
                                            + (f" (Hunt & Reffert not reachable: {msg[:80]})" if msg else
                                               " (not in Hunt & Reffert 2023)") + "; set the radius yourself.")))
             except Exception as e:
-                ui(lambda: status_var.set(f"{nm} not found ({e}). Enter RA/Dec, or use the image centre."))
+                # v5.23: e bound as a default - Python deletes 'e' after the except block, so the
+                # message (shown later on the GUI thread) raised a NameError and never appeared
+                ui(lambda e_=e: status_var.set(f"{nm} not found ({e_}). Enter RA/Dec, or use the image centre."))
         threading.Thread(target=work, daemon=True).start()
 
     def image_centre():
@@ -755,7 +757,7 @@ def build(parent, root, vars_dict, hooks):
         try:
             ef = None
             if not efit_var.get():
-                ef = float(efix_var.get())
+                ef = float(efix_var.get().replace(',', '.'))      # v5.23: '0,3' as in the GC fit
             kind = seqkind_var.get()
             seqsrc = 'ZAMS' if kind == 'zams' else (seqfile_var.get().strip() or None) if kind == 'file' else None
             seq = cc.read_sequence(seqsrc)

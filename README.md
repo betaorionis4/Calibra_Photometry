@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.22.2 — 2026-12-20  
+**Version:** 5.23 — 2026-12-22  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -23,6 +23,11 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Data Mining**: search for unknown variables from excess scatter.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.23 (2026-12-22)
+
+- **Bug fixes from a full code review**: missing B−V/V in reference lists and AAVSO charts no longer read as 0; RA near 0h/24h; one detection per catalogue star; frames without a valid time skipped instead of JD 0; airmass "na" when missing; saturated comparison stars left out; weighted, clipped ensemble zero point; neighbour subtraction inside the aperture; A_V = 3.1·E(B−V) in the globular-cluster fit; planner nights across DST.
+- GUI: no second light-curve run by double click; *Load Session* restores everything; pipeline run no longer stopped by unused fields; several Period Analysis, Data Mining, FITS Viewer and Differential Photometry fixes. Details in CHANGELOG.md.
 
 ## What's new in v5.22 (2026-12-20)
 

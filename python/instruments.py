@@ -124,11 +124,21 @@ def rename(old, new):
     s = load(old)
     if s is None or not str(new).strip():
         return None
-    if os.path.exists(path_for(new)) and path_for(new) != path_for(old):
+    p_old, p_new = path_for(old), path_for(new)
+    same_file = os.path.normcase(os.path.abspath(p_old)) == os.path.normcase(os.path.abspath(p_new))
+    if os.path.exists(p_new) and not same_file:
         raise ValueError(f"A setup named '{new}' exists already.")
     s['name'] = str(new).strip()
+    if same_file and p_old != p_new:
+        # v5.23: only the case changes ('mwt' -> 'MWT'): on Windows both names are the same file, so
+        # save under the old name and rename (before: 'exists already', and deleting the old name
+        # would have deleted the new file)
+        save(dict(s, name=old))
+        os.replace(p_old, p_new)
+        save(s)
+        return s
     save(s)
-    if path_for(old) != path_for(new):
+    if p_old != p_new:
         delete(old)
     return s
 

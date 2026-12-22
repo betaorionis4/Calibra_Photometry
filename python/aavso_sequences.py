@@ -36,7 +36,26 @@ def load(target):
         return None
     if not isinstance(d, dict) or not d.get('stars') or _key(d.get('target', '')) != _key(target):
         return None
+    for s_ in d['stars']:
+        _fix_missing_mags(s_)
     return d
+
+
+def _fix_missing_mags(star):
+    """v5.23: sequences stored before 5.23 hold V = 0.0 for a missing V and B = V for a missing B
+    (the old parser's fill-ins). Turn those back into NaN: a chart B without an error that equals
+    V exactly is such a fill-in."""
+    try:
+        v_, b_ = float(star.get('V_mag')), float(star.get('B_mag'))
+    except (TypeError, ValueError):
+        return star
+    if v_ == 0.0:
+        star['V_mag'] = float('nan')
+        if b_ == 0.0:
+            star['B_mag'] = float('nan')
+    elif b_ == v_ and star.get('B_err') is None:
+        star['B_mag'] = float('nan')
+    return star
 
 
 def save(target, stars, fov_arcmin, catalog=None):
@@ -59,8 +78,7 @@ def update_crossmatch(target, stars, catalog):
         return None
     d['stars'] = stars
     d['catalog'] = catalog
-    with open(path_for(target), 'w', encoding='utf-8') as f:
-        json.dump(d, f, indent=1, default=float)
+    paths.write_json_atomic(path_for(target), d, indent=1, default=float)     # v5.23: atomic (as save())
     return path_for(target)
 
 

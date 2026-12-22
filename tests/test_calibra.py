@@ -272,7 +272,7 @@ def _star_field(tmp_path, n_frames=3, var_amp=0.3, shifts=None):
             img += flux / (2 * np.pi * 2.0 ** 2) * np.exp(-((xx - xs[i] - dx) ** 2 + (yy - ys[i] - dy) ** 2) / (2 * 2.0 ** 2))
         img = rng.poisson(img).astype(np.float32)
         wk = w.deepcopy(); wk.wcs.crpix = [150 + dx, 150 + dy]
-        h = wk.to_header(); h['DATE-OBS'] = f"2026-04-13T2{k}:00:00"; h['EXPTIME'] = 60.0; h['FILTER'] = 'V'
+        h = wk.to_header(); h['DATE-OBS'] = (__import__('datetime').datetime(2026, 4, 13, 20) + __import__('datetime').timedelta(hours=k)).isoformat()   # v5.23: valid times (was T24:00 for k=4); h['EXPTIME'] = 60.0; h['FILTER'] = 'V'
         fn = str(tmp_path / f"f{k}.fts"); fits.PrimaryHDU(img, header=h).writeto(fn); files.append(fn)
     sky = w.pixel_to_world(xs, ys)
     cat = [{'id': f"S{i}", 'ra_deg': float(sky[i].ra.deg), 'dec_deg': float(sky[i].dec.deg),
@@ -3310,3 +3310,152 @@ def test_filter_mag_names_any_keywords():
             ['V', 'V', 'B', 'B', 'R', 'I', 'L']
         assert [classify_band(f, *keys) for f in ('Red', 'Ha', 'SII', "r'")] == [None, None, None, None]
     assert classify_filter('Vmag', 'V', 'B') == 'V' and classify_filter('Bmag', 'V', 'B') == 'B'
+
+
+# ---------------------------------------------------------------- v5.23: code review fixes
+def test_v523_reference_csv_missing_colour(tmp_path):
+    """An empty B-V gives no B (was B = V); a dash in B-V keeps the row's V (row was dropped)."""
+    from python.calibration import read_reference_catalog
+    p = tmp_path / 'ref.csv'
+    p.write_text("AUID,RA,Dec,V,B-V\n"
+                 "A1,10.0,20.0,12.000 (0.02),\n"
+                 "A2,10.1,20.1,13.000 (0.03),\u2014\n"
+                 "A3,10.2,20.2,11.000,0.500 (0.01)\n", encoding='utf-8')
+    st = {s['id']: s for s in read_reference_catalog(str(p))}
+    assert set(st) == {'A1', 'A2', 'A3'}
+    assert st['A1']['V_mag'] == 12.0 and np.isnan(st['A1']['B_mag'])
+    assert st['A2']['V_mag'] == 13.0 and np.isnan(st['A2']['B_mag'])
+    assert st['A3']['B_mag'] == pytest.approx(11.5)
+
+
+def test_v523_stored_sequence_fill_ins():
+    from python.aavso_sequences import _fix_missing_mags
+    s = _fix_missing_mags({'V_mag': 12.3, 'B_mag': 12.3, 'B_err': None})
+    assert np.isnan(s['B_mag'])
+    s = _fix_missing_mags({'V_mag': 0.0, 'B_mag': 0.0})
+    assert np.isnan(s['V_mag']) and np.isnan(s['B_mag'])
+    s = _fix_missing_mags({'V_mag': 12.3, 'B_mag': 12.9, 'B_err': 0.02})
+    assert s['B_mag'] == 12.9
+
+
+def test_v523_ra_wrap_and_one_to_one():
+    from python.calibration import _dra
+    assert _dra(0.1, 359.7) == pytest.approx(0.4)
+    assert _dra(359.7, 0.1) == pytest.approx(-0.4)
+
+
+def test_v523_state_tag_and_bad_flat(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    from python import master_frames as mf
+    mf.configure(save=False, on_the_fly=True, use_darks=False)
+    t1 = mf.state_tag()
+    mf.configure(save=False, use_darks=True)
+    assert mf.state_tag() != t1                       # 'Use darks' changes the cache key
+    mf.configure(save=False, on_the_fly=False, use_darks=False)
+    from astropy.io import fits
+    ps = []
+    for k in range(5):
+        d = np.full((40, 30), 0.0 if k == 4 else 20000.0 + 100 * k, np.float32)
+        p = str(tmp_path / f"f{k}.fits")
+        fits.writeto(p, d)
+        ps.append(p)
+    out = mf.combine_frames(ps, normalize=True)
+    assert np.isfinite(out).all() and np.allclose(out, 1.0)       # the empty frame is left out
+
+
+def test_v523_filter_from_name_and_tz_date():
+    from python.master_frames import _filter_from_name, frame_jd
+    assert _filter_from_name('V1405Cas_Light_001.fits') == ''
+    assert _filter_from_name('flat_V_001.fits') == 'V'
+    assert _filter_from_name('FLAT_Bmag_-10.00_1.2s_0003.fits') == 'B'
+    assert _filter_from_name('Flat-Lum-003.fit') == 'L'
+    j1, _ = frame_jd({'DATE-OBS': '2026-04-19T21:48:12+00:00'})
+    j2, _ = frame_jd({'DATE-OBS': '2026-04-19T23:48:12+02:00'})
+    assert j1 == pytest.approx(j2) and j1 > 2461000
+
+
+def test_v523_frame_time_and_airmass():
+    from python.time_series import frame_start_time, _header_airmass, get_hjd
+    t = frame_start_time({'DATE-OBS': '2024-03-01 22:00:00'})
+    assert t is not None and t.isot.startswith('2024-03-01T22:00')
+    assert frame_start_time({'DATE-OBS': '2024-03-01'}) is None                       # no time of day
+    t2 = frame_start_time({'DATE-OBS': '2024-03-01', 'TIME-OBS': '22:00:00'})
+    assert abs(t2.jd - t.jd) < 1e-8
+    assert abs(frame_start_time({'MJD-OBS': 60370.9166667}).jd - t.jd) < 1e-6
+    assert np.isnan(_header_airmass({})) and _header_airmass({'AIRMASS': 1.5}) == 1.5
+    h = get_hjd(None, 150.0, 20.0, {'DATE-OBS': '2024-03-01 22:00:00', 'EXPTIME': 0.0}, 59.0, 17.0)
+    assert h is not None and abs(h - t.jd) < 0.01                                     # HJD, not None
+
+
+def test_v523_ensemble_zero_point():
+    from python.noise import ensemble_zero_point
+    zp, err, keep = ensemble_zero_point([20.0], [0.05])
+    assert zp == 20.0 and err == pytest.approx(np.hypot(0.05, 0.01))                # was fixed 0.01
+    zp, err, keep = ensemble_zero_point([20.0, 20.01, 19.99, 20.0, 21.0], [0.01] * 5)
+    assert not keep[4] and keep[:4].all() and zp == pytest.approx(20.0, abs=0.005)  # outlier clipped
+    zp, _, _ = ensemble_zero_point([20.0, 20.1], [0.01, 0.1])
+    assert zp < 20.02                                                                # weighted
+
+
+def test_v523_aavso_kmag_na_and_jd_fallback(tmp_path):
+    from python.time_series import save_aavso_report
+    rows = [{'jd': 2461372.3, 'hjd': 2461372.30312, 'mag': 12.3, 'mag_err': 0.02, 'airmass': np.nan,
+             'check_mag': np.nan, 'kmag_ref': 11.111}]
+    p = str(tmp_path / 'r.txt')
+    save_aavso_report(rows, p, 'X Cep', 'V', 'TEST', check_name='K1', check_mag=11.111)
+    txt = open(p).read()
+    line = [l for l in txt.splitlines() if not l.startswith('#')][0].split(',')
+    assert line[10] == 'na' and line[11] == 'na' and '#DATE=HJD' in txt   # KMAG, AMASS
+    rows[0]['hjd'] = rows[0]['jd']                                        # HJD failed -> JD
+    save_aavso_report(rows, p, 'X Cep', 'V', 'TEST')
+    txt = open(p).read()
+    assert '#DATE=JD' in txt and ',2461372.30000,' in txt
+
+
+def test_v523_neighbour_subtraction_total_light():
+    """The neighbour light in the aperture is its TOTAL flux x enclosed fraction (was aperture flux x fraction)."""
+    from python import neighbours as nb
+    zp, fwhm, r_ap = 25.0, 3.0, 4.5
+    m_nb = 15.0
+    star = {'x': 50.0, 'y': 50.0, 'flux': 10 ** (-0.4 * (14.0 - zp)), 'err': 1.0}
+    d_nb = 6.0
+    out = nb.subtract_catalogue([star], (np.array([50.0, 50.0 + d_nb]), np.array([50.0, 50.0]), np.array([14.0, m_nb])),
+                                r_ap, fwhm, zp)[0]
+    assert out['n_nb'] == 1
+    expect = 10 ** (-0.4 * (m_nb - zp)) * nb.enclosed_fraction(d_nb, r_ap, fwhm) / nb.enclosed_fraction(0.0, r_ap, fwhm)
+    assert out['sub'] == pytest.approx(expect, rel=1e-6)
+
+
+def test_v523_debayer_all_patterns():
+    from python.osc_splitter import simple_bilinear_debayer
+    img = np.full((8, 8), 100.0)
+    for p in ('RGGB', 'BGGR', 'GRBG', 'GBRG'):
+        r, g, b = simple_bilinear_debayer(img, p)
+        assert (r[1:-1, 1:-1] == 100).all() and (b[1:-1, 1:-1] == 100).all(), p
+
+
+def test_v523_planner_dst_night():
+    """Night of the DST change (Europe/Stockholm, 2026-10-24/25): even steps in real time."""
+    from zoneinfo import ZoneInfo
+    from python import planner as P
+    times, jd = P.time_grid('2026-10-24', '18:00', '06:00', ZoneInfo('Europe/Stockholm'), step_min=60)
+    d = np.diff(jd) * 24
+    assert np.allclose(d, d[0], atol=1e-6) and abs(d[0] - 1.0) < 0.1
+    assert abs((jd[-1] - jd[0]) * 24 - 13.0) < 1e-6                   # 18:00 CEST -> 06:00 CET = 13 h
+
+
+def test_v523_instrument_rename_case_only(tmp_path):
+    from python import instruments as ins
+    s = ins.template('mwt test')
+    ins.save(s)
+    r = ins.rename('mwt test', 'MWT test')
+    assert r is not None and ins.load('MWT test') is not None
+    assert [n for n in ins.list_names() if n.lower() == 'mwt test'] == ['MWT test']
+
+
+def test_v523_globular_hb_threshold():
+    from python.globular_fit import _kde_peaks
+    x = np.array([15.0, 15.02, 15.04])
+    g = np.arange(14.5, 15.5, 0.02)
+    d, pk = _kde_peaks(x, g, 0.08)
+    assert d.max() > 2.5 and d.max() < 3.5           # about 'number of stars', so the limit is 3

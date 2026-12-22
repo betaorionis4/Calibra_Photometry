@@ -265,15 +265,21 @@ def build(parent, root, vars_dict, hooks):
         k = current_key()
         last = st['summary'][k]['jd1'] if k else None
         if a.startswith('last') and last is not None:
-            return last - float(a.split()[1]), None
+            try:                                     # v5.23: 'last' alone (no number) no longer raises
+                return last - float(a.split()[1]), None
+            except (IndexError, ValueError):
+                return None, None
         try:
             lo, hi = f(a), f(b)
         except ValueError:
             return None, None
-        # JD-2400000 / -2450000 short forms
-        lo = lo + 2400000 if lo is not None and lo < 100000 else lo
-        hi = hi + 2400000 if hi is not None and hi < 100000 else hi
-        return lo, hi
+        # JD-2400000 / -2450000 short forms. v5.23: values below 20000 are JD-2450000 (e.g. 11150.4;
+        # before they became JD 2411150, 1890); 20000-99999 are JD-2400000 (e.g. 61150.4)
+        def full(v):
+            if v is None or v >= 100000:
+                return v
+            return v + (2450000 if v < 20000 else 2400000)
+        return full(lo), full(hi)
 
     def selection(upper=None):
         k = current_key()
@@ -400,8 +406,10 @@ def build(parent, root, vars_dict, hooks):
             shift = 0.0
             if rows:
                 good = np.array([not r['upper'] for r in rows])
-                nights_own = np.floor(tt - 0.5)
-                nights_a = np.floor(t[good] - 0.5)
+                # v5.23: a JD day starts at 12 UT, so floor(JD) keeps a European (or American) night
+                # together; floor(JD - 0.5) split every night at 0 UT
+                nights_own = np.floor(tt)
+                nights_a = np.floor(t[good])
                 ma = np.array([r['mag'] for r in rows])[good]
                 common = np.intersect1d(np.unique(nights_own), np.unique(nights_a))
                 if common.size:

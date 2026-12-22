@@ -41,7 +41,11 @@ def refine_coordinates_psf(image_data, results, box_size, aperture_radius, satur
 
             bg_guess = np.median(stamp)
             amp_guess = np.max(stamp) - bg_guess
-            peak_adu = np.max(stamp)
+            # v5.23: saturation is tested inside the aperture only - a saturated neighbour elsewhere in
+            # the box no longer marks the star as saturated
+            r_sat = max(float(aperture_radius or 0), 2.0)
+            in_ap = (xx - cx) ** 2 + (yy - cy) ** 2 <= r_sat ** 2
+            peak_adu = np.max(stamp[in_ap]) if in_ap.any() else np.max(stamp)
             is_saturated = peak_adu > saturation_limit
             rs['saturated'] = is_saturated
             sat_status = "SATURATED!" if is_saturated else "OK"
@@ -75,6 +79,11 @@ def refine_coordinates_psf(image_data, results, box_size, aperture_radius, satur
             
             fits_x = fit_x_orig + 1.0
             fits_y = fit_y_orig + 1.0
+            # v5.23: a fit pulled away by a brighter neighbour in the box would move the aperture off
+            # the star - shifts larger than max(1.5 px, 0.5 FWHM) keep the detection position
+            if np.hypot(fits_x - rs['x'], fits_y - rs['y']) > max(1.5, 0.5 * avg_fwhm):
+                fits_x, fits_y = rs['x'], rs['y']
+                rs['psf_shift_rejected'] = True
 
             rs['refined_x'] = fits_x
             rs['refined_y'] = fits_y

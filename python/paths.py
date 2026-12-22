@@ -260,3 +260,18 @@ def _is_shipped_default(dest):
 def describe():
     return (f"User folder: {USER_DIR}  ({USER_DIR_SOURCE})\n"
             f"  settings: {CONFIG_DIR}\n  cache:    {CACHE_DIR}\n  results:  {OUTPUT_DIR}")
+
+
+def write_json_atomic(path, obj, **kw):
+    """v5.23: write JSON to a temporary file next to `path`, then replace `path` in one step - a crash
+    or a full disk while writing no longer leaves a truncated settings file (which was then silently
+    replaced by the defaults)."""
+    import json
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = f"{path}.tmp"
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(obj, f, **kw)
+    os.replace(tmp, path)
+    return path

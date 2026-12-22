@@ -414,14 +414,20 @@ def combine_results(results, groups, lc_mode='calibrated'):
             vals = [float(r[k]) for r in good if r.get(k) is not None and np.isfinite(r.get(k, np.nan))]
             rec[k] = float(np.mean(vals)) if vals else np.nan
         zpe = [float(r['zp_err']) for r in good if np.isfinite(r.get('zp_err', np.nan))]
-        rec['zp_err'] = float(np.sqrt(np.mean(np.square(zpe)) / len(zpe))) if zpe else np.nan
+        # v5.23: the zero-point error is mostly common to all frames of a group (catalogue values of
+        # the same comparison stars), so it is not divided by sqrt(n) any more (too-small errors before)
+        rec['zp_err'] = float(np.sqrt(np.mean(np.square(zpe)))) if zpe else np.nan
         if lc_mode == 'calibrated':
             m = np.array([r.get('mag', np.nan) for r in good], float)
             me = np.array([r.get('mag_err', np.nan) for r in good], float)
+            zf = np.array([r.get('zp_err', np.nan) for r in good], float)
+            # photon part of each frame's error (the frame error = photon (+) zp), averaged with weights
+            mp = np.sqrt(np.clip(me ** 2 - np.where(np.isfinite(zf), zf, 0.0) ** 2, 1e-12, None))
             f = 10 ** (-0.4 * m)
-            mu, err = _wmean(f, f * me / 1.0857)
+            mu, err = _wmean(f, f * mp / 1.0857)
             rec['mag'] = -2.5 * np.log10(mu) if mu > 0 else np.nan
-            rec['mag_err'] = 1.0857 * err / mu if mu > 0 else np.nan
+            e_ph = 1.0857 * err / mu if mu > 0 else np.nan
+            rec['mag_err'] = float(np.hypot(e_ph, rec['zp_err'] if np.isfinite(rec['zp_err']) else 0.0)) if np.isfinite(e_ph) else np.nan
             rec['snr'] = mu / err if err and err > 0 else np.nan
             cm = np.array([r.get('check_mag', np.nan) for r in good], float)
             cf = 10 ** (-0.4 * cm[np.isfinite(cm)])
@@ -520,9 +526,13 @@ def combine(frames, groups, lc_mode='calibrated', ensemble=None, check=None,
                 bv = s.get('bv_std')
                 bv = bv if (bv is not None and np.isfinite(bv)) else 0.0
                 zv[n] = float(s['mag_std']) - (_m(F) + coeff_term * bv)
-            zvals = np.array(list(zv.values()))
-            zp = float(np.mean(zvals))
-            zp_err = float(np.std(zvals, ddof=1) / np.sqrt(len(zvals))) if len(zvals) > 1 else 0.01
+            # v5.23: weighted, clipped zero point (python/noise.ensemble_zero_point); before a plain
+            # mean with 0.01 for a single star
+            from python.noise import ensemble_zero_point
+            names_ = list(zv)
+            zp, zp_err, keep_ = ensemble_zero_point([zv[n] for n in names_],
+                                                    [1.0857 * R[n][1] / R[n][0] if R[n][0] > 0 else np.nan for n in names_])
+            zv = {n: zv[n] for n, k_ in zip(names_, keep_) if k_}
             mag = _m(Ft) + coeff_term * bv_t + zp
             mag_err = float(np.sqrt((1.0857 / snr) ** 2 + zp_err ** 2)) if snr > 0 else np.nan
             rec.update({'zp_avg': zp, 'zp_err': zp_err,

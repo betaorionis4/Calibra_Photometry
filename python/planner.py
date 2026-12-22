@@ -87,8 +87,13 @@ def time_grid(date, start, end, tz, step_min=10):
     t1 = _dt.datetime.combine(date, _dt.time(0, 0)) + _dt.timedelta(hours=h1, minutes=m1)
     if t1 <= t0:
         t1 += _dt.timedelta(days=1)
-    n = max(2, int(round((t1 - t0).total_seconds() / 60.0 / step_min)) + 1)
-    times = [(t0 + (t1 - t0) * k / (n - 1)).replace(tzinfo=tz) for k in range(n)]
+    # v5.23: evenly spaced in real (UTC) time, shown in local time. Before, the steps were even in
+    # wall-clock time, so on a daylight-saving night one real hour was skipped (or doubled) while
+    # the hours per target assumed equal steps.
+    u0 = t0.replace(tzinfo=tz).astimezone(_dt.timezone.utc)
+    u1 = t1.replace(tzinfo=tz).astimezone(_dt.timezone.utc)
+    n = max(2, int(round((u1 - u0).total_seconds() / 60.0 / step_min)) + 1)
+    times = [(u0 + (u1 - u0) * k / (n - 1)).astimezone(tz) for k in range(n)]
     return times, np.array([jd_from_datetime(t) for t in times])
 
 
@@ -320,7 +325,9 @@ def plan(targets, times, jd, lat, lon, alt_min=30.0, sector=(0, 360), moon_min=N
                      'best_alt': float(alt[i, k_best]), 'best_az': float(az[i, k_best]),
                      'max_alt': float(np.max(np.where(night['dark'], alt[i], -99))),
                      'moon_sep': float(np.min(msep[i])), 'alt': alt[i], 'az': az[i], 'ok': ok[i],
-                     'transit': times[0] + _dt.timedelta(days=float(transit_jd[i] - jd[0])),
+                     # v5.23: in UTC, then local (aware + timedelta adds wall-clock time: 1 h off after a DST change)
+                     'transit': (times[0].astimezone(_dt.timezone.utc)
+                                 + _dt.timedelta(days=float(transit_jd[i] - jd[0]))).astimezone(times[0].tzinfo),
                      'transit_in_window': bool(jd[0] <= transit_jd[i] <= jd[-1])})
     rows.sort(key=lambda r: (-r['hours'], -r['best_alt']))
     return rows, night

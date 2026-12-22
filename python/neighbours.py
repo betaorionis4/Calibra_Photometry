@@ -95,7 +95,11 @@ def subtract_catalogue(stars, field_xy, r_ap, fwhm, zp):
             continue
         m_star = zp - 2.5 * np.log10(s['flux']) if s['flux'] > 0 else np.nan
         d, m, _ = _neighbours_of(s['x'], s['y'], fx, fy, fm, r_ap, fwhm, m_star)
-        sub = float(sum(10 ** (-0.4 * (mi - zp)) * enclosed_fraction(di, r_ap, fwhm) for di, mi in zip(d, m)))
+        # v5.23: 10**(-0.4 (m - zp)) is the neighbour's APERTURE flux (zp comes from aperture fluxes),
+        # enclosed_fraction is a fraction of the TOTAL light - so divide by the aperture fraction of a
+        # centred star first (as the PSF method does); before, 9-24 % too little light was removed
+        f_ap0 = enclosed_fraction(0.0, r_ap, fwhm)
+        sub = float(sum(10 ** (-0.4 * (mi - zp)) / f_ap0 * enclosed_fraction(di, r_ap, fwhm) for di, mi in zip(d, m))) if f_ap0 > 0 else 0.0
         out.append({'flux': s['flux'] - sub, 'err': float(np.hypot(s['err'], SUB_ERR * sub)),
                     'sub': sub, 'n_nb': int(len(d))})
     return out

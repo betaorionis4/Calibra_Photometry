@@ -1744,7 +1744,7 @@ def fit_lines(fit, stars, mask, plx=None, cluster=''):
          f"Reddening E(B-V) = {fit['E_BV']:.3f}" + (" (fixed)" if fit['E_fixed'] else f" +- {fit['eE_BV']:.3f}")
          + ("" if fit['colour'] == 'B-V' else f",  E({fit['colour']}) = {fit['E_colour']:.3f}")
          + f",  extinction A_V = {fit['A_V']:.2f}" + ("" if b == 'V' else f", A_{b} = {fit['A_band']:.2f}")
-         + " mag (R_V = 3.1)",
+         + " mag (A/E(B-V) for R_V = 3.1: Schlegel et al. 1998, ApJ 500, 525, table 6)",
          f"Distance modulus: apparent (m-M)_{b} = {fit['dm_app']:.2f}, true (m-M)0 = {fit['dm0']:.2f} "
          f"+- {fit['edm0']:.2f}",
          f"DISTANCE = {fit['dist_pc']:,.0f} +- {fit['edist_pc']:,.0f} pc  =  {fit['dist_ly']:,.0f} +- "

@@ -421,9 +421,14 @@ def analyse(data, x, y, px_per_nm=DEFAULT_PX_PER_NM, tilt_guess=DEFAULT_TILT_DEG
     """
     k = float(px_per_nm)
     full = data
-    # work on a cut-out around the star (spectra run nearly along y)
+    # work on a cut-out around the star. v5.23: sized from the tilt guess (tilt 0 = along y); before it
+    # assumed the spectra run along y, so with a camera rotated by ~90 deg both orders were 'outside frame'
     ny, nx = full.shape
-    hy, hx = int(k * 1250) + 120, 420
+    a_ = np.radians(float(tilt_guess or 0.0))
+    reach = k * 1250
+    hy = int(abs(np.cos(a_)) * reach) + 120
+    hx = max(420, int(abs(np.sin(a_)) * reach) + 120)
+    hy = max(hy, 420 if abs(np.sin(a_)) > 0.5 else hy)
     cx1, cx2 = max(0, int(x) - hx), min(nx, int(x) + hx)
     cy1, cy2 = max(0, int(y) - hy), min(ny, int(y) + hy)
     data = np.asarray(full[cy1:cy2, cx1:cx2], dtype=np.float32)

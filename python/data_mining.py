@@ -184,7 +184,9 @@ def track_and_measure(fits_files, master_catalog, aperture_radius=5.0,
                         data = hdul[1].data
                         header = hdul[1].header
                     if data is None:
-                        continue
+                        # v5.23: kept as an empty frame (with a message) - a silent 'continue' dropped it,
+                        # so the frame index of the mini light curve no longer matched the file order
+                        raise ValueError("no image data")
                     if data.ndim == 3:
                         data = data[0]
                     data = as_float_image(data)   # ONE conversion per frame
@@ -195,7 +197,7 @@ def track_and_measure(fits_files, master_catalog, aperture_radius=5.0,
                     warnings.simplefilter('ignore', AstropyWarning)
                     wcs = WCS(header)
                 if not wcs.has_celestial:
-                    continue
+                    raise ValueError("no plate solution (WCS)")      # v5.23: see above
                 g_eff, _ = effective_gain(gain, header, stack_mode)
 
                 # Global image background scatter (to flag stars with a disturbed local

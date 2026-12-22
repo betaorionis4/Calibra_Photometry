@@ -186,3 +186,38 @@ def blank_sky_noise_factor(image, star_xy, aperture_radius, annulus_inner, annul
     if predicted <= 0:
         return None
     return measured / predicted, measured, predicted, len(nets)
+
+
+def ensemble_zero_point(zps, errs, clip=3.0, floor=0.01):
+    """v5.23: zero point of an ensemble of comparison stars (calibrated light curves).
+
+    zps:  per-star zero points (catalogue mag - instrumental mag), errs: their photometric errors.
+    Weighted mean with weights 1/(err^2 + floor^2) - the floor (0.01 mag) stands for the catalogue
+    error, so one very bright star does not take all the weight. With 3 or more stars, stars more
+    than `clip` x the robust scatter (1.4826 MAD, at least the floor) from the median are left out,
+    iterated until nothing changes (Rousseeuw & Croux 1993, JASA 88, 1273, for the MAD scale).
+    Error: max(scatter / sqrt(N), sqrt(1 / sum w)) - the larger of the measured scatter and what the
+    errors of the stars alone give; for a single star its own error (+ floor), no fixed 0.01.
+    Before 5.23 this was a plain mean, no clipping, and 0.01 for a single star.
+    Returns (zp, zp_err, keep) with keep a boolean array (False = clipped); (nan, nan, keep) if empty.
+    """
+    z = np.asarray(zps, float)
+    e = np.asarray(errs, float)
+    e = np.where(np.isfinite(e) & (e > 0), e, 0.05)
+    keep = np.isfinite(z)
+    if not keep.any():
+        return np.nan, np.nan, keep
+    if keep.sum() >= 3 and clip:
+        for _ in range(5):
+            med = np.median(z[keep])
+            sig = max(1.4826 * np.median(np.abs(z[keep] - med)), floor)
+            new = np.isfinite(z) & (np.abs(z - med) <= clip * sig)
+            if new.sum() < 2 or (new == keep).all():
+                break
+            keep = new
+    w = 1.0 / (e[keep] ** 2 + floor ** 2)
+    zp = float(np.sum(w * z[keep]) / np.sum(w))
+    n = int(keep.sum())
+    err_w = float(np.sqrt(1.0 / np.sum(w)))
+    err_s = float(np.std(z[keep], ddof=1) / np.sqrt(n)) if n > 1 else 0.0
+    return zp, max(err_w, err_s), keep

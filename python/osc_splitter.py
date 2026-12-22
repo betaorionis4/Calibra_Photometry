@@ -80,7 +80,6 @@ def simple_bilinear_debayer(bayer_img, pattern='RGGB'):
         mask_r = is_r_row & is_r_col
         mask_g1 = is_r_row & ~is_r_col
         mask_g2 = ~is_r_row & is_r_col
-        mask_b = ~is_r_row & ~is_col if 'is_col' in locals() else ~is_r_row & ~is_r_col
         mask_b = ~is_r_row & ~is_r_col
         
     elif pattern == 'BGGR':
@@ -136,26 +135,20 @@ def simple_bilinear_debayer(bayer_img, pattern='RGGB'):
     g_interp = convolve(g, k_g)
     g[~(mask_g1 | mask_g2)] = g_interp[~(mask_g1 | mask_g2)]
     
-    # Interpolate R & B channel
+    # Interpolate R & B channel. In every 2x2 Bayer pattern an R pixel has B on its diagonals and
+    # a G pixel has R (and B) as two of its four direct neighbours, so the same fill works for all
+    # four patterns (v5.23: GRBG / GBRG were not filled - R and B stayed 0 on 3 of 4 pixels)
     r_cross = convolve(r, k_rb_cross)
     r_ortho = convolve(r, k_rb_ortho)
     
     b_cross = convolve(b, k_rb_cross)
     b_ortho = convolve(b, k_rb_ortho)
-    
-    if pattern == 'RGGB':
-        r[mask_b] = r_cross[mask_b]
-        r[mask_g1 | mask_g2] = r_ortho[mask_g1 | mask_g2]
-        
-        b[mask_r] = b_cross[mask_r]
-        b[mask_g1 | mask_g2] = b_ortho[mask_g1 | mask_g2]
-    elif pattern == 'BGGR':
-        b[mask_r] = b_cross[mask_r]
-        b[mask_g1 | mask_g2] = b_ortho[mask_g1 | mask_g2]
-        
-        r[mask_b] = r_cross[mask_b]
-        r[mask_g1 | mask_g2] = r_ortho[mask_g1 | mask_g2]
-        
+    mask_g = mask_g1 | mask_g2
+    r[mask_b] = r_cross[mask_b]
+    r[mask_g] = r_ortho[mask_g]
+    b[mask_r] = b_cross[mask_r]
+    b[mask_g] = b_ortho[mask_g]
+
     return r, g, b
 
 def split_osc_fits(fits_path, output_dir=None, pattern='RGGB', method='superpixel', channels=None):

@@ -150,6 +150,10 @@ def run_differential_photometry(csv_b, csv_v, ref_catalog, k_b, k_v, Tbv, Tb_bv,
     # Vectorized boolean masking: 'mask' becomes a numpy array of True/False values,
     # where True means the distance 'd2d' is less than 2.0 arcseconds.
     mask = d2d < 2.0 * u.arcsec
+    # v5.23: one-to-one - the reverse match (V -> B) must point back to the same B detection, so two
+    # B detections can no longer pair with the same V star
+    idx_back, _, _ = coords_v.match_to_catalog_sky(coords_b)
+    mask = mask & (idx_back[idx] == np.arange(len(idx)))
     
     matched_pairs = []
     # 'enumerate' iterates over a list and provides both the index ('i') and the value ('is_match') simultaneously.
@@ -168,7 +172,8 @@ def run_differential_photometry(csv_b, csv_v, ref_catalog, k_b, k_v, Tbv, Tb_bv,
     # We need the central coordinates of the image to query the online catalog efficiently.
     # We calculate the geometric center by averaging the Right Ascension (RA) and Declination (Dec) of all matched stars.
     valid_coords = [float(p['v']['ra_deg']) for p in matched_pairs]
-    center_ra = sum(valid_coords) / len(valid_coords)
+    _ra_r = np.radians(valid_coords)               # v5.23: circular mean (fields at RA 0h)
+    center_ra = float(np.degrees(np.arctan2(np.mean(np.sin(_ra_r)), np.mean(np.cos(_ra_r)))) % 360.0)
     valid_dec = [float(p['v']['dec_deg']) for p in matched_pairs]
     center_dec = sum(valid_dec) / len(valid_dec)
     

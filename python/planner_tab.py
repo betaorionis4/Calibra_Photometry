@@ -272,7 +272,9 @@ def build(parent, root, vars_dict, hooks):
         off = (60 - times[0].minute) % 60 / 60.0 - times[0].second / 3600.0   # first full hour
         ticks = np.arange(off, x[-1] + 0.01, 1.0 if x[-1] <= 12 else 2.0)
         ax.set_xticks(ticks)
-        ax.set_xticklabels([(times[0] + _dt.timedelta(hours=float(h))).strftime("%H:%M") for h in ticks], fontsize=7)
+        _u0 = times[0].astimezone(_dt.timezone.utc)          # v5.23: real time, then local (DST nights)
+        ax.set_xticklabels([(_u0 + _dt.timedelta(hours=float(h))).astimezone(times[0].tzinfo).strftime("%H:%M")
+                            for h in ticks], fontsize=7)
         ax.set_ylim(0, 90); ax.set_xlim(x[0], x[-1])
         ax.set_ylabel("Altitude (deg)", fontsize=8); ax.tick_params(labelsize=7)
         ax.set_title("Altitude (thick: observable in the chosen window/sector)" + title_extra, fontsize=8)
@@ -376,7 +378,7 @@ def build(parent, root, vars_dict, hooks):
                     n_ok = sum(1 for r in rows if r.get('hours', 0) > 0)
                     status.set(f"{n_ok} target(s) observable ({note_extra}).")
                     night_lbl.set(f"Night {date.isoformat()}: window {times[0].strftime('%H:%M')}-{times[-1].strftime('%H:%M')} "
-                                  f"local; darkness (sun < -12 deg) {fmt_t(ev) or 'never'} - {fmt_t(mo) or ''}; "
+                                  f"local; darkness (sun < {(-12.0 if dark_alt > 0 else dark_alt):.0f} deg) {fmt_t(ev) or 'never'} - {fmt_t(mo) or ''}; "
                                   f"Moon {night['moon_illum'] * 100:.0f} % illuminated, up "
                                   f"{100 * np.mean(night['moon_alt'] > 0):.0f} % of the window. Site {lat:.2f}, {lon:.2f}.")
                 root.after(0, done)
@@ -522,8 +524,8 @@ def build(parent, root, vars_dict, hooks):
         tk.Label(win, textvariable=msg, fg="#1a3a5f", wraplength=1150, justify="left").pack(anchor="w", padx=8)
 
         def local(jdv):
-            t0 = times[0]
-            return t0 + _dt.timedelta(days=float(jdv - jd[0]))
+            t0 = times[0]                                     # v5.23: via UTC (DST nights)
+            return (t0.astimezone(_dt.timezone.utc) + _dt.timedelta(days=float(jdv - jd[0]))).astimezone(t0.tzinfo)
 
         def resolve_filters():
             out = []

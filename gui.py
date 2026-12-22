@@ -1348,6 +1348,9 @@ def run_config_gui(pipeline_callback=None):
                 messagebox.showerror("Error", f"File not found: {file_path}")
         except Exception as e:
             print(f"Error opening viewer: {e}")
+            # v5.23: also on screen (a double-click otherwise did nothing visible)
+            messagebox.showerror("FITS Viewer", f"The viewer could not be opened:\n{e}\n\n"
+                                 "(e.g. an empty aperture or zero-point field in Settings)")
 
     def on_double_click(event):
         item = tree.identify_row(event.y)
@@ -1421,15 +1424,21 @@ def run_config_gui(pipeline_callback=None):
 
     def on_run():
         vars_vals = {}
+        bad_fields = {}
         try:
             for k, val in vars_dict.items():
-                if not isinstance(val, (tuple, list)) or len(val) < 2:
+                # v5.23: only (tk variable, type) pairs - vars_dict also holds other things, e.g. the
+                # light-curve results (a list of dicts), which made the pipeline fail with a TypeError
+                if not isinstance(val, (tuple, list)) or len(val) < 2 or not isinstance(val[0], tk.Variable):
                     continue
                 var, vtype = val[0], val[1]
                 try:
                     vars_vals[k] = read_tk_var(var, vtype)
-                except ValueError as ve:
-                    raise ValueError(f"Setting '{k}' must be a valid {vtype.__name__} ({ve}).") from ve
+                except (ValueError, tk.TclError) as ve:
+                    # v5.23: an empty / invalid field of another tab (e.g. a light-curve Mag cell) no
+                    # longer blocks the pipeline; it is reported only if the pipeline uses it (below)
+                    vars_vals[k] = None
+                    bad_fields[k] = f"Setting '{k}' must be a valid {getattr(vtype, '__name__', 'value')} ({ve})."
             
             selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
             if not selected_iids:
@@ -1508,6 +1517,10 @@ def run_config_gui(pipeline_callback=None):
                 'flat_v_path': vars_vals.pop('flat_v_path'),
                 'flat_b_path': vars_vals.pop('flat_b_path')
             }
+            # v5.23: invalid fields matter only if the pipeline used them (popped from vars_vals above)
+            used_bad = [m_ for k_, m_ in bad_fields.items() if k_ not in vars_vals]
+            if used_bad:
+                raise ValueError(used_bad[0])
             
             if pipeline_callback:
                 # Run in a separate thread to keep UI alive
@@ -1937,7 +1950,9 @@ def run_config_gui(pipeline_callback=None):
 
             # Get catalog (use center of V image)
             valid_coords = [d for d in data_v if isinstance(d.get('ra_deg'), float) and isinstance(d.get('dec_deg'), float)]
-            ra_c = sum(d['ra_deg'] for d in valid_coords) / len(valid_coords) if valid_coords else 0
+            # v5.23: circular mean of RA (an arithmetic mean puts a field at RA 0h on the wrong side of the sky)
+            _ra_r = np.radians([d['ra_deg'] for d in valid_coords]) if valid_coords else np.zeros(1)
+            ra_c = float(np.degrees(np.arctan2(np.mean(np.sin(_ra_r)), np.mean(np.cos(_ra_r)))) % 360.0) if valid_coords else 0
             dec_c = sum(d['dec_deg'] for d in valid_coords) / len(valid_coords) if valid_coords else 0
             
             cat_type = vars_dict["reference_catalog"][0].get()
@@ -2260,6 +2275,24 @@ def run_config_gui(pipeline_callback=None):
             print(f"Session loaded from {paths.SESSION_FILE}")
         except Exception as e:
             print(f"Error loading session: {e}")
+
+    def load_session_full():
+        """v5.23: load the session and re-apply everything that depends on it - the same steps as at
+        start-up. The 'Load Session' button called load_session() alone, so the file table was not
+        refreshed and the calibration / local-catalogue / instrument settings were not re-applied."""
+        load_session()
+        for key_, what_ in (('aid_restore', 'AAVSO Data: last files not reopened'),
+                            ('cal_after_load', 'Calibration settings'), ('localcat_after_load', 'Local catalogues'),
+                            ('instruments_after_load', 'Instrument setups')):
+            try:
+                vars_dict[key_]()
+            except Exception as _e:
+                print(f"{what_}: {_e}")
+        tidy_numbers()
+        try:
+            update_file_table()
+        except NameError:
+            pass
 
     # --- TAB 1: File Manager ---
     tab_files_outer = ttk.Frame(content_container)
@@ -3101,7 +3134,7 @@ def run_config_gui(pipeline_callback=None):
     lf_session.pack(fill="x", padx=10, pady=10)
     
     ttk.Button(lf_session, text="Save Session", command=save_session).grid(row=0, column=0, padx=10, pady=5)
-    ttk.Button(lf_session, text="Load Session", command=load_session).grid(row=0, column=1, padx=10, pady=5)
+    ttk.Button(lf_session, text="Load Session", command=load_session_full).grid(row=0, column=1, padx=10, pady=5)
     tk.Label(lf_session, text="* Settings are saved to config/calibra_session.json in the user folder and auto-load on startup.",
               fg="#555", font=("Arial", 8, "italic")).grid(row=0, column=2, padx=10)
 
@@ -4479,11 +4512,13 @@ def run_config_gui(pipeline_callback=None):
     tk.Label(lf_ref, text="Min SNR (comp stars):").grid(row=6, column=0, sticky=tk.E, padx=(10, 2), pady=5)
     diff_min_snr_var = tk.DoubleVar(value=30.0)
     vars_dict["diff_min_snr"] = (diff_min_snr_var, float)
-    ttk.Entry(lf_ref, textvariable=diff_min_snr_var, width=6).grid(row=6, column=1, columnspan=2, sticky=tk.W, padx=2)
+    _always_on = [ttk.Entry(lf_ref, textvariable=diff_min_snr_var, width=6)]      # v5.23: not toggled by the mode
+    _always_on[0].grid(row=6, column=1, columnspan=2, sticky=tk.W, padx=2)
     tk.Label(lf_ref, text="Check star (name or RA Dec, optional):").grid(row=7, column=0, columnspan=3, sticky=tk.E, padx=(10, 2), pady=5)
     diff_check_var = tk.StringVar(value="")
     vars_dict["diff_check_star"] = (diff_check_var, str)
-    ttk.Entry(lf_ref, textvariable=diff_check_var, width=28).grid(row=7, column=3, columnspan=6, sticky=tk.W, padx=2)
+    _always_on.append(ttk.Entry(lf_ref, textvariable=diff_check_var, width=28))
+    _always_on[-1].grid(row=7, column=3, columnspan=6, sticky=tk.W, padx=2)
     
     def toggle_ref_entries(*args):
         mode = ref_mode_var.get()
@@ -4493,10 +4528,12 @@ def run_config_gui(pipeline_callback=None):
         star_name_entry.config(state=name_state)
         check_name_btn.config(state=name_state)
         for child in lf_ref.winfo_children():
-            if isinstance(child, ttk.Entry) and child != star_name_entry:
+            # v5.23: the min. S/N and check-star fields stay editable in every mode (they were
+            # disabled unless the mode was 'manual')
+            if isinstance(child, ttk.Entry) and child != star_name_entry and child not in _always_on:
                 child.config(state=manual_state)
     
-    ref_mode_var.trace("w", toggle_ref_entries)
+    ref_mode_var.trace_add("write", toggle_ref_entries)
     toggle_ref_entries()
 
     lf_target = tk.LabelFrame(sub_diff, text="3. Target Star Selection")
@@ -4581,6 +4618,10 @@ def run_config_gui(pipeline_callback=None):
     ttk.Entry(lf_target, textvariable=target_dec_m_var, width=4).grid(row=5, column=3, sticky=tk.W, padx=2)
     tk.Label(lf_target, text="m").grid(row=5, column=4, sticky=tk.W, padx=0)
     target_dec_s_var = tk.StringVar(value="00.0")
+    # v5.23: saved with the session like the reference-star coordinates (were lost on restart)
+    for _k, _v in (("target_ra_h", target_ra_h_var), ("target_ra_m", target_ra_m_var), ("target_ra_s", target_ra_s_var),
+                   ("target_dec_d", target_dec_d_var), ("target_dec_m", target_dec_m_var), ("target_dec_s", target_dec_s_var)):
+        vars_dict[_k] = (_v, str)
     ttk.Entry(lf_target, textvariable=target_dec_s_var, width=6).grid(row=5, column=5, sticky=tk.W, padx=2)
     tk.Label(lf_target, text="s").grid(row=5, column=6, sticky=tk.W, padx=0)
     
@@ -4595,7 +4636,7 @@ def run_config_gui(pipeline_callback=None):
             if isinstance(child, ttk.Entry) and child != target_name_entry:
                 child.config(state=manual_state)
     
-    target_mode_var.trace("w", toggle_target_entries)
+    target_mode_var.trace_add("write", toggle_target_entries)
     toggle_target_entries()
 
     diff_coeff_err = {'Tbv': 0.0, 'Tb_bv': 0.0, 'Tv_bv': 0.0}
@@ -5790,7 +5831,7 @@ def run_config_gui(pipeline_callback=None):
         
         # Populate Treeview
         for s in stars:
-            bv = s['B_mag'] - s['V_mag']
+            bv = s['B_mag'] - s['V_mag']                 # NaN if the chart has no B (v5.23)
             cat_v_str = f"{s['cat_v']:.3f}" if not np.isnan(s['cat_v']) else "N/A"
             cat_b_str = f"{s['cat_b']:.3f}" if not np.isnan(s['cat_b']) else "N/A"
             def _m3(v):                                  # v5.7.2
@@ -5802,7 +5843,7 @@ def run_config_gui(pipeline_callback=None):
             flagged_ = bool(np.isfinite(dd_) and abs(dd_) > AAVSO_FLAG_LIMIT)
             n_flag += flagged_
             tree_stars.insert("", tk.END, values=(
-                s['auid'], s['name'], f"{s['V_mag']:.3f}", f"{s['B_mag']:.3f}", f"{bv:.3f}",
+                s['auid'], s['name'], _m3(s['V_mag']), _m3(s['B_mag']), _m3(bv),
                 _m3(s.get('R_mag')), _m3(s.get('I_mag')),
                 cat_v_str, cat_b_str, _m3((s.get('cat_mags') or {}).get('R')),
                 (f"{dd_:+.3f}" + (" !" if flagged_ else "")) if np.isfinite(dd_) else "-",
@@ -5897,7 +5938,7 @@ def run_config_gui(pipeline_callback=None):
         btn_frame = ttk.Frame(pop)
         btn_frame.pack(fill="x", pady=10)
         ttk.Button(btn_frame, text="Add Selected to Ensemble", command=do_import, width=30).pack(side=tk.LEFT, padx=10, expand=True)
-        ttk.Button(btn_frame, text="Clear AAVSO Cache & Re-fetch", command=lambda: [pop.destroy(), setattr(on_get_aavso_refs, "cache", None), on_get_aavso_refs()], width=30).pack(side=tk.LEFT, padx=10, expand=True)
+        ttk.Button(btn_frame, text="Clear AAVSO Cache & Re-fetch", command=lambda: [pop.destroy(), setattr(on_get_aavso_refs, "cache", None), on_get_aavso_refs(refresh=True)], width=30).pack(side=tk.LEFT, padx=10, expand=True)
         
         _st2 = _aseq.load(target)
         ts_status_var.set(f"Found {len(stars)} AAVSO comparison stars"
@@ -6754,13 +6795,44 @@ def run_config_gui(pipeline_callback=None):
         vars_dict["ts_faint_state"] = faint.get('state') if faint else None
         ts_status_var.set(f"Complete! Results saved." + (f"  ({len(results)} points)" if faint else ""))
 
+    # v5.23: a light-curve or multiband run in progress (both share cancel_event, ts_out_dir and the
+    # output files; a second click used to start a second thread)
+    ts_busy = {'single': False, 'multi': False}
+
+    def _ts_busy_msg():
+        if ts_busy['single'] or ts_busy['multi']:
+            messagebox.showinfo("Light Curves", "A light-curve run is still in progress - please wait until it has "
+                                "finished (or press Cancel Processing).")
+            return True
+        return False
+
+    def on_run_ts_button():
+        if not _ts_busy_msg():
+            on_run_ts()
+
+    def on_run_multiband_button():
+        if _ts_busy_msg():
+            return
+        ts_busy['multi'] = True
+        try:
+            started = on_run_multiband()
+        except Exception:
+            ts_busy['multi'] = False
+            raise
+        if not started:
+            ts_busy['multi'] = False
+
     def on_run_ts(on_done=None):
         '''v5.9: on_done(ok) is called (in the Tk thread) when the run has finished or could not start.'''
         if on_done is None:                  # v5.20: a normal run writes to the output folder (not output/temp)
             ts_out_dir['dir'] = None
+            ts_busy['single'] = True
         started = _on_run_ts_impl(on_done)
-        if not started and on_done:
-            on_done(False)
+        if not started:
+            if on_done is None:
+                ts_busy['single'] = False
+            elif on_done:
+                on_done(False)
 
     def _on_run_ts_impl(on_done=None):
         selected_iids = [iid for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
@@ -7022,10 +7094,14 @@ def run_config_gui(pipeline_callback=None):
                 ok = bool(ts_thread())
             except Exception as e_:
                 print(f"Light curve run failed: {e_}")
-                ts_status_var.set(f"Failed: {e_}")
+                root.after(0, lambda m=str(e_): ts_status_var.set(f"Failed: {m}"))
             finally:
+                # v5.23: Cancel is hidden also after a crash (was only reached on a normal return)
+                root.after(0, lambda: cancel_btn.pack_forget())
                 if on_done:
                     root.after(0, lambda: on_done(ok))
+                else:
+                    root.after(0, lambda: ts_busy.update(single=False))
 
         threading.Thread(target=_ts_thread_done, daemon=True).start()
         return True
@@ -7150,6 +7226,7 @@ def run_config_gui(pipeline_callback=None):
         def finish():
             import re
             from python import two_band as tb
+            ts_busy['multi'] = False                 # v5.23
             ts_out_dir['dir'] = None
             try:
                 ts_filter_var.set(state['orig'])
@@ -7294,6 +7371,7 @@ def run_config_gui(pipeline_callback=None):
             tk.Button(win, text="Open Output Folder", command=lambda: open_path(paths.output())).pack(pady=4)
 
         next_band()
+        return True
 
     # --- Light Curve Generation Button Row ---
     def on_clear_cache():
@@ -7406,10 +7484,10 @@ def run_config_gui(pipeline_callback=None):
     ts_btn_row2 = ttk.Frame(ts_btn_container)
     ts_btn_row2.pack(pady=5)
 
-    run_ts_btn = tk.Button(ts_btn_row1, text="Generate Light Curve", command=on_run_ts,
+    run_ts_btn = tk.Button(ts_btn_row1, text="Generate Light Curve", command=on_run_ts_button,
                            bg="#00796b", fg="white", font=("Arial", 11, "bold"), pady=6, width=22)
     run_ts_btn.pack(side=tk.LEFT, padx=8)
-    tk.Button(ts_btn_row1, text="Multiband Analysis", command=on_run_multiband,            # v5.9
+    tk.Button(ts_btn_row1, text="Multiband Analysis", command=on_run_multiband_button,     # v5.9 (v5.23: busy guard)
               bg="#00695c", fg="white", font=("Arial", 10, "bold"), pady=6).pack(side=tk.LEFT, padx=4)
 
     ts_open_viewer_btn = tk.Button(ts_btn_row1, text=f"{get_icon('🔍', '')} Open Selected FITS in Viewer".strip(), command=on_open_viewer_button,
@@ -7619,41 +7697,45 @@ def run_config_gui(pipeline_callback=None):
         fits_files = [loaded_files[int(iid)]['path'] for iid in selected_iids]
         ref_file = fits_files[0]
         
-        detect_sig = float(vars_dict["dm_detect_sigma"][0].get())
-        dm_fwhm_val = float(vars_dict["detect_fwhm"][0].get())
-        sat_limit = int(vars_dict["saturation_limit"][0].get())
-        edge_buf = int(vars_dict["dm_edge_buffer"][0].get())
-        min_pct = float(vars_dict["dm_min_valid_pct"][0].get())
-        ens_size = int(vars_dict["dm_ensemble_size"][0].get())
-        susp_sig = float(vars_dict["dm_suspect_sigma"][0].get())
-        susp_exc = float(vars_dict["dm_suspect_excess"][0].get())
-        is_fast = vars_dict["dm_fast_test"][0].get()
+        # v5.23: all settings are read (and checked) BEFORE the UI changes - an invalid entry used to
+        # leave the Run button disabled and Cancel visible until restart
+        try:
+            detect_sig = float(vars_dict["dm_detect_sigma"][0].get())
+            dm_fwhm_val = float(vars_dict["detect_fwhm"][0].get())
+            sat_limit = int(vars_dict["saturation_limit"][0].get())
+            edge_buf = int(vars_dict["dm_edge_buffer"][0].get())
+            min_pct = float(vars_dict["dm_min_valid_pct"][0].get())
+            ens_size = int(vars_dict["dm_ensemble_size"][0].get())
+            susp_sig = float(vars_dict["dm_suspect_sigma"][0].get())
+            susp_exc = float(vars_dict["dm_suspect_excess"][0].get())
+            is_fast = vars_dict["dm_fast_test"][0].get()
         
-        # Aperture settings are shared with general config
-        ap_rad = vars_dict["aperture_radius"][0].get()
-        ann_in = vars_dict["annulus_inner"][0].get()
-        ann_out = vars_dict["annulus_outer"][0].get()
+            # Aperture settings are shared with general config
+            ap_rad = vars_dict["aperture_radius"][0].get()
+            ann_in = vars_dict["annulus_inner"][0].get()
+            ann_out = vars_dict["annulus_outer"][0].get()
         
+            # v4.16: read all Tk settings on the GUI thread (tkinter is not thread-safe)
+            sharplo_val = float(vars_dict["dao_sharplo"][0].get())
+            sharphi_val = float(vars_dict["dao_sharphi"][0].get())
+            roundlo_val = float(vars_dict["dao_roundlo"][0].get())
+            roundhi_val = float(vars_dict["dao_roundhi"][0].get())
+            dm_centroid_shift = vars_dict['centroid_tracking_shift'][0].get() if 'centroid_tracking_shift' in vars_dict else 4.0
+            dm_gain = float(vars_dict["ccd_gain"][0].get())
+            dm_stack_mode = vars_dict["stack_mode"][0].get() if "stack_mode" in vars_dict else "average"
+            dm_sky_factor = float(vars_dict["sky_noise_factor"][0].get()) if "sky_noise_factor" in vars_dict else 1.0
+            dm_use_cache = bool(var_dm_cache.get())
+        except (ValueError, tk.TclError) as ex:
+            messagebox.showerror("Data Mining", f"A setting is not a valid number ({ex}). Please check the Data Mining "
+                                 "and Settings tabs.")
+            return
+
         cancel_event = threading.Event()
-        
         dm_progress.pack(pady=5)
         dm_progress["value"] = 0
-        
         btn_cancel = tk.Button(dm_container, text="Cancel", command=cancel_event.set, bg="#d32f2f", fg="white", font=("Arial", 9, "bold"))
         btn_cancel.pack(pady=5)
-        
         run_dm_btn.config(state=tk.DISABLED)
-        
-        # v4.16: read all Tk settings on the GUI thread (tkinter is not thread-safe)
-        sharplo_val = float(vars_dict["dao_sharplo"][0].get())
-        sharphi_val = float(vars_dict["dao_sharphi"][0].get())
-        roundlo_val = float(vars_dict["dao_roundlo"][0].get())
-        roundhi_val = float(vars_dict["dao_roundhi"][0].get())
-        dm_centroid_shift = vars_dict['centroid_tracking_shift'][0].get() if 'centroid_tracking_shift' in vars_dict else 4.0
-        dm_gain = float(vars_dict["ccd_gain"][0].get())
-        dm_stack_mode = vars_dict["stack_mode"][0].get() if "stack_mode" in vars_dict else "average"
-        dm_sky_factor = float(vars_dict["sky_noise_factor"][0].get()) if "sky_noise_factor" in vars_dict else 1.0
-        dm_use_cache = bool(var_dm_cache.get())
 
         class _ThreadSafeStatus:
             """Forwards .set() to the GUI thread."""
@@ -7837,7 +7919,7 @@ def run_config_gui(pipeline_callback=None):
                 dm_status.set("Error occurred.")
             finally:
                 root.after(0, lambda: dm_progress.pack_forget())
-                root.after(0, lambda: btn_cancel.pack_forget())
+                root.after(0, lambda: btn_cancel.destroy())     # v5.23: destroyed (each run made a new one)
                 root.after(0, lambda: run_dm_btn.config(state=tk.NORMAL))
                 
         threading.Thread(target=dm_thread, daemon=True).start()
@@ -9342,8 +9424,11 @@ def run_config_gui(pipeline_callback=None):
     def pa_prepare():
         """Combine the loaded sets into t, y, e with the chosen options; reset fits."""
         from python import period_analysis as pam
+        # v5.23: every early return resets the fit too - 'Clear' kept the old fit/frequencies ('Save
+        # Results' then crashed) and new data with < 5 points kept the old grid
+        _reset = dict(fit=None, freqs=[], nharm=[], spec=None, freq=None, window=None, preview=None, oc=None)
         if not pa['sets']:
-            pa.update(t=None, y=None, e=None)
+            pa.update(t=None, y=None, e=None, **_reset)
             pa_info_var.set("")
             return False
         col = pa_quant_var.get() or pa['sets'][0]['value_col']
@@ -9353,10 +9438,10 @@ def run_config_gui(pipeline_callback=None):
             series.append(pam.extract_series(lc, c, 'auto', only_ok=bool(pa_only_ok_var.get())))
         t, y, e, idx = pam.combine_series(series, subtract_mean=bool(pa_submean_var.get()))
         if t.size < 5:
+            pa.update(t=None, y=None, e=None, **_reset)
             pa_status_var.set("Too few data points (< 5).")
             return False
-        pa.update(t=t, y=y, e=e, idx=idx, unit=('mag' if 'mag' in col.lower() else col),
-                  fit=None, freqs=[], nharm=[], spec=None, window=None, preview=None, oc=None)
+        pa.update(t=t, y=y, e=e, idx=idx, unit=('mag' if 'mag' in col.lower() else col), **_reset)
         s = pam.data_summary(t)
         pa_info_var.set(f"N = {s['n']}   span T = {s['span']:.2f} d   nights = {s['nights']}   "
                         f"median spacing = {s['dt_med'] * 1440:.1f} min   "
@@ -10080,9 +10165,10 @@ def run_config_gui(pipeline_callback=None):
         try:
             pa_preflight()
             freq = _pa_grid()
-        except ValueError as ex:
-            messagebox.showerror("Period Analysis", str(ex)); return
-        method, nterms = pa_method_var.get(), max(1, int(pa_terms_var.get()))
+            method, nterms = pa_method_var.get(), max(1, int(pa_terms_var.get()))   # v5.23: inside the try
+        except (ValueError, tk.TclError) as ex:
+            messagebox.showerror("Period Analysis", str(ex) if isinstance(ex, ValueError) and str(ex) else
+                                 "The number of harmonics must be a whole number."); return
         resid = pa['fit']['residuals'] if pa['fit'] else pa['y'] - np.mean(pa['y'])
 
         def job():
@@ -10355,8 +10441,10 @@ def run_config_gui(pipeline_callback=None):
                 T0 = float(pa_eph_t0_var.get()); P = float(pa_eph_p_var.get())
                 if T0 < 2400000:
                     T0 += 2400000.0 if T0 > 10000 else 0.0
-            except ValueError:
-                messagebox.showerror("Ephemeris", "Please give T0 (HJD) and P (days) as numbers."); return
+                if not P > 0:                           # v5.23: P = 0 gave a ZeroDivisionError
+                    raise ValueError
+            except (ValueError, tk.TclError):
+                messagebox.showerror("Ephemeris", "Please give T0 (HJD) and P (days, > 0) as numbers."); return
             for m in mx:          # renumber cycles for the given ephemeris
                 m['E'] = int(np.round((m['tmax'] - T0) / P))
             src = "given ephemeris"
@@ -11207,25 +11295,8 @@ def run_config_gui(pipeline_callback=None):
     root.protocol("WM_DELETE_WINDOW", on_closing)
     console_win.protocol("WM_DELETE_WINDOW", lambda: None) 
 
-    # Auto-load previous session
-    load_session()
-    try:
-        vars_dict['aid_restore']()       # v5.2: AAVSO files of the last session
-    except Exception as _e:
-        print(f"AAVSO Data: last files not reopened ({_e})")
-    try:
-        vars_dict['cal_after_load']()          # v4.27: calibration settings from the session
-    except Exception as _e:
-        print(f"Calibration settings: {_e}")
-    try:
-        vars_dict['localcat_after_load']()     # v4.26: local catalogue folder from the session
-    except Exception as _e:
-        print(f"Local catalogues: {_e}")
-    try:
-        vars_dict['instruments_after_load']()  # v4.36: instrument setups
-    except Exception as _e:
-        print(f"Instrument setups: {_e}")
-    tidy_numbers()
+    # Auto-load previous session (v5.23: the same function as the 'Load Session' button)
+    load_session_full()
 
     # Run the UI loop
     root.mainloop()

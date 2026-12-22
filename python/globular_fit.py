@@ -30,7 +30,12 @@ def mv_hb(feh):
     return 0.16 * feh + 0.84
 
 
+R_V_HARRIS = 3.1        # v5.23: A_V / E(B-V) used by Harris (1996/2010)
+
+
 def _kde_peaks(x, grid, bw):
+    """Gaussian kernel density of x on grid (bandwidth bw), NOT normalised: the value at a peak is
+    about the number of stars within ~1 bandwidth. Returns (density, indices of local maxima)."""
     d = np.exp(-0.5 * ((grid[:, None] - x[None, :]) / bw) ** 2).sum(axis=1)
     pk = [i for i in range(1, len(grid) - 1) if d[i] >= d[i - 1] and d[i] > d[i + 1]]
     return d, pk
@@ -82,7 +87,9 @@ def find_hb(V, C, poly, v_bright=None):
     v = V[cand]
     g = np.arange(v.min(), v.max() + 0.02, 0.02)
     d, pk = _kde_peaks(v, g, 0.08)
-    pk = [i for i in pk if d[i] > 0.35 * d.max() and d[i] > 3.0 / (0.08 * np.sqrt(2 * np.pi))]
+    # v5.23: the density is a plain sum of kernels (about 'stars per peak'), so a significant HB needs
+    # 3 stars; the old limit 3/(0.08 sqrt(2 pi)) ~ 15 was meant for a normalised density
+    pk = [i for i in pk if d[i] > 0.35 * d.max() and d[i] > 3.0]
     if not pk:
         return None
     v0 = g[min(pk)]                                       # brightest significant peak
@@ -256,7 +263,10 @@ def fit_globular(stars, mask, band1='B', band2='V', mag_band='V', E_fixed=None, 
     feh = mh - ALPHA_MH
     if mode != 'E':
         E = E_rgb
-    A_V = cc.EXTINCTION['V'] * E
+    # v5.23: A_V = 3.1 E(B-V) as in the Harris (1996, AJ 112, 1487; 2010 ed.) catalogue whose
+    # M_V(HB) calibration and distances this fit is compared with (was 3.315, the Schlegel et al. 1998
+    # Landolt-V value: 0.09 mag difference in (m-M)0 at E(B-V) = 0.4)
+    A_V = R_V_HARRIS * E
     dm0 = dm_app - A_V
     # errors: HB level (statistical), M_V(HB) relation (0.1 mag systematic), E(B-V) error from the RGB
     eE = 0.0 if mode == 'E' else float(1.2533 * max(scat, 0.02) / np.sqrt(max(used.sum(), 1)))
@@ -409,7 +419,7 @@ def gc_lines(fit, cluster=''):
     L.append(f"Metallicity [Fe/H] = {g['feh']:+.2f}{ef} ({how}); isochrones [M/H] = {g['mh']:+.2f} (scaled-solar, "
              f"[M/H] = [Fe/H] + {ALPHA_MH})")
     L.append(f"Reddening E(B-V) = {g['E_BV']:.3f}" + (" (fixed)" if g['E_fixed'] else f" +- {g['eE_BV']:.3f} (giant-branch colour)")
-             + f",  A_V = {g['A_V']:.2f} mag (R_V = 3.1)")
+             + f",  A_V = 3.1 E(B-V) = {g['A_V']:.2f} mag (as in Harris 2010)")
     L.append(f"Distance modulus: apparent (m-M)_V = {g['dm_app']:.2f}, true (m-M)0 = {g['dm0']:.2f} +- "
              f"{g['edm0_stat']:.2f} (stat.) +- {g['edm0_sys']:.2f} (HB calibration)")
     L.append(f"DISTANCE = {g['dist_pc'] / 1000:,.1f} +- {g['edist_pc'] / 1000:,.1f} kpc  =  {g['dist_ly']:,.0f} "

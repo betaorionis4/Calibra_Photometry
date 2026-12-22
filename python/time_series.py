@@ -137,6 +137,74 @@ def _site_deg(header, keys, default=0.0, plain=False):
             return 0.0
 
 
+def frame_start_time(header):
+    """v5.23: start of the exposure as astropy Time (UTC), or None. Order: JD, MJD-OBS, MJD,
+    DATE-OBS (ISO with 'T' or a space; a date-only DATE-OBS is combined with TIME-OBS / UT / UTSTART).
+    A date without a time of day gives None (it used to give midnight for every frame)."""
+    for k, off in (('JD', 0.0), ('MJD-OBS', 2400000.5), ('MJD', 2400000.5)):
+        v = header.get(k)
+        try:
+            if v is not None and float(v) > 0:
+                return Time(float(v) + off, format='jd', scale='utc')
+        except (TypeError, ValueError):
+            pass
+    d = str(header.get('DATE-OBS') or header.get('DATE_OBS') or '').strip()
+    if not d:
+        return None
+    if len(d) <= 10:                                   # date only: time of day elsewhere
+        tod = next((str(header.get(k)).strip() for k in ('TIME-OBS', 'UT', 'UTSTART') if header.get(k)), '')
+        if not tod:
+            return None
+        d = f"{d}T{tod}"
+    try:
+        return Time(d.replace(' ', 'T', 1).rstrip('Z'), scale='utc')
+    except ValueError:
+        return None
+
+
+def saturation_adu(header):
+    """v5.23: pixel level from which a star counts as saturated: SATURATE / DATAMAX of the header,
+    else 95 % of the saturation limit of the Pre-processing settings (default 63000 ADU). Data that
+    never reach it (e.g. normalised stacks) are never flagged."""
+    for k in ('SATURATE', 'DATAMAX'):
+        try:
+            v = float((header or {}).get(k))
+            if v > 0:
+                return 0.95 * v
+        except (TypeError, ValueError):
+            pass
+    try:
+        from python.master_frames import get_config
+        return 0.95 * float(get_config().get('sat_limit') or 63000.0)
+    except Exception:
+        return 0.95 * 63000.0
+
+
+def _header_airmass(header):
+    """v5.23: AIRMASS of the header as float, NaN if missing or not a number."""
+    try:
+        v = float(header.get('AIRMASS'))
+        return v if np.isfinite(v) and v >= 1.0 else np.nan
+    except (TypeError, ValueError):
+        return np.nan
+
+
+def _am(airmass):
+    """Airmass for the extinction term: 1.0 if unknown. In differential photometry the term is the
+    same for target and comparison stars, so it cancels; only the reported AMASS becomes 'na'."""
+    try:
+        return airmass if np.isfinite(airmass) else 1.0
+    except TypeError:
+        return 1.0
+
+
+def _key_prefix(fpath, g_eff, sky_noise_factor, caltag, mtime, c_init, c_track):
+    """Measurement cache key prefix of a frame. v5.23: with the file's modification time and the
+    centroid settings (max. shift for new / locked stars), which change the measured position."""
+    return (f"{fpath}#g={g_eff:.5g};k={float(sky_noise_factor):.3g};c={float(c_init):g},{float(c_track):g};t={mtime:.0f}"
+            + (f";{caltag}" if caltag else ""))
+
+
 def get_hjd(time_str, ra, dec, header, site_lat=0.0, site_long=0.0):
     """ Calculates Heliocentric Julian Date (HJD) from DATE-OBS and coordinates. """
     try:
@@ -144,14 +212,16 @@ def get_hjd(time_str, ra, dec, header, site_lat=0.0, site_long=0.0):
         exptime = header.get('EXPTIME', 0.0)
         t_offset_days = (float(exptime) / 2.0) / 86400.0
         
-        t_val = header.get('JD') or header.get('JD_SOBJ')
+        t_val = header.get('JD_SOBJ')
         if t_val:
             t = Time(float(t_val) + t_offset_days, format='jd', scale='utc')
         else:
-            # Fallback to DATE-OBS
-            t_str = header.get('DATE-OBS')
-            if not t_str: return None
-            t = Time(t_str, format='isot', scale='utc') + t_offset_days * u.day
+            # v5.23: the same start time as the JD column (frame_start_time); before, DATE-OBS was
+            # parsed with format='isot' only, so '2024-03-01 22:00:00' failed and JD was written as HJD
+            t0 = frame_start_time(header)
+            if t0 is None:
+                return None
+            t = t0 + t_offset_days * u.day
         
         # 2. Get Observer Location
         # Note: the session header cache stores missing keywords as None, so a
@@ -232,8 +302,13 @@ def measure_star(image_data, wcs, ra, dec, aperture_radius, annulus_inner, annul
         snr = net_flux / flux_err if flux_err > 0 and net_flux > 0 else 0
         mag_err = 1.0857 / snr if snr > 0 else np.nan
         
+        # v5.23: highest pixel in the aperture (saturation test of comparison stars)
+        try:
+            peak = float(np.nanmax(aperture.to_mask(method='center').get_values(image_data)))
+        except Exception:
+            peak = np.nan
         return {
-            'x': x_refined, 'y': y_refined,
+            'x': x_refined, 'y': y_refined, 'peak': peak,
             'net_flux': net_flux,
             'flux_err': flux_err,
             'mag_inst': -2.5 * np.log10(net_flux) if net_flux > 0 else np.nan,
@@ -389,8 +464,17 @@ def run_multi_target_photometry(fits_files, targets,
             
         try:
             # --- FAST PATH: Check if we can skip FITS open entirely ---
+            # v5.23: the file's modification time is part of every cache key, so a frame that was
+            # re-solved or overwritten during the session is measured again (before, the old
+            # measurements, JD and airmass were reused)
+            try:
+                _mt = os.path.getmtime(fpath)
+            except OSError:
+                _mt = 0.0
             header_info = _SESSION_HEADER_CACHE.get(fpath)
-            fwhm_cache_key = (fpath, aperture_radius)
+            if header_info and header_info.get('_mtime') != _mt:
+                header_info = None
+            fwhm_cache_key = (fpath, aperture_radius, _mt)
             cached_fwhm = _SESSION_FWHM_CACHE.get(fwhm_cache_key)
             
             can_skip = False
@@ -405,7 +489,7 @@ def run_multi_target_photometry(fits_files, targets,
                 from python.noise import effective_gain as _eg, check_header_gain as _chg
                 _chg(gain, header_info)                     # v5.7.1
                 _g_fast, _ = _eg(gain, {'STACKCNT': header_info.get('STACKCNT', 1) or 1}, stack_mode)
-                _pref = f"{fpath}#g={_g_fast:.5g};k={float(sky_noise_factor):.3g}" + (f";{_caltag}" if _caltag else "")
+                _pref = _key_prefix(fpath, _g_fast, sky_noise_factor, _caltag, _mt, centroid_initial_radius, centroid_tracking_shift)
                 def is_cached(ra, dec):
                     k = (_pref, round(ra, 6), round(dec, 6), round(f_ap, 2), round(f_ann_in, 2), round(f_ann_out, 2))
                     return k in _SESSION_PHOT_CACHE
@@ -455,23 +539,25 @@ def run_multi_target_photometry(fits_files, targets,
                     check_header_gain(gain, header)         # v5.7.1
                     t_offset_days = (float(exptime) / 2.0) / 86400.0
                     
-                    jd_raw = header.get('JD') or (header.get('MJD') + 2400000.5 if header.get('MJD') else None)
-                    if not jd_raw:
-                        t_obs = header.get('DATE-OBS')
-                        if t_obs:
-                            try: from astropy.time import Time; jd_raw = Time(t_obs).jd
-                            except: jd_raw = 0
-                        else:
-                            jd_raw = 0
+                    # v5.23: one helper for the start time (JD / MJD / MJD-OBS / DATE-OBS with 'T' or
+                    # a space / DATE-OBS + TIME-OBS); a frame without a usable time is skipped with a
+                    # message (before: JD 0, or midnight for a date-only DATE-OBS)
+                    t_start = frame_start_time(header)
+                    if t_start is None:
+                        print(f"Skipped {os.path.basename(fpath)}: no observation time in the header "
+                              f"(JD, MJD-OBS or DATE-OBS with time of day).")
+                        continue
+                    jd = t_start.jd + t_offset_days
                     
-                    jd = jd_raw + t_offset_days
-                    
-                    airmass = header.get('AIRMASS', 1.0)
+                    # v5.23: no AIRMASS keyword -> NaN ('na' in the AAVSO file), not an invented 1.000
+                    airmass = _header_airmass(header)
                     hdr_for_hjd, hjd_lat, hjd_lon = header, lat, lon
                     
                     _SESSION_HEADER_CACHE[fpath] = {
-                        'jd': jd, 'airmass': airmass, 'lat': lat, 'lon': lon,
+                        'jd': jd, 'airmass': airmass, 'lat': lat, 'lon': lon, '_mtime': _mt,
                         'JD': header.get('JD'), 'DATE-OBS': header.get('DATE-OBS'),
+                        'MJD-OBS': header.get('MJD-OBS'), 'SATURATE': header.get('SATURATE'), 'DATAMAX': header.get('DATAMAX'), 'MJD': header.get('MJD'), 'TIME-OBS': header.get('TIME-OBS'),
+                        'UT': header.get('UT'), 'UTSTART': header.get('UTSTART'),
                         'EXPTIME': header.get('EXPTIME', 0.0),
                         'STACKCNT': frame_stackcnt,
                         'EGAIN': header.get('EGAIN'), 'XBINNING': header.get('XBINNING'),      # v5.7.1 gain check
@@ -508,7 +594,8 @@ def run_multi_target_photometry(fits_files, targets,
             from python.noise import effective_gain
             g_eff, _ = effective_gain(gain, {'STACKCNT': frame_stackcnt}, stack_mode)
             # cache key includes the noise settings so changed gain/stack mode/factor are re-measured
-            key_prefix = f"{fpath}#g={g_eff:.5g};k={float(sky_noise_factor):.3g}" + (f";{_caltag}" if _caltag else "")
+            # v5.23: also the centroid settings and the file's modification time
+            key_prefix = _key_prefix(fpath, g_eff, sky_noise_factor, _caltag, _mt, centroid_initial_radius, centroid_tracking_shift)
 
             def get_cached_measurement(fpath, ra, dec, ap, ann_in, ann_out, data, wcs, gain, max_shift=4.0):
                 nonlocal cache_hits
@@ -594,7 +681,7 @@ def run_multi_target_photometry(fits_files, targets,
                     if not np.isfinite(r2['mag_inst']):
                         continue
                     r['flux'], r['flux_err'], r['snr'], r['mag_err'] = r2['net_flux'], r2['flux_err'], r2['snr'], r2['mag_err']
-                    r['zv'] = r['mag_std'] - ((r2['mag_inst'] - k_coeff * airmass) + coeff_term * r['_bv'])
+                    r['zv'] = r['mag_std'] - ((r2['mag_inst'] - k_coeff * _am(airmass)) + coeff_term * r['_bv'])
                 t2 = corrected(target_res, out[len(ensemble_res)])
                 corr = None
                 if t2 is not target_res and target_res['net_flux'] > 0 and t2['net_flux'] > 0:
@@ -608,7 +695,10 @@ def run_multi_target_photometry(fits_files, targets,
                 target_ra, target_dec, target_locked = st['ra'], st['dec'], st['locked']
                 ensemble_stars, check_star, target_bv = st['ens'], st['check'], st['bv']
                 lc_mode, results = st['mode'], st['results']
-                hjd = get_hjd(None, target_ra, target_dec, hdr_for_hjd, hjd_lat, hjd_lon) or jd
+                hjd = get_hjd(None, target_ra, target_dec, hdr_for_hjd, hjd_lat, hjd_lon)
+                if hjd is None:                 # v5.23: noted; the AAVSO file then says #DATE=JD
+                    print(f"  HJD not computable for {os.path.basename(fpath)} - JD used.")
+                    hjd = jd
                 try:
                     _process(target_ra, target_dec, target_locked, ensemble_stars, check_star,
                              target_bv, lc_mode, results, hjd, st)
@@ -637,17 +727,24 @@ def run_multi_target_photometry(fits_files, targets,
                         target_locked = True
                 
                     # Measure Ensemble
+                    _sat_lev = saturation_adu(hdr_for_hjd)
                     ensemble_res = []
                     for s in ensemble_stars:
                         s_max_shift = centroid_tracking_shift if s.get('locked') else centroid_initial_radius
                         res = get_cached_measurement(fpath, s['ra'], s['dec'], curr_ap, curr_ann_in, curr_ann_out, data, wcs, gain, max_shift=s_max_shift)
+                        # v5.23: a comparison star whose peak reaches the saturation level is left out
+                        # of this frame (before it biased the zero point of exactly the good-seeing frames)
+                        if res and _sat_lev and res.get('peak', 0.0) >= _sat_lev:
+                            st.setdefault('sat_frames', {})
+                            st['sat_frames'][s['name']] = st['sat_frames'].get(s['name'], 0) + 1
+                            continue
                         if res and not np.isnan(res['mag_inst']):
                             if not s.get('locked') and data is not None:
                                 c = wcs.pixel_to_world(res['x'], res['y'])
                                 s['ra'], s['dec'] = float(c.ra.deg), float(c.dec.deg)
                                 s['locked'] = True
                         
-                            m_inst_corr = res['mag_inst'] - (k_coeff * airmass)
+                            m_inst_corr = res['mag_inst'] - (k_coeff * _am(airmass))
                             safe_ens_bv = s['bv_std'] if s.get('bv_std') is not None and not np.isnan(s.get('bv_std', 0.0)) else 0.0
                             zv_i = s['mag_std'] - (m_inst_corr + coeff_term * safe_ens_bv)
                             ensemble_res.append({
@@ -787,17 +884,24 @@ def run_multi_target_photometry(fits_files, targets,
                             return
                     
                         # 4. Ensemble Calibration Logic
-                        # We average the zero points from all valid ensemble stars
+                        # v5.23: weighted mean of the zero points, 3-sigma clipping with >= 3 stars, error
+                        # from scatter and photometric errors (python/noise.ensemble_zero_point); before:
+                        # plain mean, no clipping, 0.01 for a single star
+                        from python.noise import ensemble_zero_point
                         zvs = [r['zv'] for r in ensemble_res]
-                        zv_avg = np.mean(zvs)
-                        zv_std = np.std(zvs, ddof=1) if len(zvs) > 1 else 0.0
-                        zv_err = zv_std / np.sqrt(len(zvs)) if len(zvs) > 1 else 0.01 # Fallback 0.01 if only 1 star
+                        zv_avg, zv_err, _keep = ensemble_zero_point(zvs, [r['mag_err'] for r in ensemble_res])
+                        if not _keep.all():
+                            _out = [r['name'] for r, k_ in zip(ensemble_res, _keep) if not k_]
+                            st.setdefault('zp_clipped', {})
+                            for n_ in _out:
+                                st['zp_clipped'][n_] = st['zp_clipped'].get(n_, 0) + 1
+                        zv_std = np.std(np.asarray(zvs)[_keep], ddof=1) if _keep.sum() > 1 else 0.0
                 
                         # Safely handle NaN in B-V values which would propagate even if coeff_term is 0
                         safe_tbv = target_bv if target_bv is not None and not np.isnan(target_bv) else 0.0
                 
                         # Target Calibration
-                        v_target_corr = target_res['mag_inst'] - (k_coeff * airmass)
+                        v_target_corr = target_res['mag_inst'] - (k_coeff * _am(airmass))
                         v_target_std = v_target_corr + coeff_term * safe_tbv + zv_avg
                 
                         # Total uncertainty
@@ -823,7 +927,7 @@ def run_multi_target_photometry(fits_files, targets,
                                     check_star['ra'], check_star['dec'] = float(c.ra.deg), float(c.dec.deg)
                                     check_star['locked'] = True
                             
-                                c_inst_corr = check_res['mag_inst'] - (k_coeff * airmass)
+                                c_inst_corr = check_res['mag_inst'] - (k_coeff * _am(airmass))
                                 safe_check_bv = check_star['bv_std'] if check_star.get('bv_std') is not None and not np.isnan(check_star.get('bv_std', 0.0)) else 0.0
                                 check_mag_std = c_inst_corr + coeff_term * safe_check_bv + zv_avg
 
@@ -997,6 +1101,11 @@ def run_multi_target_photometry(fits_files, targets,
                     msg = f"target outside the image in all {n_off} measured frame(s)"
                 else:
                     print(f"  {st['name']}: outside the image in {n_off} frame(s) - skipped there.")
+            # v5.23: comparison stars left out (saturated / clipped from the zero point)
+            for key_, what_ in (('sat_frames', 'saturated (peak >= 95 % of the saturation level) - left out'),
+                                ('zp_clipped', 'more than 3 sigma off the ensemble zero point - left out')):
+                for n_, c_ in sorted((st.get(key_) or {}).items()):
+                    print(f"  {st['name']}: comparison star {n_} {what_} in {c_} frame(s).")
             out.append((res, msg))
     return out
 
@@ -1034,12 +1143,15 @@ def save_aavso_report(results, output_path, target_name, filter_name, obs_code,
                 return f"{val:.{precision}f}"
             return str(val)
 
+        # v5.23: if the HJD could not be computed for a point (it then holds the JD), the whole file
+        # is written in JD - one #DATE type per file (https://www.aavso.org/aavso-extended-file-format)
+        date_is_jd = any(isinstance(r.get('jd'), (int, float)) and r.get('hjd') == r.get('jd') for r in results)
         with open(output_path, 'w', newline='') as f:
             f.write("#TYPE=Extended\n")
             f.write(f"#OBSCODE={obs_code}\n")
             f.write(f"#SOFTWARE=Calibra {software_version or __version__}\n")
             f.write(f"#DELIM=,\n")
-            f.write(f"#DATE=HJD\n")
+            f.write("#DATE=JD\n" if date_is_jd else "#DATE=HJD\n")
             f.write(f"#OBSTYPE=CCD\n")
             f.write(f"#TRANS={trans}\n")
             f.write(f"#COMMENTS={comments}\n")
@@ -1066,13 +1178,14 @@ def save_aavso_report(results, output_path, target_name, filter_name, obs_code,
                 # Date: 5 digits, Mag: 3 digits, Merr: 4 digits
                 mag_str = ("<" if r.get('upper_limit') else "") + f"{r['mag']:.3f}"
                 err_str = f"{r['mag_err']:.4f}" if np.isfinite(r['mag_err']) else "na"
-                date_str = f"{r['hjd']:.5f}"
+                date_str = f"{(r['jd'] if date_is_jd else r['hjd']):.5f}"
                 c_mag_str = fmt_mag(r.get('cmag', comp_mag), 3)
                 
-                # Use frame-specific measured check magnitude if available, otherwise catalog mag fallback
+                # Frame-specific measured check magnitude. v5.23: 'na' if the check star was not
+                # measured in this frame (before, the catalogue value was written as if measured)
                 k_val = r.get('check_mag', np.nan)
                 if k_val is None or not isinstance(k_val, (int, float)) or np.isnan(k_val):
-                    k_val = r.get('kmag_ref', check_mag)
+                    k_val = "na"
                 k_mag_str = fmt_mag(k_val, 3)
                 
                 line = f"{target_name},{date_str},{mag_str},{err_str},{txt(r.get('aavso_filter', filter_name))},{trans},STD,"

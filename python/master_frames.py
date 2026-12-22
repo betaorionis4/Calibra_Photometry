@@ -115,8 +115,7 @@ def configure(save=True, **kw):
     _CAL.reset()
     if save:
         try:
-            with open(paths.CALIBRATION_CONFIG_FILE, 'w', encoding='utf-8') as f:
-                json.dump({k: _STATE[k] for k in _KEYS}, f, indent=2)
+            paths.write_json_atomic(paths.CALIBRATION_CONFIG_FILE, {k: _STATE[k] for k in _KEYS}, indent=2)   # v5.23: atomic
         except OSError as e:
             print(f"Calibration settings could not be saved: {e}")
 
@@ -183,7 +182,10 @@ def frame_jd(header, path=''):
         v = str(header.get(k, '') or '').strip()
         if len(v) >= 10:
             try:
-                return _jd_of(_dt.datetime.fromisoformat(v.replace('Z', '')[:26])), 'header'
+                d_ = _dt.datetime.fromisoformat(v.replace('Z', ''))
+                if d_.tzinfo is not None:            # v5.23: '...+00:00' -> naive UT (was a TypeError)
+                    d_ = d_.astimezone(_dt.timezone.utc).replace(tzinfo=None)
+                return _jd_of(d_), 'header'
             except ValueError:
                 pass
     for k, off in (('MJD-OBS', 2400000.5), ('JD', 0.0), ('JD-OBS', 0.0)):
@@ -224,7 +226,10 @@ def frame_info(path, header=None):
     }
 
 
-_FILT_NAME = re.compile(r'(?:^|[_\-\s.])(lum|luminance|clear|Ha|OIII|SII|[LVBRGI])(?:mag)?(?=[_\-\s.]|\d|$)', re.IGNORECASE)
+# v5.23: a single letter must be followed by a separator ('flat_V_001', 'Flat-B.fits'); before, a digit
+# was enough, so 'V1405Cas_Light_001' gave filter V. Words (Lum, Ha, ...) may still be followed by digits.
+_FILT_NAME = re.compile(r'(?:^|[_\-\s.])(?:(lum|luminance|clear|Ha|OIII|SII)(?:mag)?(?=[_\-\s.]|\d|$)'
+                        r'|([LVBRGI])(?:mag)?(?=[_\-\s.]|$))', re.IGNORECASE)
 
 
 def _filter_from_name(path):
@@ -235,7 +240,7 @@ def _filter_from_name(path):
     stem = os.path.splitext(os.path.basename(path))[0]
     for cand in (stem, os.path.basename(os.path.dirname(path))):
         for m in _FILT_NAME.finditer(cand):
-            f = m.group(1)
+            f = m.group(1) or m.group(2)
             if f.lower() in ('lum', 'luminance', 'clear'):
                 return 'L'
             if len(f) == 1 and not f.isupper():
@@ -251,7 +256,7 @@ def scan_folder(folder, max_depth=3, force_type=None, log=None):
     as well, with a warning (v4.33: the folder chosen by the user decides). Masters and Calibra 'cal_' files are recognised as before."""
     out = []
     base = os.path.abspath(folder).rstrip(os.sep).count(os.sep)
-    for dp, dn, fn in os.walk(folder):
+    for dp, dn, fn in os.walk(os.path.abspath(folder)):     # v5.23: abspath - 'C:/..' from the folder dialog made the depth limit grow
         if dp.count(os.sep) - base >= max_depth:
             dn[:] = []
         dn[:] = [d for d in dn if not d.startswith('.') and d.lower() not in ('calibrated',)]
@@ -357,6 +362,18 @@ def combine_frames(paths, method='sigma', sigma=3.0, subtract=None, normalize=Fa
                 d = d - subtract[::4, ::4]
             m = float(np.median(d))
             scale[k] = m if m > 0 else np.nan
+        # v5.23: a frame with median <= 0 (an empty frame, a dark in the flat folder) used to make
+        # every pixel of the master NaN (np.median of a stack with one NaN frame); calibrate() then
+        # replaced NaN by 1, so lights were silently not flat-fielded. Such frames are now left out.
+        bad = ~np.isfinite(scale)
+        if bad.any():
+            for p in [p for p, b in zip(paths, bad) if b]:
+                print(f"Left out of the master: {os.path.basename(p)} (median <= 0 after bias subtraction - not a usable flat)")
+            paths = [p for p, b in zip(paths, bad) if not b]
+            scale = scale[~bad]
+            n = len(paths)
+            if n == 0:
+                raise ValueError("No usable frames (all have median <= 0).")
     rows = int(max(8, min(ny, max_bytes / (4.0 * n * nx))))
     out = np.empty((ny, nx), np.float32)
     for y0 in range(0, ny, rows):
@@ -606,7 +623,7 @@ def _scan_masters_only(folder, max_depth):
     (a library may also hold raw frames); cached per folder and modification state."""
     out = []
     base = os.path.abspath(folder).rstrip(os.sep).count(os.sep)
-    for dp, dn, fn in os.walk(folder):
+    for dp, dn, fn in os.walk(os.path.abspath(folder)):     # v5.23: abspath - 'C:/..' from the folder dialog made the depth limit grow
         if dp.count(os.sep) - base >= max_depth:
             dn[:] = []
         dn[:] = [d for d in dn if not d.startswith('.') and d.lower() not in ('calibrated',)]
@@ -889,7 +906,10 @@ def state_tag():
     else:
         parts = [m['path'] for m in _CAL.library()]
     sig = "|".join(f"{p}:{os.path.getmtime(p) if os.path.exists(p) else 0}" for p in sorted(parts))
-    return "cal" + hashlib.sha1(f"{_STATE['mode']}|{sig}|{_STATE['sat_limit']}".encode()).hexdigest()[:10]
+    # v5.23: use_darks and flat_already_sub change the calibrated pixels too - without them a
+    # switch of "Use darks" reused measurements made with the old calibration
+    return "cal" + hashlib.sha1(f"{_STATE['mode']}|{sig}|{_STATE['sat_limit']}|{bool(_STATE.get('use_darks'))}|"
+                                f"{bool(_STATE.get('flat_already_sub'))}".encode()).hexdigest()[:10]
 
 
 def apply_on_the_fly(data, header, path):

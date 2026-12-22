@@ -139,12 +139,10 @@ def _load_config():
 
 def _save_config():
     try:
-        os.makedirs(os.path.dirname(paths.LOCAL_CATALOGS_FILE), exist_ok=True)
-        with open(paths.LOCAL_CATALOGS_FILE, 'w', encoding='utf-8') as f:
-            json.dump({'root': _STATE['root'], 'catalogs': _STATE['catalogs'], 'use_local': _STATE['use_local'],
-                       'allow_online': _STATE['allow_online'], 'apass_auto': _STATE.get('apass_auto', False),
-                       'prefer_offline': _STATE.get('prefer_offline', True)},
-                      f, indent=2)
+        paths.write_json_atomic(paths.LOCAL_CATALOGS_FILE,                 # v5.23: atomic
+                                {'root': _STATE['root'], 'catalogs': _STATE['catalogs'], 'use_local': _STATE['use_local'],
+                                 'allow_online': _STATE['allow_online'], 'apass_auto': _STATE.get('apass_auto', False),
+                                 'prefer_offline': _STATE.get('prefer_offline', True)}, indent=2)
     except OSError as e:
         print(f"Local catalogues: could not save {paths.LOCAL_CATALOGS_FILE}: {e}")
 
@@ -1006,10 +1004,13 @@ def query(catalog_name, ra, dec, radius_arcmin, verbose=False):
             if e['dec0'] - rdeg <= dec <= e['dec1'] + rdeg:
                 full_ra = (e['ra1'] - e['ra0']) > 180
                 cosd = max(np.cos(np.radians(dec)), 1e-3)
-                in_ra = full_ra or (e['ra0'] - rdeg / cosd <= ra <= e['ra1'] + rdeg / cosd)
+                # v5.23: RA tested also shifted by +-360 deg (a file covering RA 0-1 deg for a field
+                # at 359.95 deg was not a candidate)
+                ras_ = (ra - 360.0, ra, ra + 360.0)
+                in_ra = full_ra or any(e['ra0'] - rdeg / cosd <= r_ <= e['ra1'] + rdeg / cosd for r_ in ras_)
                 if in_ra:
                     cand.append(p)
-                    if e['dec0'] <= dec <= e['dec1'] and (full_ra or e['ra0'] <= ra <= e['ra1']):
+                    if e['dec0'] <= dec <= e['dec1'] and (full_ra or any(e['ra0'] <= r_ <= e['ra1'] for r_ in ras_)):
                         covered = True
         if not covered:
             return None
