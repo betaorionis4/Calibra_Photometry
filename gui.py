@@ -595,8 +595,10 @@ def run_config_gui(pipeline_callback=None):
             r = 15.0
         if r > 0:
             return r
-        paths = [file_path] if file_path else [f['path'] for f in loaded_files]
-        for pth in paths:
+        paths_ = [file_path] if file_path else [f['path'] for f in loaded_files]
+        for pth in paths_[:20]:             # v5.29: at most 20 headers; cloud-only files are skipped (no download)
+            if paths.is_cloud_only(pth):
+                continue
             try:
                 from astropy.io import fits as _fits
                 from astropy.wcs import WCS as _WCS
@@ -664,6 +666,19 @@ def run_config_gui(pipeline_callback=None):
         return classify_band(filt, kw("filter_v_keyword", "Vmag"), kw("filter_b_keyword", "Bmag"),
                              kw("filter_l_keyword", "L"), kw("filter_u_keyword", "U"),
                              kw("filter_r_keyword", "R"), kw("filter_i_keyword", "I"))
+
+    def lband_snapshot():
+        '''v5.29: lband_of for worker threads - the filter keywords are read now (main thread); the returned
+        function reads no Tk variables.'''
+        from python.filters import classify_band
+        def kw(key, default):
+            try:
+                return vars_dict[key][0].get() if key in vars_dict else default
+            except tk.TclError:
+                return default
+        kws_ = (kw("filter_v_keyword", "Vmag"), kw("filter_b_keyword", "Bmag"), kw("filter_l_keyword", "L"),
+                kw("filter_u_keyword", "U"), kw("filter_r_keyword", "R"), kw("filter_i_keyword", "I"))
+        return lambda filt: classify_band(filt, *kws_)
 
     def extinction_k(filt):
         """v5.3: extinction coefficient of a band from Settings (U, B, V, R, I; L and others: k_V)."""
@@ -893,9 +908,9 @@ def run_config_gui(pipeline_callback=None):
             "2. PSF Coordinate Refinement:\n"
             "   Fits a 2D Gaussian PSF (Point Spread Function) model to each star to obtain sub-pixel centroid coordinates and measures the stellar FWHM.\n\n"
             "3. Aperture Photometry:\n"
-            "   Measures the background-subtracted flux of every star. It uses a surrounding annulus to subtract sky background and calculates instrumental magnitudes. Can use fixed or flexible apertures (set to 2x FWHM).\n\n"
+            "   Measures the background-subtracted flux of every star. It uses a surrounding annulus to subtract sky background and calculates instrumental magnitudes. Can use fixed or flexible apertures (flexible: radius = FWHM x the factor in Settings).\n\n"
             "4. Zero-Point Calibration:\n"
-            "   Matches coordinates against your selected online catalog (ATLAS refcat2, APASS DR9, Gaia DR3, or Landolt) using WCS headers. It derives the calculated Zero Point (ZP) of the image to standardize magnitudes.\n\n"
+            "   Matches coordinates against your selected catalogue (local copy or online: ATLAS refcat2, APASS, Gaia DR3, Landolt or Stetson) using WCS headers. It derives the calculated Zero Point (ZP) of the image to standardize magnitudes.\n\n"
             "5. Positional Shift Analysis (optional):\n"
             "   Analyzes pixel shift offsets between your image and the reference catalog.\n\n"
             "6. Smart CSV Export:\n"
@@ -920,7 +935,7 @@ def run_config_gui(pipeline_callback=None):
             "How it works:\n"
             "1. It reads the CSV results from standard star fields taken in both B and V filters.\n"
             "2. It matches stellar centroids between the B and V frames.\n"
-            "3. It extracts standard (B-V) colors for these stars from online catalogs.\n"
+            "3. It extracts standard (B-V) colors for these stars from the reference catalogue (local copy or online).\n"
             "4. It runs a linear regression plotting (Standard - Instrumental) magnitudes against the standard (B-V) colors, calculating the slope coefficients automatically!\n\n"
             "-----------------------------\n"
             "REQUIRED INPUTS:\n"
@@ -941,7 +956,7 @@ def run_config_gui(pipeline_callback=None):
             "It also evaluates the accuracy of the photometric calibration by comparing the resulting magnitudes of all other non-variable catalog stars in the image against their true standard catalog values.\n\n"
             "How it works:\n"
             "1. Select the B-Filter and V-Filter CSV result files generated from your calibrated frames.\n"
-            "2. Enter the Color Transformation Coefficients (Tbv, Tb_bv, Tv_bv) or click 'Load Last Coefficients' to load them from 'color_coefficients.json'.\n"
+            "2. Enter the Color Transformation Coefficients (Tbv, Tb_bv, Tv_bv) or click 'Load Last Coefficients' to load them (those of the active instrument setup; 'color_coefficients.json' only if it is newer than the setup's coefficients).\n"
             "3. Zero points: by default (v4.16) from an ENSEMBLE of all suitable catalogue stars (good SNR, below the peak limit, not blended, not variable); alternatively one automatically chosen star or a star given by name/coordinates. Results include uncertainties; an optional check star is compared with the catalogue.\n"
             "4. Select target stars to analyze (either 'all stars' or a specific target star).\n"
             "5. Click 'Execute Differential Photometry' to compute standardized magnitudes, save the results, and plot the Gaussian precision evaluation of the field.\n\n"
@@ -999,7 +1014,7 @@ def run_config_gui(pipeline_callback=None):
                     "WHAT PLATE SOLVING DOES:\n"
             "-------------------------\n"
             "Plate solving compares the star patterns in your FITS image against standard celestial star catalogs to calculate the precise RA/Dec coordinates, scale, and rotation of your image.\n\n"
-            "This embeds standard WCS (World Coordinate System) metadata into the FITS header, which is absolutely required to match stars automatically against online catalogs for zero-point and magnitude calibration.\n\n"
+            "This embeds standard WCS (World Coordinate System) metadata into the FITS header, which is absolutely required to match stars automatically against the reference catalogues (local or online) for zero-point and magnitude calibration.\n\n"
             "How it works:\n"
             "1. Invokes the external ASTAP astronomical command-line solver.\n"
             "2. Detects constellations in the image, maps catalog matches, and solves the center RA/Dec coordinates.\n"
@@ -1037,7 +1052,7 @@ def run_config_gui(pipeline_callback=None):
             "3. Processing Sequence: Iterates through checked FITS files matching the chosen filter. Subtracts background sky, scales magnitude variations against comparison stars, applies standard color index adjustments, and computes precise observation times (Julian Date).\n\n"
             "-----------------------------------\n"
             "REQUIRED INPUTS:\n"
-            "- A sequence of B or V FITS files loaded and checked in the File Manager (bias-subtracted, flat-fielded, and plate solved).\n"
+            "- A sequence of plate-solved FITS files of one filter (U, B, V, R, I or L/clear) loaded and checked in the File Manager (calibrated, or calibrated on the fly with master frames).\n"
             "- Target and Ensemble star RA/Dec coordinates.\n"
             "- Color transformation coefficients (loaded from previous runs).\n\n"
             "-----------------------------\n"
@@ -1439,9 +1454,7 @@ def run_config_gui(pipeline_callback=None):
                 'print_detailed_calibration': vars_vals.pop('print_detailed_calibration'),
                 'print_star_detection_table': vars_vals.pop('print_star_detection_table'),
                 'print_psf_fitting': vars_vals.pop('print_psf_fitting'),
-                'display_plots': vars_vals.pop('display_plots'),
                 'max_plots_to_show_per_file': vars_vals.pop('max_plots_to_show_per_file'),
-                'run_star_detection': vars_vals.pop('run_star_detection'),
                 'dao_roundhi': vars_vals.pop('dao_roundhi'),
                 'filter_mode': vars_vals.pop('filter_mode'),
                 'use_flexible_aperture': vars_vals.pop('use_flexible_aperture'),
@@ -1457,7 +1470,6 @@ def run_config_gui(pipeline_callback=None):
                 'sky_noise_factor': vars_vals.pop('sky_noise_factor', 1.0),
                 'calib_peak_limit': vars_vals.pop('calib_peak_limit', 30000),
                 'calib_exclude_blended': vars_vals.pop('calib_exclude_blended', True),
-                'flat_already_bias_subtracted': vars_vals.pop('flat_already_bias_subtracted', True),
             }
             
             config_run['xy_bounds'] = {
@@ -1472,12 +1484,6 @@ def run_config_gui(pipeline_callback=None):
                 'dec_min': vars_vals.pop('dec_min'),
                 'dec_max': vars_vals.pop('dec_max')
             }
-            config_run['calibration_settings'] = {
-                'enable': False,
-                'bias_path': vars_vals.pop('bias_path'),
-                'flat_v_path': vars_vals.pop('flat_v_path'),
-                'flat_b_path': vars_vals.pop('flat_b_path')
-            }
             # v5.23: invalid fields matter only if the pipeline used them (popped from vars_vals above)
             used_bad = [m_ for k_, m_ in bad_fields.items() if k_ not in vars_vals]
             if used_bad:
@@ -1488,6 +1494,7 @@ def run_config_gui(pipeline_callback=None):
                 run_btn.config(state=tk.DISABLED, text="Processing...")
                 
                 pipeline_terminal.delete("1.0", tk.END)  # v4.15: done on the GUI thread
+                band_of_ = lband_snapshot()              # v5.29: filter keywords read here, not in the thread
                 def thread_target():
                     try:
                         if hasattr(sys.stdout, "add_widget"):
@@ -1509,7 +1516,7 @@ def run_config_gui(pipeline_callback=None):
                                 det_val = res[4] if len(res) >= 5 else None
                                 
                                 band = classify_filter(filt, config_run.get('filter_v_keyword', 'Vmag'), config_run.get('filter_b_keyword', 'Bmag'))
-                                lb_ = lband_of(filt)                  # v5.5: lists per band for the transformation section
+                                lb_ = band_of_(filt)                  # v5.5: lists per band for the transformation section
                                 if lb_ in ('U', 'B', 'V', 'R', 'I', 'L') and f"trans_csv_{lb_}" in vars_dict:
                                     root.after(0, lambda p=csv_path, b_=lb_: vars_dict[f"trans_csv_{b_}"][0].set(p))
                                 if band == 'B':
@@ -1611,23 +1618,23 @@ def run_config_gui(pipeline_callback=None):
         wait_pop.update()
         
         all_vsx_stars = []
+        radius_ = get_catalog_radius()           # v5.29: read here in the main thread (was in the worker)
         
         def run_query_thread():
             try:
-                import os
-                import csv
                 from astropy.io import fits
-                from astropy.coordinates import SkyCoord
-                import astropy.units as u
                 from python.calibration import get_vsx_stars
                 
-                radius = get_catalog_radius()
+                radius = radius_
                     
                 seen_names = set()
                 queried_coords = []
                 
                 for idx, fits_path in enumerate(file_list):
                     if not os.path.exists(fits_path):
+                        continue
+                    if paths.is_cloud_only(fits_path):       # v5.29: not downloaded just for its centre
+                        print(f"VSX list: {os.path.basename(fits_path)} is cloud-only (OneDrive) - skipped.")
                         continue
                     
                     filename_only = os.path.basename(fits_path)
@@ -1665,8 +1672,13 @@ def run_config_gui(pipeline_callback=None):
                                     center_dec = float(first_row['dec_deg'])
                                     
                     if center_ra is not None and center_dec is not None:
+                        # v5.29: frames of the same field (centre within a quarter of the radius of one already
+                        # queried) are not queried again - the stars are de-duplicated by name anyway
+                        if any(np.hypot(((center_ra - qra + 180.0) % 360.0 - 180.0) * np.cos(np.radians(center_dec)),
+                                        center_dec - qde) * 60.0 < radius / 4.0 for qra, qde in queried_coords):
+                            continue
                         queried_coords.append((center_ra, center_dec))
-                        root.after(0, lambda f=filename_only: status_lbl.config(text=f"Querying VSX near {center_ra:.2f}, {center_dec:.2f}..."))
+                        root.after(0, lambda ra_=center_ra, de_=center_dec: status_lbl.config(text=f"Querying VSX near {ra_:.2f}, {de_:.2f}..."))   # v5.29: values bound now
                         vsx_list = get_vsx_stars(center_ra, center_dec, radius_arcmin=radius, verbose=False)
                         for star in vsx_list:
                             # Exclude constant stars (CST)
@@ -1684,7 +1696,6 @@ def run_config_gui(pipeline_callback=None):
                 root.after(0, wait_pop.destroy)
                 root.after(0, lambda err=e: messagebox.showerror("Query Error", f"Failed to retrieve VSX variables: {err}"))
                 
-        import threading
         threading.Thread(target=run_query_thread, daemon=True).start()
 
     def show_vsx_results_window(all_vsx_stars, queried_coords):
@@ -1769,10 +1780,6 @@ def run_config_gui(pipeline_callback=None):
             tree_var.heading(col, command=lambda _col=col: sort_treeview(_col, not reverse))
             
         # Populating treeview
-        from astropy.coordinates import SkyCoord
-        import astropy.units as u
-        import numpy as np
-        
         for idx, s in enumerate(all_vsx_stars):
             try:
                 c_star = SkyCoord(ra=s['ra_deg']*u.deg, dec=s['dec_deg']*u.deg)
@@ -1874,7 +1881,6 @@ def run_config_gui(pipeline_callback=None):
                 messagebox.showerror("File Error", "Please select valid CSV result files for both filters.")
                 return
             
-            import csv
             
             color_status_var.set("Reading results and fetching catalog data...")
             root.update_idletasks()
@@ -1965,7 +1971,6 @@ def run_config_gui(pipeline_callback=None):
         "target "): mode 'manual' -> the RA/Dec boxes, 'name' -> local GCVS list / SIMBAD, else the
         id in the reference catalogue file; other modes -> None. Returns (ok, (ra, dec) or None);
         on errors a message is shown and ok is False."""
-        from astropy.coordinates.name_resolve import NameResolveError
         if mode == "manual":
             rh, rm, rs, dd, dm, ds = (v_.get() for v_ in boxes)
             try:
@@ -1988,7 +1993,9 @@ def run_config_gui(pipeline_callback=None):
             c = _resolve_name(star_name)
             print(f"Resolved {what}'{star_name}' to RA: {c.ra.deg:.5f}, Dec: {c.dec.deg:.5f}")
             return True, (c.ra.deg, c.dec.deg)
-        except NameResolveError:
+        except Exception as e_res:
+            # v5.29: the catalogue-id fallback for every failure - offline the look-up raises a ValueError /
+            # connection error, not NameResolveError, so the fallback never ran
             coord = None
             try:                                 # fallback: id in the local reference catalogue
                 from python.calibration import read_reference_catalog
@@ -2002,14 +2009,10 @@ def run_config_gui(pipeline_callback=None):
             except Exception:
                 pass
             if coord is None:
-                messagebox.showerror("Resolution Error", f"Could not resolve {what}name '{star_name}' via the local GCVS list, Simbad or the local AAVSO catalogue.\n\nNote: Make sure your AAVSO CSV is loaded in the Analysis tab if you are using AUIDs like 000-BJS-555.")
+                messagebox.showerror("Resolution Error", f"Could not resolve {what}name '{star_name}' via the local GCVS list, Simbad or the local AAVSO catalogue ({e_res}).\n\nNote: Make sure your AAVSO CSV is loaded in the Analysis tab if you are using AUIDs like 000-BJS-555.")
                 diff_status_var.set(f"Error: Could not resolve {what}'{star_name}'.")
                 return False, None
             return True, coord
-        except Exception as e:
-            messagebox.showerror("Resolution Error", f"Error looking up {what}'{star_name}':\n{e}")
-            diff_status_var.set(f"Error during {what}name resolution.")
-            return False, None
 
     last_diff_args = {}
 
@@ -2070,7 +2073,7 @@ def run_config_gui(pipeline_callback=None):
             diff_extra = dict(comp_mode=comp_mode, min_snr=float(diff_min_snr_var.get()),
                               peak_limit=float(vars_dict["calib_peak_limit"][0].get()),
                               exclude_blended=bool(vars_dict["calib_exclude_blended"][0].get()),
-                              Tbv_err=diff_coeff_err['Tbv'], Tb_bv_err=diff_coeff_err['Tb_bv'], Tv_bv_err=diff_coeff_err['Tv_bv'],
+                              Tbv_err=diff_coeff_err['Tbv'], Tv_bv_err=diff_coeff_err['Tv_bv'],
                               check_coord=check_coord)
 
             run_kw = dict(
@@ -2122,7 +2125,6 @@ def run_config_gui(pipeline_callback=None):
             messagebox.showinfo("Differential Photometry", "Differential Photometry is still running.")
 
     def save_session():
-        import json
         try:
             vars_dict['instrument_autosave']()     # v4.36: current settings -> active instrument setup
         except Exception:
@@ -2133,7 +2135,7 @@ def run_config_gui(pipeline_callback=None):
             if not isinstance(val, (tuple, list)) or len(val) < 2:
                 continue
                 
-            var, vtype = val[0], val[1]
+            var = val[0]
             try:
                 if hasattr(var, 'get'):
                     data[key] = var.get()
@@ -2163,9 +2165,7 @@ def run_config_gui(pipeline_callback=None):
             pass
         
         try:
-            os.makedirs(paths.CONFIG_DIR, exist_ok=True)
-            with open(paths.SESSION_FILE, "w") as f:
-                json.dump(data, f, indent=4)
+            paths.write_json_atomic(paths.SESSION_FILE, data, indent=4)    # v5.29: atomic (a crash no longer truncates the session)
             print(f"Session saved to {paths.SESSION_FILE}")
         except Exception as e:
             messagebox.showerror("Save Error", f"Could not save session: {e}")
@@ -2209,7 +2209,7 @@ def run_config_gui(pipeline_callback=None):
                     val = vars_dict[key]
                     if not isinstance(val, (tuple, list)) or len(val) < 2:
                         continue
-                    var, vtype = val[0], val[1]
+                    var = val[0]
                     try:
                         if hasattr(var, 'set'):
                             var.set(value)
@@ -2261,6 +2261,18 @@ def run_config_gui(pipeline_callback=None):
     toolbar_frame = ttk.Frame(file_manager_frame)
     toolbar_frame.pack(fill="x", padx=5, pady=5)
     
+    _tbl_pending = {'id': None}
+
+    def schedule_file_table():
+        """v5.29: one table refresh for a burst of changes (batch calibration / plate solving replaced one
+        file at a time and rebuilt the whole table - with a FITS header read - after each: O(N^2), a
+        10-20 s freeze for 300 frames)."""
+        if _tbl_pending['id'] is None:
+            def _run():
+                _tbl_pending['id'] = None
+                update_file_table()
+            _tbl_pending['id'] = root.after(300, _run)
+
     def update_file_table(select_iid=None):
         # Remember selection if select_iid is not explicitly passed
         current_selection = tree.selection()
@@ -2484,9 +2496,6 @@ def run_config_gui(pipeline_callback=None):
     # Right-click context menu for the treeview
     tree_menu = tk.Menu(tree, tearoff=0)
     
-    def on_edit_header_context():
-        on_edit_header()
-        
     def copy_to_clipboard(iids):
         if not iids:
             return
@@ -2508,7 +2517,7 @@ def run_config_gui(pipeline_callback=None):
     def copy_all():
         copy_to_clipboard(tree.get_children())
 
-    tree_menu.add_command(label="✏️ Edit FITS Header...", command=on_edit_header_context)
+    tree_menu.add_command(label="✏️ Edit FITS Header...", command=lambda: on_edit_header())
     tree_menu.add_separator()
     tree_menu.add_command(label="Copy Selected Rows (Excel-ready)", command=copy_selected)
     tree_menu.add_command(label="Copy Entire List (Excel-ready)", command=copy_all)
@@ -2906,6 +2915,11 @@ def run_config_gui(pipeline_callback=None):
         iid = selected[0]
         try:
             file_path = loaded_files[int(iid)]['path']
+            if paths.is_cloud_only(file_path):     # v5.29: selecting a row must not download a OneDrive file
+                header_text.delete(1.0, tk.END)
+                header_text.insert(tk.END, f"File: {os.path.basename(file_path)}\n\nCloud-only OneDrive file - the header "
+                                           "is not read here (that would download it). Make it available offline first.")
+                return
             from astropy.io import fits
             with fits.open(file_path) as hdul:
                 header = hdul[0].header
@@ -3234,7 +3248,9 @@ def run_config_gui(pipeline_callback=None):
                 root.after(0, lambda s_=s_: (txt.insert(tk.END, s_), txt.see(tk.END)) if txt.winfo_exists() else None)
 
             def worker():
-                sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools"))
+                _tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")
+                if _tools not in sys.path:                  # v5.29: added once (was inserted again at every Scan)
+                    sys.path.insert(0, _tools)
                 import catalog_overview as _co
                 try:
                     _co.main([d, '--dec-min', str(dec_min), '--mag-max', str(mag_max), '--report', paths.output('catalog_overview.csv')],
@@ -3265,8 +3281,7 @@ def run_config_gui(pipeline_callback=None):
 
     def checked_image_paths():
         try:
-            return [loaded_files[int(iid)]['path'] for iid in tree.get_children()
-                    if tree.item(iid, 'values')[0] == '[X]']
+            return [loaded_files[int(iid)]['path'] for iid in checked_iids()]
         except Exception:
             return []
 
@@ -3363,7 +3378,7 @@ def run_config_gui(pipeline_callback=None):
     localcat_show()
 
     # v5.3: standard-field photometry (Stetson) - link kept here for downloads
-    STETSON_URL = "https://www.canfar.net/storage/list/STETSON/Standards"
+    from python.local_catalogs import STETSON_URL      # v5.29: one definition
     vars_dict['stetson_url'] = STETSON_URL
     lf_std = tk.Frame(sub_astro)
     lf_std.pack(fill="x", padx=10, pady=(0, 6))
@@ -3520,6 +3535,7 @@ def run_config_gui(pipeline_callback=None):
                                                 ('dark_folder', caldark_var), ('folder', calfolder_var))}
 
     _cal_scan_gen = {'n': 0}
+    _ncombine_cache = {}          # v5.29: (path, mtime) -> NCOMBINE of a master
 
     def cal_show_masters():
         cal_tree.delete(*cal_tree.get_children())
@@ -3550,10 +3566,22 @@ def run_config_gui(pipeline_callback=None):
             ms = _mf.find_masters(*dirs, library=lib_)
             rows = []
             for m in ms:
+                # v5.29: cached per (path, mtime); a cloud-only master is not downloaded just for NCOMBINE
                 try:
-                    n_ = _fits.getheader(m['path']).get('NCOMBINE', '')
-                except Exception:
+                    k_ = (m['path'], os.path.getmtime(m['path']))
+                except OSError:
+                    k_ = None
+                if k_ is not None and k_ in _ncombine_cache:
+                    n_ = _ncombine_cache[k_]
+                elif paths.is_cloud_only(m['path']):
                     n_ = ''
+                else:
+                    try:
+                        n_ = _fits.getheader(m['path']).get('NCOMBINE', '')
+                    except Exception:
+                        n_ = ''
+                    if k_ is not None:
+                        _ncombine_cache[k_] = n_
                 rows.append((m, n_))
             return rows
 
@@ -3592,6 +3620,7 @@ def run_config_gui(pipeline_callback=None):
             minf = max(2, int(cal_minframes_var.get()))
         except (tk.TclError, ValueError):
             minf = 3
+        lib_ = callib_var.get().strip() or None      # v5.29: read here (the worker must not touch Tk variables)
         cal_build_btn.config(state=tk.DISABLED)
         cal_mast_status.set("Scanning calibration frames ...")
 
@@ -3606,7 +3635,7 @@ def run_config_gui(pipeline_callback=None):
                 res = _mf.build_masters(dirs['folder'] or None, method=method, min_frames=minf,
                                         bias_folder=dirs['bias_folder'] or None, flat_folder=dirs['flat_folder'] or None,
                                         dark_folder=dirs['dark_folder'] or None,
-                                        library=callib_var.get().strip() or None,
+                                        library=lib_,
                                         progress=lambda x, name: root.after(0, lambda: cal_mast_status.set(
                                             f"Building {name} ... {100 * x:.0f} %")),
                                         log=_log)
@@ -3710,11 +3739,17 @@ def run_config_gui(pipeline_callback=None):
         vars_dict[_k][0].trace_add("write", cal_sync)
     vars_dict['cal_after_load'] = lambda: (cal_sync(), cal_show_masters())
 
+    cal_busy = {'on': False}         # v5.29: one calibration batch at a time (a second click started a second thread)
+
     def on_run_calibration():
         selected_iids = checked_iids()
         if not selected_iids:
             messagebox.showwarning("No Selection", "Please check at least one FITS file in the File Manager.")
             return
+        if cal_busy['on']:
+            messagebox.showinfo("Calibration", "A calibration batch is still running - please wait until it has finished.")
+            return
+        cal_busy['on'] = True
         cal_sync()
         jobs = [(int(iid), loaded_files[int(iid)]['path']) for iid in selected_iids]
 
@@ -3733,7 +3768,7 @@ def run_config_gui(pipeline_callback=None):
                                 if f['path'] == orig:
                                     loaded_files[k] = info
                                     break
-                            update_file_table()
+                            schedule_file_table()
                         root.after(0, _replace)
                 msg = f"Calibration complete.\n{ok} of {len(jobs)} files calibrated (or already up to date).\nDetails in the console."
                 print(msg)
@@ -3741,6 +3776,8 @@ def run_config_gui(pipeline_callback=None):
             except Exception as e:
                 print(f"Calibration error: {e}")
                 root.after(0, lambda err=e: messagebox.showerror("Error", f"Calibration failed: {err}"))
+            finally:
+                root.after(0, lambda: cal_busy.update(on=False))
         threading.Thread(target=cal_thread, daemon=True).start()
 
     def on_check_calibration():
@@ -3940,6 +3977,9 @@ def run_config_gui(pipeline_callback=None):
             messagebox.showerror("Position Guess", "Please enter an object name (or choose another option).")
             return
         
+        # v5.29: paths read here - the worker indexed loaded_files by position after the (slow) name
+        # look-up, so a list changed meanwhile could give the wrong file
+        solve_paths = [loaded_files[int(iid)]['path'] for iid in files_to_solve]
         plate_status_var.set(f"Solving {len(files_to_solve)} files...")
         run_plate_btn.config(state=tk.DISABLED, text="Solving...")
         
@@ -3960,9 +4000,7 @@ def run_config_gui(pipeline_callback=None):
                 
                 # copy files first (same order as the File Manager)
                 todo = []
-                for idx, iid in enumerate(files_to_solve):
-                    iid_int = int(iid)
-                    orig_path = loaded_files[iid_int]['path']
+                for idx, orig_path in enumerate(solve_paths):
                     base, ext = os.path.splitext(orig_path)
                     new_filename = f"{base}_{suffix}{ext}" if suffix else orig_path
                     if new_filename != orig_path:
@@ -3979,7 +4017,7 @@ def run_config_gui(pipeline_callback=None):
                         if r_.get('path') == orig_path_:
                             loaded_files[k_] = rec_
                             break
-                    update_file_table()
+                    schedule_file_table()
 
                 def on_result(i, path, res, used):
                     orig_path_ = todo[i][0]
@@ -4156,9 +4194,9 @@ def run_config_gui(pipeline_callback=None):
     lf_pipe_cfg = tk.LabelFrame(tab_analysis, text="Pipeline Configuration")
     lf_pipe_cfg.pack(fill="x", padx=10, pady=10)
     
-    add_check(lf_pipe_cfg, "Run Star Detection (DAOStarFinder)", "run_star_detection", True, 0, col_offset=0)
-    add_check(lf_pipe_cfg, "Perform Zero-Point Calibration", "run_new_calibration", True, 0, col_offset=1)
-    add_check(lf_pipe_cfg, "Run Positional Shift Analysis", "run_shift_analysis", False, 1, col_offset=0)
+    # v5.29: the checkbox "Run Star Detection" was removed - it was never read (detection is always needed)
+    add_check(lf_pipe_cfg, "Perform Zero-Point Calibration", "run_new_calibration", True, 0, col_offset=0)
+    add_check(lf_pipe_cfg, "Run Positional Shift Analysis", "run_shift_analysis", False, 0, col_offset=1)
     # v5.3: multi-frame photometry instead of stacking
     add_check(lf_pipe_cfg, "Combine frames of the same filter and field (weighted mean per star)", "combine_frames", True, 1, col_offset=1)
     
@@ -4594,7 +4632,19 @@ def run_config_gui(pipeline_callback=None):
         from python import instruments as _inst_
         setup_ = vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else ""
         tc_ = (((_inst_.load(setup_) or {}).get('transforms') or {}).get('coeffs', {})) if setup_ else {}
-        if all(k_ in tc_ for k_ in ('Tbv', 'Tb_bv', 'Tv_bv')):
+        json_path = os.path.join(paths.OUTPUT_DIR, "color_coefficients.json")
+        # v5.29: the more recent of the two - a colour calibration just made (color_coefficients.json) is used
+        # when it is newer than the coefficients of the setup (their 'date'; the setup FILE is rewritten by
+        # every session save, so its modification time says nothing); before, the setup always won
+        json_newer = os.path.exists(json_path)
+        try:
+            import time as _time
+            d_ = ((_inst_.load(setup_) or {}).get('transforms') or {}).get('date') if setup_ else None
+            if d_ and json_newer:
+                json_newer = os.path.getmtime(json_path) > _time.mktime(_time.strptime(str(d_)[:16], '%Y-%m-%d %H:%M')) + 60
+        except (OSError, ValueError, TypeError, OverflowError):
+            pass
+        if all(k_ in tc_ for k_ in ('Tbv', 'Tb_bv', 'Tv_bv')) and not json_newer:
             diff_tbv_var.set(round(float(tc_['Tbv']['value']), 4))
             diff_tbbv_var.set(round(float(tc_['Tb_bv']['value']), 4))
             diff_tvbv_var.set(round(float(tc_['Tv_bv']['value']), 4))
@@ -4603,7 +4653,6 @@ def run_config_gui(pipeline_callback=None):
             diff_status_var.set(f"Loaded coefficients of instrument setup '{setup_}' (±{diff_coeff_err['Tbv']:.3f}, "
                                 f"±{diff_coeff_err['Tb_bv']:.3f}, ±{diff_coeff_err['Tv_bv']:.3f}).")
             return
-        json_path = os.path.join(paths.OUTPUT_DIR, "color_coefficients.json")
         if os.path.exists(json_path):
             try:
                 with open(json_path, 'r') as f:
@@ -4616,7 +4665,7 @@ def run_config_gui(pipeline_callback=None):
                 diff_coeff_err['Tb_bv'] = float(coeffs.get('Tb_bv_err', 0.0) or 0.0)
                 diff_coeff_err['Tv_bv'] = float(coeffs.get('Tv_bv_err', 0.0) or 0.0)
                 extra = "" if coeffs.get('consistent', True) else "  WARNING: coefficients flagged INCONSISTENT in the colour report."
-                diff_status_var.set(f"Loaded coefficients (±{diff_coeff_err['Tbv']:.3f}, ±{diff_coeff_err['Tb_bv']:.3f}, ±{diff_coeff_err['Tv_bv']:.3f}).{extra}")
+                diff_status_var.set(f"Loaded coefficients of the last colour calibration (color_coefficients.json; ±{diff_coeff_err['Tbv']:.3f}, ±{diff_coeff_err['Tb_bv']:.3f}, ±{diff_coeff_err['Tv_bv']:.3f}).{extra}")
             except Exception as e:
                 diff_status_var.set(f"Error loading JSON: {e}")
         else:
@@ -4635,15 +4684,31 @@ def run_config_gui(pipeline_callback=None):
         
         # Build canvas in popup
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
-        
-        fig = _MplFigure(figsize=(11, 7))      # v5.24: not registered in pyplot (freed with the window)
-        axes = fig.subplots(2, 3)
-        fig.suptitle('Differential Photometry Accuracy vs Catalog', fontsize=14)
+        # v5.29: a copy of the figure already drawn in the tab (was: the whole Differential Photometry
+        # with catalogue look-up run again on the GUI thread); rerun only if the copy fails
+        fig = None
+        try:
+            import pickle
+            fig = pickle.loads(pickle.dumps(accuracy_fig))
+            plt.close(fig)                  # unpickling registers the copy in pyplot - it belongs to this window only
+            fig.set_size_inches(11, 7)
+            fig.suptitle('Differential Photometry Accuracy vs Catalog', fontsize=14)
+        except Exception as e_:
+            print(f"Accuracy plot copy failed ({e_}) - calculated again")
+            fig = None
+        rerun = fig is None
+        if rerun:
+            fig = _MplFigure(figsize=(11, 7))      # v5.24: not registered in pyplot (freed with the window)
+            axes = fig.subplots(2, 3)
+            fig.suptitle('Differential Photometry Accuracy vs Catalog', fontsize=14)
         
         canvas = FigureCanvasTkAgg(fig, master=pop)
         canvas.get_tk_widget().pack(fill="both", expand=True)
         toolbar = NavigationToolbar2Tk(canvas, pop)
         toolbar.update()
+        if not rerun:
+            canvas.draw()
+            return
         
         # Run differential photometry on the new axes to populate the plot
         from python.diff_photometry import run_differential_photometry
@@ -4805,26 +4870,37 @@ def run_config_gui(pipeline_callback=None):
                                    ("psf", "PSF photometry (as in Cluster CMD)"))):
         ttk.Radiobutton(lf_ts_nb, text=_t, variable=ts_nb_mode_var, value=_v).grid(
             row=0, column=_c, sticky=tk.W, padx=(10 if _c == 0 else 6, 2), pady=(3, 1))
+    # v5.29: faster frame PSF (review S3) - changes the fluxes slightly, therefore an option
+    ts_nb_fast_var = tk.BooleanVar(value=False)
+    vars_dict["ts_neighbour_fast_psf"] = (ts_nb_fast_var, bool)
+    ttk.Checkbutton(lf_ts_nb, text="fast PSF (25 stars, oversampling 2)", variable=ts_nb_fast_var).grid(
+        row=0, column=3, sticky=tk.W, padx=(12, 2), pady=(3, 1))
     tk.Label(lf_ts_nb, justify=tk.LEFT, fg="#555", font=("Arial", 8), wraplength=950,
              text="Catalogue: the light of catalogue stars near each star that falls into the aperture (their magnitude, "
                   "the frame's zero point, measured FWHM) is subtracted; 20 % of it is added to the error. PSF: all stars "
                   "around each star are fitted with the frame's PSF; the flux is the light in the same aperture with all "
                   "other stars subtracted, target and check star at the position predicted from the comparison stars. "
-                  "Both work with and without 'Faint target' (calibrated mode); the image is read for every frame.").grid(
+                  "Both work with and without 'Faint target' (calibrated mode); the image is read for every frame. "
+                  "Fast PSF: the frame's PSF from the central 2048 x 2048 px, at most 25 stars, oversampling 2 (instead of "
+                  "the whole frame, 60 stars, 4) - about 3x faster on large frames, the fluxes differ slightly.").grid(
         row=1, column=0, columnspan=8, sticky=tk.W, padx=10, pady=(0, 4))
     _ts_nb_field_cache = {}
 
-    def _ts_neighbour_opts(ra0, dec0, stars):
+    def _ts_neighbour_opts(ra0, dec0, stars, snap=None):
         """v5.21: (mode, field stars in the band) for the neighbour correction; field from the reference
-        catalogue around the target, covering all comparison and check stars."""
-        mode = ts_nb_mode_var.get()
+        catalogue around the target, covering all comparison and check stars.
+        v5.29: snap = _ts_snapshot() taken in the main thread (worker threads pass it and read no Tk variables)."""
+        mode = snap['nb_mode'] if snap else ts_nb_mode_var.get()
+        from python import neighbours as _nbm
+        _nbm.set_fast_psf(snap['nb_fast'] if snap else ts_nb_fast_var.get())
         if mode not in ("catalogue", "psf"):
             return "none", None
         try:
-            r_ = max([np.hypot((float(s_['ra']) - ra0) * np.cos(np.radians(dec0)), float(s_['dec']) - dec0) * 60.0
+            r_ = max([np.hypot(((float(s_['ra']) - ra0 + 180.0) % 360.0 - 180.0) * np.cos(np.radians(dec0)),   # v5.29: RA wrap
+                               float(s_['dec']) - dec0) * 60.0
                       for s_ in stars if s_ and s_.get('ra') is not None] or [0.0]) + 1.5
-            cat_ = vars_dict["reference_catalog"][0].get()
-            band_ = ts_filter_var.get().upper()
+            cat_ = snap['catalog'] if snap else vars_dict["reference_catalog"][0].get()
+            band_ = snap['band'] if snap else ts_filter_var.get().upper()
             k_ = (round(ra0, 4), round(dec0, 4), round(r_, 1), cat_, band_)
             if k_ not in _ts_nb_field_cache:
                 from python.calibration import fetch_online_catalog
@@ -5402,9 +5478,15 @@ def run_config_gui(pipeline_callback=None):
                    "Landolt Standard Star Catalogue": "LANDOLT", "Stetson Standard Fields": "STETSON", "GAIA_DR3": "GAIA_DR3"}
         internal_cat_name = cat_map.get(cat_name, "ATLAS")
         try:
-            center_ra = stars[0]['ra']
-            center_dec = stars[0]['dec']
-            cat_stars = fetch_online_catalog(center_ra, center_dec, radius_arcmin=radius*1.1, catalog_name=internal_cat_name)
+            # v5.29: centre of the whole sequence (circular mean RA) and a radius that covers every star
+            # (was centred on the first star - stars on the far side of the chart got no catalogue value)
+            ra_r_ = np.radians([s_['ra'] for s_ in stars])
+            center_ra = float(np.degrees(np.arctan2(np.mean(np.sin(ra_r_)), np.mean(np.cos(ra_r_)))) % 360.0)
+            center_dec = float(np.mean([s_['dec'] for s_ in stars]))
+            r_need_ = max(np.hypot(((s_['ra'] - center_ra + 180.0) % 360.0 - 180.0) * np.cos(np.radians(center_dec)),
+                                   s_['dec'] - center_dec) * 60.0 for s_ in stars) + 1.0
+            cat_stars = fetch_online_catalog(center_ra, center_dec, radius_arcmin=max(radius * 1.1, r_need_),
+                                             catalog_name=internal_cat_name)
             if cat_stars:
                 from astropy.coordinates import SkyCoord
                 import astropy.units as u
@@ -5665,7 +5747,7 @@ def run_config_gui(pipeline_callback=None):
             print(f"Comparison stars not switched to {new_band}: {e}")
     ts_filter_var.trace_add("write", _on_ts_band_change)
 
-    def stored_aavso_sequence(target, cat_name=None):
+    def stored_aavso_sequence(target):
         """v4.35: stored sequence of target (list of stars) or None - no query."""
         from python import aavso_sequences as _aseq
         d = _aseq.load(target)
@@ -5835,8 +5917,6 @@ def run_config_gui(pipeline_callback=None):
                 count = 0
                 no_band = []                                 # v5.3: stars without a U/R/I catalogue value
                 flagged_imp = []                             # v5.8.2: chart and catalogue differ
-                from astropy.coordinates import SkyCoord
-                import astropy.units as u
                 use_catalog = (source_var.get() == "catalog")
             
                 for item in selected_items:
@@ -5857,6 +5937,10 @@ def run_config_gui(pipeline_callback=None):
                     dd_ = chart_cat_diff(star_data, lc_band)            # v5.8.2
                     if np.isfinite(dd_) and abs(dd_) > AAVSO_FLAG_LIMIT:
                         flagged_imp.append(f"{star_data['auid']} ({dd_:+.2f})")
+                    if count == 0:              # v5.29: replace the whole ensemble (older rows stayed active)
+                        ts_check_star_idx_var.set(-1)
+                        for i_ in range(TS_MAX_REFS):
+                            ts_ref_set(i_, _TS_REF_EMPTY)
                     vars_dict[f"ts_ref_{count}_name"][0].set(star_data['auid'])
                     vars_dict[f"ts_ref_{count}_mag"][0].set(band_to_use)
                     vars_dict[f"ts_ref_{count}_bv"][0].set(colour_)       # v5.7.2: colour of the band (V-R for R)
@@ -6265,14 +6349,32 @@ def run_config_gui(pipeline_callback=None):
                 f"({n_comb} combined); upper limit (fainter than) when S/N < {prm['snr_limit']:g}\n")
         return txt
 
-    def faint_publish(groups, state=None):
-        """(Re-)combine the frames of the last faint-target run into the given groups and show/save the result."""
+    def _ts_snapshot():
+        '''v5.29: the GUI values the light-curve workers need, read in the main thread (before, the worker
+        threads read Tk variables: neighbour mode, catalogue, band, faint-target and aperture settings).'''
+        def fv(key, default):
+            try:
+                return float(vars_dict[key][0].get()) if key in vars_dict else default
+            except (tk.TclError, ValueError):
+                return default
+        return {'nb_mode': ts_nb_mode_var.get(), 'nb_fast': bool(ts_nb_fast_var.get()), 'catalog': vars_dict["reference_catalog"][0].get(),
+                'band': ts_filter_var.get().upper(), 'faint': _faint_params(),
+                'forced': dict(aperture_radius=fv("aperture_radius", 5.0), annulus_inner=fv("annulus_inner", 8.0),
+                               annulus_outer=fv("annulus_outer", 13.0),
+                               annulus_inner_gap=fv("annulus_inner_gap", 2.0), annulus_width=fv("annulus_width", 5.0),
+                               gain=fv("ccd_gain", 1.0), max_shift=fv('centroid_tracking_shift', 4.0),
+                               initial_radius=fv('centroid_initial_radius', 15.0),
+                               site_lat=float(ts_lat_var.get()), site_long=float(ts_lon_var.get()))}
+
+    def faint_publish(groups, state=None, snr_limit=None):
+        """(Re-)combine the frames of the last faint-target run into the given groups and show/save the result.
+        v5.29: snr_limit given by worker threads (else read from the GUI)."""
         from python.faint_target import combine
         state = state or vars_dict.get("ts_faint_state")
         if not state:
             messagebox.showinfo("Faint Target", "Generate a light curve with 'Faint target' switched on first.")
             return None
-        state['params']['snr_limit'] = _faint_params()['snr_limit']
+        state['params']['snr_limit'] = snr_limit if snr_limit is not None else _faint_params()['snr_limit']
         a = state['args']
         results = combine(state['frames'], groups, a['lc_mode'], a['ensemble'], a['check'], a['target_bv'],
                           a['coeff_term'], a['flux_per_second'], state['params']['snr_limit'])
@@ -6281,33 +6383,26 @@ def run_config_gui(pipeline_callback=None):
         return results, ctx
 
     def _measure_forced(files, ra_deg, dec_deg, resolved_ensemble, check_star_data, stack_mode, sky_factor,
-                        update_prog=None):
+                        update_prog=None, snap=None, cancel=None):
         """v5.6: forced photometry (fixed position) of the given frames - faint-target method."""
         from python.faint_target import measure_frames
-        prm = _faint_params()
-        nb_mode_, nb_field_ = _ts_neighbour_opts(ra_deg, dec_deg, list(resolved_ensemble) + [check_star_data])
+        snap = snap or _ts_snapshot()        # v5.29: workers pass the snapshot taken in the main thread
+        prm = snap['faint']
+        nb_mode_, nb_field_ = _ts_neighbour_opts(ra_deg, dec_deg, list(resolved_ensemble) + [check_star_data], snap)
         return measure_frames(
             files, {'ra': ra_deg, 'dec': dec_deg}, resolved_ensemble, check_star_data,
-            neighbour_mode=nb_mode_, field=nb_field_,
-            aperture_radius=float(vars_dict["aperture_radius"][0].get()),
-            annulus_inner=float(vars_dict["annulus_inner"][0].get()),
-            annulus_outer=float(vars_dict["annulus_outer"][0].get()),
-            fwhm_factor=prm['fwhm_factor'],
-            annulus_inner_gap=float(vars_dict["annulus_inner_gap"][0].get()),
-            annulus_width=float(vars_dict["annulus_width"][0].get()),
-            gain=float(vars_dict["ccd_gain"][0].get()), stack_mode=stack_mode, sky_noise_factor=sky_factor,
-            max_shift=float(vars_dict['centroid_tracking_shift'][0].get()) if 'centroid_tracking_shift' in vars_dict else 4.0,
-            initial_radius=float(vars_dict['centroid_initial_radius'][0].get()) if 'centroid_initial_radius' in vars_dict else 15.0,
-            site_lat=ts_lat_var.get(), site_long=ts_lon_var.get(),
-            cancel_event=cancel_event, update_progress=update_prog)
+            neighbour_mode=nb_mode_, field=nb_field_, fwhm_factor=prm['fwhm_factor'],
+            stack_mode=stack_mode, sky_noise_factor=sky_factor,
+            cancel_event=cancel if cancel is not None else cancel_event, update_progress=update_prog,
+            **snap['forced'])
 
     def run_faint_target(files, tar_c, resolved_ensemble, check_star_data, lc_mode, flux_per_second,
-                         stack_mode, sky_factor, update_prog, meta=None):
+                         stack_mode, sky_factor, update_prog, meta=None, snap=None):
         from python.faint_target import groups_consecutive
-        prm = _faint_params()
+        prm = (snap or _ts_snapshot())['faint']
         # v5.27: the same measurement as the on-demand fixed-position runs (the call was written out twice)
         frames, info = _measure_forced(files, tar_c.ra.deg, tar_c.dec.deg, resolved_ensemble, check_star_data,
-                                       stack_mode, sky_factor, update_prog=update_prog)
+                                       stack_mode, sky_factor, update_prog=update_prog, snap=snap)
         if not frames:
             return None, "No frame could be measured (WCS? target on the images?)", None
         state = {'frames': frames, 'info': info, 'params': prm,
@@ -6316,7 +6411,7 @@ def run_config_gui(pipeline_callback=None):
                           'coeff_term': meta['coeff'] if meta else (ts_coeff_var.get() if ts_do_trans_var.get() else 0.0),
                           'flux_per_second': flux_per_second, 'meta': meta},
                  'ensemble': resolved_ensemble, 'check_star': check_star_data}
-        results, ctx = faint_publish(groups_consecutive(frames, prm['group']), state)
+        results, ctx = faint_publish(groups_consecutive(frames, prm['group']), state, snr_limit=prm['snr_limit'])
         return results, "Success", ctx
 
     def _faint_regroup(make_groups):
@@ -6336,33 +6431,67 @@ def run_config_gui(pipeline_callback=None):
 
     # ---------------------------------------------------------------- v5.6: combining normal runs
     def _comb_state():
+        # v5.29: no regrouping while a fixed-position measurement (or a light curve) runs - its result would
+        # replace the groups with the ones from before the change
+        if _ts_busy_msg():
+            return None
         st = vars_dict.get("ts_comb_state")
         if not st:
             messagebox.showinfo("Combine Frames", "Generate a light curve first - combining uses the frames of that run.")
         return st
 
-    def _ensure_forced(st, idx):
-        """Fixed-position measurements of the frames idx (on demand, kept for the run)."""
+    def _ensure_forced(st, idx, then):
+        """Fixed-position measurements of the frames idx (on demand, kept for the run); then(ok) is called in
+        the main thread. v5.29: measured in a worker thread with the light-curve busy flag (before in the GUI
+        thread, which froze the window, and without a guard against a running light curve)."""
         need = [i for i in idx if i not in st['forced']]
         if not need:
-            return True
+            then(True)
+            return
         a = st['args']
         paths_ = [st['files'].get(st['frames'][i]['file']) for i in need]
         paths_ = [p_ for p_ in paths_ if p_]
         if not paths_:
-            return False
+            then(False)
+            return
+        if _ts_busy_msg():
+            return
+        try:
+            snap = _ts_snapshot()            # before the busy flag: an invalid field must not leave it set
+            m_ = a.get('meta') or {}         # v5.29: band and catalogue of the RUN (a multiband run resets the filter)
+            if m_.get('filter'):
+                snap['band'] = str(m_['filter']).upper()
+            if m_.get('catalog'):
+                snap['catalog'] = m_['catalog']
+        except (tk.TclError, ValueError) as e_:
+            messagebox.showerror("Light Curve", f"Invalid setting: {e_}")
+            then(False)
+            return
+        ts_busy['single'] = True
         ts_status_var.set(f"Measuring {len(paths_)} frame(s) at a fixed position (faint-target method) ...")
-        root.update_idletasks()
-        cancel_event.clear()
-        frs, info = _measure_forced(paths_, a['target'][0], a['target'][1], a['ensemble'], a['check'],
-                                    a['stack_mode'], a['sky_factor'])
-        by_file = {st['frames'][i]['file']: i for i in need}
-        for fr in frs:
-            i = by_file.get(fr['file'])
-            if i is not None:
-                st['forced'][i] = fr
-        st['forced_info'] = info
-        return any(i in st['forced'] for i in idx)
+        cancel_event.clear()                 # no other light-curve run is active (busy flag checked above)
+
+        def work():
+            res_ = None
+            try:
+                res_ = _measure_forced(paths_, a['target'][0], a['target'][1], a['ensemble'], a['check'],
+                                       a['stack_mode'], a['sky_factor'], snap=snap)
+            except Exception as e_:
+                print(f"Fixed-position measurement failed: {e_}")
+            root.after(0, lambda: finish(res_))
+
+        def finish(res_):
+            ts_busy['single'] = False
+            if res_:
+                frs, info = res_
+                by_file = {st['frames'][i]['file']: i for i in need}
+                for fr in frs:
+                    i = by_file.get(fr['file'])
+                    if i is not None:
+                        st['forced'][i] = fr
+                st['forced_info'] = info
+            then(any(i in st['forced'] for i in idx))
+        threading.Thread(target=work, daemon=True).start()
 
     def comb_publish(st):
         """Light-curve points of the current groups of a normal run and show/save them."""
@@ -6446,12 +6575,17 @@ def run_config_gui(pipeline_callback=None):
         if not st:
             return
         rest, merged = _rows_to_merged(st['groups'], rows)
-        if fixed and not _ensure_forced(st, merged):
-            messagebox.showwarning("Combine Selected", "The selected frames could not be measured at a fixed position "
-                                   "(WCS? target on the images?) - combined by averaging instead.")
-            fixed = False
-        st['groups'] = sorted(rest + [{'idx': merged, 'faint': bool(fixed)}], key=lambda g: g['idx'][0])
-        comb_publish(st)
+
+        def _apply(fixed_ok):
+            if fixed and not fixed_ok:
+                messagebox.showwarning("Combine Selected", "The selected frames could not be measured at a fixed position "
+                                       "(WCS? target on the images?) - combined by averaging instead.")
+            st['groups'] = sorted(rest + [{'idx': merged, 'faint': bool(fixed and fixed_ok)}], key=lambda g: g['idx'][0])
+            comb_publish(st)
+        if fixed:
+            _ensure_forced(st, merged, _apply)
+        else:
+            _apply(False)
 
     def on_combine_selected_fixed():
         """v5.6: selected stretch measured at a fixed position, fluxes summed (faint-target method)."""
@@ -6496,7 +6630,9 @@ def run_config_gui(pipeline_callback=None):
                 'target_dec': ts_target_dec_var.get(), 'filter': ts_filter_var.get(),
                 'target_bv': ts_target_bv_var.get(), 'do_trans': do_tr_,
                 'coeff': float(ts_coeff_var.get()) if do_tr_ else 0.0,
-                'chart': ts_chart_var.get(), 'obs': ts_obs_var.get(), 'catalog': cat_}
+                'chart': ts_chart_var.get(), 'obs': ts_obs_var.get(), 'catalog': cat_,
+                # v5.29: Settings > Observer Name (had no effect) - written to the CSV header line
+                'observer': str(vars_dict['observer_name'][0].get()).replace(',', ' ').strip()}
 
     def ts_publish(results, lc_mode, resolved_ensemble, check_star_data, faint=None, meta=None):
         """v4.44: write CSV / AAVSO report / plot and fill table + summary for a finished light curve
@@ -6560,11 +6696,12 @@ def run_config_gui(pipeline_callback=None):
                      'target_colour': meta['target_bv'],
                      'transformation': 'YES' if meta['do_trans'] else 'NO',
                      'coefficient': meta['coeff'],
-                     'chart': meta['chart'], 'reference_catalogue': cat_name_}
+                     'chart': meta['chart'], 'reference_catalogue': cat_name_,
+                     'observer': meta.get('observer', ''), 'obscode': meta['obs']}
             header_lines = lc_header_lines(meta_, recs_)
             try:                                              # v5.22: masters used
                 from python import master_frames as _mf3
-                cal_d_ = _mf3.describe(vars_dict.get('ts_cal_files') or [], max_files=60)
+                cal_d_ = _mf3.describe(meta.get('cal_files', vars_dict.get('ts_cal_files')) or [], max_files=60)
                 header_lines.append("# calibration: " + cal_d_['short'])
                 for l_ in cal_d_['text'].splitlines():
                     header_lines.append("#   " + l_)
@@ -6589,7 +6726,6 @@ def run_config_gui(pipeline_callback=None):
             comp_name = "ENSEMBLE" if len(resolved_ensemble) > 1 else resolved_ensemble[0]['name']
             comp_mag = "na" if len(resolved_ensemble) > 1 else resolved_ensemble[0]['mag_std']
             check_name = check_star_data['name'] if check_star_data else "na"
-            check_mag = check_star_data['mag_std'] if check_star_data else "na"
             is_trans = "YES" if meta['do_trans'] and abs(meta['coeff']) > 1e-5 else "NO"
 
             # Construct header comments (Fix)
@@ -6602,7 +6738,7 @@ def run_config_gui(pipeline_callback=None):
             report_comments = f"RefCat: {cat_name}"
             try:                                              # v5.22: calibration in the AAVSO comment
                 from python import master_frames as _mf4
-                report_comments += " | " + _mf4.describe(vars_dict.get('ts_cal_files') or [], max_files=60)['short']
+                report_comments += " | " + _mf4.describe(meta.get('cal_files', vars_dict.get('ts_cal_files')) or [], max_files=60)['short']
             except Exception:
                 pass
             if is_trans == "YES":
@@ -6623,7 +6759,7 @@ def run_config_gui(pipeline_callback=None):
 
             save_aavso_report(aavso_rows_, out_aavso, meta['target'], aavso_band(meta['filter']), meta['obs'],
                               comp_name=comp_name, comp_mag=comp_mag, 
-                              check_name=check_name, check_mag=check_mag,
+                              check_name=check_name,
                               trans=is_trans, software_version=APP_VERSION,
                               comments=report_comments,
                               notes=report_notes,
@@ -6928,7 +7064,6 @@ def run_config_gui(pipeline_callback=None):
             annulus_outer=float(vars_dict["annulus_outer"][0].get()),
             gain=float(vars_dict["ccd_gain"][0].get()),
             k_coeff=lc_k_coeff,
-            filter_name=ts_filter_var.get(),
             site_lat=ts_lat_var.get(),
             site_long=ts_lon_var.get(),
             centroid_initial_radius=vars_dict.get('centroid_initial_radius', [None])[0].get() if 'centroid_initial_radius' in vars_dict else 15.0,
@@ -6941,6 +7076,8 @@ def run_config_gui(pipeline_callback=None):
         )
         _ts_faint_on = bool(ts_faint_var.get())
         _ts_meta = _ts_meta_now()                        # v5.28: labels of this run (filter, target, TRANS, ...)
+        _ts_meta['cal_files'] = list(files)               # v5.29: masters of THIS run (a later failed run changed them)
+        _ts_snap = _ts_snapshot()                        # v5.29: settings for the worker (no Tk reads there)
         _ts_target_bv = ts_target_bv_var.get()
         _ts_coeff_term = ts_coeff_var.get() if ts_do_trans_var.get() else 0.0
 
@@ -7024,7 +7161,7 @@ def run_config_gui(pipeline_callback=None):
                 # v4.44: faint target - forced photometry at a fixed position, frames combined afterwards
                 results, msg, faint_ctx = run_faint_target(files, tar_c, resolved_ensemble, check_star_data, lc_mode,
                                                            flux_per_second, lc_stack_mode, lc_sky_factor, update_prog,
-                                                           meta=_ts_meta)
+                                                           meta=_ts_meta, snap=_ts_snap)
                 root.after(0, lambda: cancel_btn.pack_forget())
                 if results:
                     vars_dict["ts_last_run_kind"] = 'faint'          # v5.6
@@ -7035,14 +7172,13 @@ def run_config_gui(pipeline_callback=None):
                 return
 
             nb_mode_, nb_field_ = (_ts_neighbour_opts(tar_c.ra.deg, tar_c.dec.deg,
-                                                      list(resolved_ensemble) + [check_star_data])
+                                                      list(resolved_ensemble) + [check_star_data], _ts_snap)
                                    if lc_mode == "calibrated" else ("none", None))
             results, msg = run_time_series_photometry(
                 files, target_ra=tar_c.ra.deg, target_dec=tar_c.dec.deg,
                 neighbour_mode=nb_mode_, field=nb_field_,
                 ensemble_stars=resolved_ensemble,
                 check_star=check_star_data,
-                coeff_color=0.0, # Not used in current simplified model
                 cancel_event=cancel_event,
                 update_progress=update_prog,
                 lc_mode=lc_mode,
@@ -7105,9 +7241,7 @@ def run_config_gui(pipeline_callback=None):
             messagebox.showinfo("Multiband Analysis", "Select the comparison stars first (e.g. 'Get AAVSO Ref Stars').")
             return
         counts = {}
-        for iid in tree.get_children():
-            if tree.item(iid, 'values')[0] != '[X]':
-                continue
+        for iid in checked_iids():                       # v5.29: the shared helper
             f_ = str(loaded_files[int(iid)]['filter']).upper()
             b_ = lband_of(f_)
             if b_:
@@ -7132,8 +7266,8 @@ def run_config_gui(pipeline_callback=None):
                    else "\nNo two-band transformation possible (needs V and B, R or I)")
                 + "\n\nContinue?")
         # v5.21.1: instrument setup check (pop-up) once for all bands
-        mb_paths_ = [loaded_files[int(iid)]['path'] for iid in tree.get_children()
-                     if tree.item(iid, 'values')[0] == '[X]' and lband_of(str(loaded_files[int(iid)]['filter']).upper())]
+        mb_paths_ = [loaded_files[int(iid)]['path'] for iid in checked_iids()
+                     if lband_of(str(loaded_files[int(iid)]['filter']).upper())]
         if vars_dict.get('instrument_run_check') and \
                 not vars_dict['instrument_run_check'](mb_paths_, "Multiband Analysis"):
             return
@@ -7696,9 +7830,7 @@ def run_config_gui(pipeline_callback=None):
     dm_progress = ttk.Progressbar(dm_container, orient="horizontal", length=400, mode="determinate")
     
     def on_run_datamining():
-        from python.data_mining import detect_all_stars, track_and_measure, calibrate_and_analyze, cross_match_vsx_suspects
-        import threading
-        import numpy as np
+        from python.data_mining import detect_all_stars, track_and_measure, calibrate_and_analyze
         from astropy.io import fits as dm_fits
         from astropy.wcs import WCS as dm_WCS
         
@@ -7755,6 +7887,7 @@ def run_config_gui(pipeline_callback=None):
             def set(self, text):
                 root.after(0, lambda t=text: dm_status_var.set(t))
 
+        dm_saved = {'csv': None}
         def dm_thread():
             dm_status = _ThreadSafeStatus()
             try:
@@ -7800,11 +7933,12 @@ def run_config_gui(pipeline_callback=None):
                 # VSX Cross-Match: extract center RA/Dec from reference frame
                 center_ra_dm, center_dec_dm = None, None
                 try:
+                    # v5.29: the size from NAXIS1/2 - the whole image was read just for its shape
                     with dm_fits.open(ref_file) as hdul:
                         hdr = hdul[0].header
-                        w = dm_WCS(hdr)
+                        w = dm_WCS(hdr).celestial
                         if w.has_celestial:
-                            ny, nx = hdul[0].data.shape[:2] if hdul[0].data is not None else (1000, 1000)
+                            nx, ny = int(hdr.get('NAXIS1') or 1000), int(hdr.get('NAXIS2') or 1000)
                             center_ra_dm, center_dec_dm = w.all_pix2world(nx/2, ny/2, 0)
                             center_ra_dm, center_dec_dm = float(center_ra_dm), float(center_dec_dm)
                 except Exception:
@@ -7818,13 +7952,13 @@ def run_config_gui(pipeline_callback=None):
                     ensemble_size=ens_size, center_ra=center_ra_dm, center_dec=center_dec_dm,
                     suspect_sigma=susp_sig, min_excess=susp_exc
                 )
+                dm_saved['csv'] = out_csv if final_stats else None     # v5.29: phase 3 has written the results
                 
                 if not final_stats:
                     dm_status.set("Analysis complete, but no valid stars survived filters.")
                     return
                 
-                dm_status.set("Cross-matching suspects with AAVSO VSX catalog...")
-                cross_match_vsx_suspects(final_stats, center_ra_dm, center_dec_dm, radius_arcmin=30.0, verbose=True)
+                # v5.29: the VSX cross-match is done in calibrate_and_analyze (was done twice)
                     
                 # Update UI
                 def update_ui():
@@ -7867,6 +8001,11 @@ def run_config_gui(pipeline_callback=None):
                 root.after(0, lambda err=e: messagebox.showerror("Error", str(err)))
                 dm_status.set("Error occurred.")
             finally:
+                if cancel_event.is_set():                       # v5.29: the status line said "Phase 2/3 ..." after Cancel
+                    # v5.29: after phase 3 the results are saved - "nothing saved" was wrong then
+                    msg_ = (f"Data Mining cancelled after the results were saved ({dm_saved['csv']})."
+                            if dm_saved.get('csv') else "Data Mining cancelled - nothing saved.")
+                    root.after(0, lambda m_=msg_: dm_status.set(m_))
                 root.after(0, lambda: dm_progress.pack_forget())
                 root.after(0, lambda: btn_cancel.destroy())     # v5.23: destroyed (each run made a new one)
                 root.after(0, lambda: run_dm_btn.config(state=tk.NORMAL))
@@ -8014,7 +8153,6 @@ def run_config_gui(pipeline_callback=None):
             messagebox.showwarning("No Data", "No results to export.")
             return
         from tkinter import filedialog
-        import csv
         path = filedialog.asksaveasfilename(initialdir=paths.output(), defaultextension=".csv", filetypes=[("CSV files", "*.csv")])
         if path:
             try:
@@ -8052,7 +8190,7 @@ def run_config_gui(pipeline_callback=None):
             "4. Statistical Outlier Detection (Flagging):\n"
             "   It calculates the expected photometric 'noise floor' for your specific camera system based on Poisson statistics. Any star that fluctuates significantly above this expected noise curve (and > 0.03 mag absolute) is flagged as a Suspect.\n\n"
             "5. VSX Cross-Matching:\n"
-            "   Automatically cross-matches suspects against the AAVSO International Variable Star Index (VSX) within 5 arcseconds. This flags known variables with their VSX Name and Type, making it easy to identify truly new discoveries.\n\n"
+            "   Automatically cross-matches suspects against the AAVSO International Variable Star Index (VSX) within 10 arcseconds. This flags known variables with their VSX Name and Type, making it easy to identify truly new discoveries.\n\n"
             "----------------------------\n"
             "RESULTS & INSPECTION FEATURES:\n"
             "- Summary Banner: Real-time statistics showing Stars Analyzed, Suspects found, Known VSX matches, New Discoveries, and Median RMS.\n"
@@ -8610,7 +8748,7 @@ def run_config_gui(pipeline_callback=None):
     lf_obs = tk.LabelFrame(sub_ops, text="Observer Information")
     lf_obs.pack(fill="x", padx=10, pady=10)
     add_entry(lf_obs, "AAVSO Observer Code (4 chars):", "aavso_obs_code", "XXXX", 0, vtype=str)
-    add_entry(lf_obs, "Observer Name (Report Header):", "observer_name", "Calibra User", 1, vtype=str)
+    add_entry(lf_obs, "Observer Name (light-curve CSV header):", "observer_name", "Calibra User", 1, vtype=str)
     # v4.18: observing site (single place; used only if the FITS header lacks SITELAT/SITELONG)
     add_entry(lf_obs, "Site Latitude (deg, fallback):", "ts_lat", 59.8, 2)
     add_entry(lf_obs, "Site Longitude (deg E, fallback):", "ts_lon", 17.6, 3)
@@ -8622,8 +8760,9 @@ def run_config_gui(pipeline_callback=None):
     add_check(lf_out, "Print Detailed Calibration to Console", "print_detailed_calibration", False, 0)
     add_check(lf_out, "Print Massive Aperture Photometry Table", "print_star_detection_table", False, 1)
     add_check(lf_out, "Print PSF Quality & Fitting Details (Console)", "print_psf_fitting", False, 2)
-    add_check(lf_out, "Display Matplotlib Plots (Blocking)", "display_plots", False, 3)
-    add_entry(lf_out, "Max PSF plots to show/save per file:", "max_plots_to_show_per_file", 3, 4, vtype=int)
+    # v5.29: "Display Matplotlib Plots (Blocking)" removed - it had no effect (plots are drawn with the Agg
+    # backend in the pipeline's worker thread); the PSF plots are saved as PNG files
+    add_entry(lf_out, "Max PSF plots to save per file:", "max_plots_to_show_per_file", 3, 4, vtype=int)
 
 
     # =========================================================================
@@ -8738,9 +8877,7 @@ def run_config_gui(pipeline_callback=None):
         """Checked File Manager files of the chosen filter (paths)."""
         want = fv_filter_var.get().upper()
         out = []
-        for iid in tree.get_children():
-            if tree.item(iid, 'values')[0] != '[X]':
-                continue
+        for iid in checked_iids():                       # v5.29: the shared helper
             fd = loaded_files[int(iid)]
             filt = str(fd['filter']).upper()
             if (lband_of(filt) or filt.strip()) == want:
@@ -9106,7 +9243,7 @@ def run_config_gui(pipeline_callback=None):
                 annulus_inner=float(vars_dict["annulus_inner"][0].get()),
                 annulus_outer=float(vars_dict["annulus_outer"][0].get()),
                 gain=float(vars_dict["ccd_gain"][0].get()),
-                filter_name=filt, site_lat=float(ts_lat_var.get()), site_long=float(ts_lon_var.get()),
+                site_lat=float(ts_lat_var.get()), site_long=float(ts_lon_var.get()),
                 use_flexible_aperture=bool(vars_dict["use_flexible_aperture"][0].get()),
                 aperture_fwhm_factor=float(vars_dict["aperture_fwhm_factor"][0].get()),
                 annulus_inner_gap=float(vars_dict["annulus_inner_gap"][0].get()),
@@ -9135,6 +9272,7 @@ def run_config_gui(pipeline_callback=None):
 
         def status(txt):
             root.after(0, lambda: fv_status_var.set(txt))
+        fv_pending = []                  # v5.29: (target dict, changes) - applied by done() in the main thread
 
         def worker():
             import csv as _csv
@@ -9164,7 +9302,7 @@ def run_config_gui(pipeline_callback=None):
                         if not comps:
                             skipped.append(f"{t['name']}: no suitable comparison stars in the catalogue")
                             continue
-                        t['comps'] = comps
+                        fv_pending.append((t, {'comps': comps}))      # v5.29: applied in the main thread
                         targets.append({'name': t['name'], 'ra': t['ra'], 'dec': t['dec'], 'ensemble': comps,
                                         'check': chk, 'target_bv': tbv if tbv is not None else 0.5,
                                         'lc_mode': mode, '_t': t})
@@ -9202,26 +9340,26 @@ def run_config_gui(pipeline_callback=None):
                         safe = f"{base_safe}_{n_dup}"; n_dup += 1
                     used_names.add(safe)
                     if not res:
-                        t['stats'] = None
+                        fv_pending.append((t, {'stats': None}))
                         skipped.append(f"{t['name']}: {msg}")
                         continue
                     st = fvm.summarize_light_curve(res) or {}
-                    t['stats'] = st
                     from python.time_series import csv_fields as _csv_fields
                     keys = _csv_fields(res)                 # v4.42: UT (mid-exposure) instead of JD
-                    t['csv'] = os.path.join(outdir, f"lc_{safe}{suffix}.csv")
-                    with open(t['csv'], 'w', newline='') as f:
+                    csv_ = os.path.join(outdir, f"lc_{safe}{suffix}.csv")
+                    with open(csv_, 'w', newline='') as f:
                         wr = _csv.DictWriter(f, fieldnames=keys, extrasaction='ignore')
                         wr.writeheader(); wr.writerows(res)
-                    t['plot'] = os.path.join(outdir, f"plot_{safe}{suffix}.png")
-                    plot_light_curve(res, t['name'], t['plot'])
+                    plot_ = os.path.join(outdir, f"plot_{safe}{suffix}.png")
+                    plot_light_curve(res, t['name'], plot_)
+                    # v5.29: the shared target dicts are changed in the main thread (done), not here
+                    fv_pending.append((t, {'stats': st, 'csv': csv_, 'plot': plot_}))
                     if write_aavso and mode == "calibrated":
                         ens = tg['ensemble']
                         save_aavso_report(res, os.path.join(outdir, f"aavso_{safe}.txt"), t['name'], aavso_band(filt), obs_code,
                                           comp_name="ENSEMBLE" if len(ens) > 1 else ens[0]['name'],
                                           comp_mag="na" if len(ens) > 1 else ens[0]['mag_std'],
                                           check_name=tg['check']['name'] if tg['check'] else "na",
-                                          check_mag=tg['check']['mag_std'] if tg['check'] else "na",
                                           trans=is_trans, software_version=APP_VERSION,
                                           comments=f"RefCat: {cat_type}",
                                           notes=f"Ensemble of {len(ens)}- " + " ".join(s['name'] for s in ens),
@@ -9230,7 +9368,7 @@ def run_config_gui(pipeline_callback=None):
                     summary.append([t['name'], t.get('type') or '', t.get('period') or '', t['ra'], t['dec'], mode,
                                     st.get('n', 0), st.get('mean', ''), st.get('std', ''), st.get('p2p', ''),
                                     st.get('med_err', ''), st.get('chi2_red', ''), st.get('t0', ''), st.get('t1', ''),
-                                    len(tg['ensemble']), os.path.basename(t['csv'])])
+                                    len(tg['ensemble']), os.path.basename(csv_)])
                 sum_path = os.path.join(outdir, f"summary{suffix}.csv")
                 with open(sum_path, 'w', newline='') as f:
                     wr = _csv.writer(f)
@@ -9243,6 +9381,8 @@ def run_config_gui(pipeline_callback=None):
                 fv_last.update(outdir=outdir, overview=ov if curves else None, summary=sum_path)
 
                 def done():
+                    for t_, upd_ in fv_pending:
+                        t_.update(upd_)
                     fv_refresh_tree()
                     fv_progress_var.set(100)
                     fv_status_var.set(f"Done: {len(curves)} light curve(s) in {os.path.abspath(outdir)}"
@@ -9364,6 +9504,7 @@ def run_config_gui(pipeline_callback=None):
         # v5.23: every early return resets the fit too - 'Clear' kept the old fit/frequencies ('Save
         # Results' then crashed) and new data with < 5 points kept the old grid
         _reset = dict(fit=None, freqs=[], nharm=[], spec=None, freq=None, window=None, preview=None, oc=None)
+        pa['gen'] = pa.get('gen', 0) + 1      # v5.29: results of computations started on older data are dropped
         if not pa['sets']:
             pa.update(t=None, y=None, e=None, **_reset)
             pa_info_var.set("")
@@ -10035,16 +10176,29 @@ def run_config_gui(pipeline_callback=None):
     pa_canvas.mpl_connect('button_press_event', on_pa_click)
 
     # ---- computations (in a worker thread) --------------------------------
+    def _pa_int(var, default=1, minimum=1):
+        '''v5.29: whole number of a spinbox; an empty or invalid field gives `default` (was a TclError).'''
+        try:
+            return max(minimum, int(float(str(var.get()).strip().replace(',', '.'))))
+        except (ValueError, tk.TclError):
+            return default
+
     def _pa_grid():
         from python.period_analysis import frequency_grid, data_summary
         def opt(v):
-            s_ = str(v.get()).strip()
-            return float(s_) if s_ else None
+            # v5.29: '0,5' and '0.5d' accepted; 0 or a negative period is refused (1/0 crashed)
+            s_ = str(v.get()).strip().replace(',', '.').rstrip('dD').strip()
+            if not s_:
+                return None
+            x_ = float(s_)
+            if not x_ > 0:
+                raise ValueError(f"Period limits must be > 0 days (got '{v.get()}').")
+            return x_
         pmin, pmax = opt(pa_pmin_var), opt(pa_pmax_var)
         s = data_summary(pa['t'])
         fmax = 1.0 / pmin if pmin else None
         fmin = 1.0 / pmax if pmax else (0.5 / s['span'] if s['span'] > 0 else None)
-        return frequency_grid(pa['t'], fmin=fmin, fmax=fmax, oversample=max(2, int(pa_over_var.get())))
+        return frequency_grid(pa['t'], fmin=fmin, fmax=fmax, oversample=_pa_int(pa_over_var, 10, 2))
 
     def _pa_run(job, done, msg):
         if pa['busy']:
@@ -10054,10 +10208,18 @@ def run_config_gui(pipeline_callback=None):
         for b in (pa_compute_btn, pa_window_btn, pa_prew_btn):
             b.config(state=tk.DISABLED)
 
+        gen = pa.get('gen', 0)
+
+        def _done_if_current(res):
+            if pa.get('gen', 0) != gen:      # v5.29: the data changed while computing - result not applied
+                pa_status_var.set("The data were changed during the computation - result discarded; please repeat.")
+                return
+            done(res)
+
         def worker():
             try:
                 res = job()
-                root.after(0, lambda: done(res))
+                root.after(0, lambda: _done_if_current(res))
             except Exception as ex:
                 import traceback; traceback.print_exc()
                 root.after(0, lambda err=ex: (pa_status_var.set(f"Error: {err}"),
@@ -10088,7 +10250,7 @@ def run_config_gui(pipeline_callback=None):
         try:
             pa_preflight()
             freq = _pa_grid()
-            method, nterms = pa_method_var.get(), max(1, int(pa_terms_var.get()))   # v5.23: inside the try
+            method, nterms = pa_method_var.get(), _pa_int(pa_terms_var)   # v5.23: inside the try
         except (ValueError, tk.TclError) as ex:
             messagebox.showerror("Period Analysis", str(ex) if isinstance(ex, ValueError) and str(ex) else
                                  "The number of harmonics must be a whole number."); return
@@ -10143,12 +10305,14 @@ def run_config_gui(pipeline_callback=None):
     def _pa_refit(freqs, nharm, then_msg):
         from python import period_analysis as pam
         t, y, e = pa['t'], pa['y'], pa['e']
-        method, nterms = pa_method_var.get(), max(1, int(pa_terms_var.get()))
-        freq = pa['freq'] if pa['freq'] is not None else _pa_grid()
+        method, nterms = pa_method_var.get(), _pa_int(pa_terms_var)
+        try:
+            freq = pa['freq'] if pa['freq'] is not None else _pa_grid()
+        except ValueError as e_:                         # v5.29: was uncaught
+            pa_status_var.set(str(e_))
+            return
 
-        def job():
-            if not freqs:
-                return None, None
+        def job():                  # freqs is never empty (on_pa_remove handles the last one itself)
             fit = pam.fit_frequencies(t, y, freqs, nharm, e, refine=True)
             fit['snr'], _ = pam.snr_all(t, fit, freq)
             res_ = pam.data_summary(t)['resolution']
@@ -10161,18 +10325,12 @@ def run_config_gui(pipeline_callback=None):
 
         def done(res):
             fit, spec = res
-            pa.update(fit=fit, freqs=list(fit['freqs']) if fit else [], nharm=list(nharm),
+            pa.update(fit=fit, freqs=list(fit['freqs']), nharm=list(nharm),
                       preview=None, window=None, freq=freq)
-            if spec is not None:
-                pa['spec'], pa['spec_kind'] = spec[0], spec[1]
-            elif pa['spec'] is not None and not fit:
-                pa['spec'], pa['spec_kind'], _ = _pa_spectrum(freq, pa['y'] - np.mean(pa['y']), method, nterms)
+            pa['spec'], pa['spec_kind'] = spec[0], spec[1]
             pa_refresh_table(); pa_draw()
-            if fit:
-                pa_status_var.set(then_msg + f"  Residual rms = {fit['rms']:.4g} {pa['unit']}. "
-                                  "The periodogram now shows the residuals.")
-            else:
-                pa_status_var.set("No frequencies.")
+            pa_status_var.set(then_msg + f"  Residual rms = {fit['rms']:.4g} {pa['unit']}. "
+                              "The periodogram now shows the residuals.")
         _pa_run(job, done, "Fitting frequencies...")
 
     def on_pa_prewhiten():
@@ -10185,13 +10343,13 @@ def run_config_gui(pipeline_callback=None):
         from python.period_analysis import find_peak, data_summary
         res_ = data_summary(pa['t'])['resolution']
         f = find_peak(pa['freq'], pa['spec'], exclude=pa['freqs'], resolution=res_)
-        nh = max(1, int(pa_newharm_var.get()))
+        nh = _pa_int(pa_newharm_var)
         _pa_refit(pa['freqs'] + [f], pa['nharm'] + [nh], f"Added f{len(pa['freqs']) + 1} = {f:.6f} c/d (all refitted).")
 
     def on_pa_add_preview():
         if pa['preview'] is None:
             messagebox.showinfo("Period Analysis", "Click into the periodogram first (or use 'Add Frequency...')."); return
-        nh = max(1, int(pa_newharm_var.get()))
+        nh = _pa_int(pa_newharm_var)
         _pa_refit(pa['freqs'] + [pa['preview']], pa['nharm'] + [nh], f"Added f = {pa['preview']:.6f} c/d.")
 
     def on_pa_add_manual():
@@ -10209,7 +10367,7 @@ def run_config_gui(pipeline_callback=None):
                 raise ValueError
         except ValueError:
             messagebox.showerror("Add frequency", f"'{txt}' is not a valid frequency/period."); return
-        nh = max(1, int(pa_newharm_var.get()))
+        nh = _pa_int(pa_newharm_var)
         _pa_refit(pa['freqs'] + [f], pa['nharm'] + [nh], f"Added f = {f:.6f} c/d.")
 
     def on_pa_remove():
@@ -10230,7 +10388,7 @@ def run_config_gui(pipeline_callback=None):
         i = pa_selected_freq()
         if i is None:
             messagebox.showinfo("Period Analysis", "Select a frequency in the table."); return
-        nh = list(pa['nharm']); nh[i] = max(1, int(pa_newharm_var.get()))
+        nh = list(pa['nharm']); nh[i] = _pa_int(pa_newharm_var)
         _pa_refit(list(pa['freqs']), nh, f"f{i + 1} now fitted with {nh[i]} harmonic(s).")
 
     def on_pa_reset():
@@ -10330,7 +10488,7 @@ def run_config_gui(pipeline_callback=None):
     row_o2 = tk.Frame(lf_pa_oc, bg="white"); row_o2.pack(fill="x", padx=8, pady=2)
     tk.Label(row_o2, text="Ephemeris (C):", bg="white").pack(side=tk.LEFT)
     ttk.Radiobutton(row_o2, text="from the fit", variable=pa_eph_mode_var, value="fit").pack(side=tk.LEFT, padx=4)
-    ttk.Radiobutton(row_o2, text="given:  T0 (HJD of maximum)", variable=pa_eph_mode_var, value="manual").pack(side=tk.LEFT, padx=(4, 2))
+    ttk.Radiobutton(row_o2, text="given:  T0 (HJD of maximum; short: HJD-2450000 or HJD-2400000)", variable=pa_eph_mode_var, value="manual").pack(side=tk.LEFT, padx=(4, 2))
     ttk.Entry(row_o2, textvariable=pa_eph_t0_var, width=15).pack(side=tk.LEFT, padx=2)
     tk.Label(row_o2, text="P (d)", bg="white").pack(side=tk.LEFT)
     ttk.Entry(row_o2, textvariable=pa_eph_p_var, width=13).pack(side=tk.LEFT, padx=2)
@@ -10361,16 +10519,21 @@ def run_config_gui(pipeline_callback=None):
             return
         if pa_eph_mode_var.get() == "manual":
             try:
-                T0 = float(pa_eph_t0_var.get()); P = float(pa_eph_p_var.get())
-                if T0 < 2400000:
-                    T0 += 2400000.0 if T0 > 10000 else 0.0
+                T0 = float(pa_eph_t0_var.get().replace(',', '.')); P = float(pa_eph_p_var.get().replace(',', '.'))
+                # v5.29: short forms - below 10000 = HJD - 2450000 (e.g. 9512.3456; was used as it is),
+                # 10000 .. 2400000 = HJD - 2400000 (reduced HJD). An MJD (HJD - 2400000.5) needs the full value.
+                t0_form = "HJD"
+                if T0 < 10000:
+                    T0 += 2450000.0; t0_form = "HJD - 2450000"
+                elif T0 < 2400000:
+                    T0 += 2400000.0; t0_form = "HJD - 2400000"
                 if not P > 0:                           # v5.23: P = 0 gave a ZeroDivisionError
                     raise ValueError
             except (ValueError, tk.TclError):
                 messagebox.showerror("Ephemeris", "Please give T0 (HJD) and P (days, > 0) as numbers."); return
             for m in mx:          # renumber cycles for the given ephemeris
                 m['E'] = int(np.round((m['tmax'] - T0) / P))
-            src = "given ephemeris"
+            src = "given ephemeris" + (f" (T0 read as {t0_form})" if t0_form != "HJD" else "")
         else:
             T0, P, _ = pam.ephemeris(fit, i, mag)
             src = "ephemeris from the fit"
@@ -10491,9 +10654,9 @@ def run_config_gui(pipeline_callback=None):
     desc_text = (
         "Calibra uses star detection, sub-pixel PSF fitting, aperture photometry with a CCD/CMOS noise model\n"
         "(including averaged stacks), zero-point calibration and the determination of colour transformations\n"
-        "between filters. For the analysis, Calibra can use the online catalogues ATLAS-RefCat2, APASS DR9,\n"
-        "Landolt Standards Catalogue and Gaia DR3, or a user-provided catalogue, and it marks known variables\n"
-        "from the AAVSO VSX.\n"
+        "between filters. For the analysis, Calibra uses ATLAS-RefCat2, APASS DR9/DR10, Gaia DR3, the Landolt\n"
+        "and Stetson standard fields or a user-provided catalogue (local copies first, online if allowed), and it\n"
+        "marks known variables from the AAVSO VSX and the GCVS.\n"
         "\n"
         "Calibra produces light curves of variable stars from a series of images (calibrated magnitudes with an\n"
         "AAVSO-formatted report, relative flux, or raw ADU), computes standard B, V and B-V by differential\n"
@@ -10501,6 +10664,10 @@ def run_config_gui(pipeline_callback=None):
         "(Data Mining) and measures light curves of many known variables in the field at once (Field Variables;\n"
         "targets from a list or from AAVSO VSX / GCVS). Pre-processing covers bias/flat calibration, plate solving\n"
         "with ASTAP and the splitting of one-shot-colour images; an interactive FITS viewer is included.\n"
+        "\n"
+        "Further tools: Period Analysis (Lomb-Scargle, PDM, BLS, prewhitening, O-C), AAVSO Data (other observers'\n"
+        "data next to your own), Cluster CMD (colour-magnitude diagrams, main-sequence and globular-cluster fits,\n"
+        "isochrone ages), spectra from grating frames (deblended, classified), and an observation Planner.\n"
     )
     tk.Label(about_container, text=desc_text, justify=tk.LEFT, font=("Arial", 10), bg="white").pack(fill="x")
 
@@ -10551,7 +10718,7 @@ def run_config_gui(pipeline_callback=None):
         webbrowser.open("file://" + os.path.join(os.path.dirname(os.path.abspath(__file__)), "docs", "user_manual.md"))
         
     tk.Button(help_frame, text="Open README.md", command=open_readme, width=30).pack(pady=5)
-    tk.Button(help_frame, text="Open User Manual (PDF/MD)", command=open_manual, width=30).pack(pady=5)
+    tk.Button(help_frame, text="Open User Manual (Markdown)", command=open_manual, width=30).pack(pady=5)
     
     help_info = (
         "\nQuick Tips:\n"
@@ -10640,7 +10807,8 @@ def run_config_gui(pipeline_callback=None):
             except (KeyError, tk.TclError):
                 return ""
         _ctab.build(tab_cluster, root, vars_dict, {'loaded_files': lambda: [f['path'] for f in loaded_files],
-                                                   'band_of': lband_of, 'resolve': _resolve_name,
+                                                   'band_of': lband_of, 'band_of_snapshot': lband_snapshot,
+                                                   'resolve': _resolve_name,
                                                    'setup': _cmd_setup})
     except Exception as _e:
         import traceback; traceback.print_exc()
@@ -10755,6 +10923,9 @@ def run_config_gui(pipeline_callback=None):
 
     def inst_check_files(paths):
         """After loading frames: do they belong to another setup? (header: sensor, focal length...)"""
+        # v5.29: the first frame that is on this computer (a cloud-only frame was downloaded for the check)
+        from python.paths import is_cloud_only as _cloud
+        paths = [p_ for p_ in (paths or [])[:20] if not _cloud(p_)][:1]
         if not paths:
             return
         try:
@@ -10907,7 +11078,7 @@ def run_config_gui(pipeline_callback=None):
         row(g4, 0, "Exposure times (s):", "planning.exposures_s", kind='list')
         row(g4, 1, "Brightest mag:", "planning.mag_bright", width=8, kind='num')
         row(g4, 2, "Faintest mag:", "planning.mag_faint", width=8, kind='num')
-        row(g4, 3, "ZP V (e-/s at V=0, empty=estimate):", "planning.zp_v_e", width=8, kind='num')
+        row(g4, 3, "ZP V (mag giving 1 e-/s, empty=estimate):", "planning.zp_v_e", width=8, kind='num')   # v5.29: was 'e-/s at V=0'
         row(g4, 4, "Sky brightness (mag/arcsec2):", "planning.sky_mag", width=8, kind='num')
         row(g4, 5, "Typical seeing (arcsec):", "planning.seeing_arcsec", width=8, kind='num')
         g3 = tk.LabelFrame(right, text="Filters (name in the FITS header / position in the filter wheel for NINA)")
@@ -10996,7 +11167,7 @@ def run_config_gui(pipeline_callback=None):
                 show(_inst.list_names()[i[0]])
         lb.bind("<<ListboxSelect>>", on_select)
 
-        def do_save(quiet=False):
+        def do_save():
             try:
                 s = collect()
             except ValueError as e:
@@ -11047,7 +11218,7 @@ def run_config_gui(pipeline_callback=None):
         def do_fill():
             if not cur['name']:
                 return
-            paths = [loaded_files[int(iid)]['path'] for iid in tree.get_children() if tree.item(iid, 'values')[0] == '[X]']
+            paths = [loaded_files[int(iid)]['path'] for iid in checked_iids()]
             if not paths:
                 sel = tree.selection()
                 paths = [loaded_files[int(sel[0])]['path']] if sel else []
@@ -11058,7 +11229,7 @@ def run_config_gui(pipeline_callback=None):
             h = _fits.getheader(paths[0])
             if h.get('NAXIS', 0) < 2:
                 h = _fits.getheader(paths[0], 1)
-            if not do_save(quiet=True):
+            if not do_save():
                 return
             s = _inst.load(cur['name'])
             filled = _inst.fill_from_header(s, h)
@@ -11090,7 +11261,7 @@ def run_config_gui(pipeline_callback=None):
                 fm = _ne.filters_from_nina_file(p_)
             except Exception as e:
                 messagebox.showerror("Instrument Setups", f"Could not read {p_}: {e}", parent=win); return
-            if not do_save(quiet=True):
+            if not do_save():
                 return
             s = _inst.load(cur['name'])
             got = []

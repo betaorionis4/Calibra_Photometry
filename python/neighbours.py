@@ -107,6 +107,14 @@ def subtract_catalogue(stars, field_xy, r_ap, fwhm, zp):
 
 # ------------------------------------------------------------------ PSF method
 _EPSF_CACHE = {}
+# v5.29: 'fast' - ePSF from the central 2048 x 2048 px with at most 25 stars and oversampling 2 (instead of
+# the whole frame, up to 60 stars, oversampling 4): several times faster per frame, the fluxes change
+# slightly (option in Light Curves, off by default)
+OPTIONS = {'fast': False}
+
+
+def set_fast_psf(on):
+    OPTIONS['fast'] = bool(on)
 
 
 def _clip_stats(a):
@@ -119,12 +127,20 @@ def _clip_stats(a):
     return float(med), float(1.4826 * np.median(np.abs(a - med)))
 
 
-def frame_epsf(data, fwhm, saturation, key=None, log=print):
-    """Empirical PSF of a frame from its isolated bright stars (cached per key)."""
+def frame_epsf(data, fwhm, saturation, key=None, log=print, fast=None):
+    """Empirical PSF of a frame from its isolated bright stars (cached per key).
+    fast (v5.29; None = OPTIONS['fast']): at most 25 stars and oversampling 2."""
+    fast = OPTIONS['fast'] if fast is None else bool(fast)
+    if key is not None:
+        key = (key, fast)
     if key is not None and key in _EPSF_CACHE:
         return _EPSF_CACHE[key]
     from python import psf_phot
     from python.cluster_cmd import find_stars
+    if fast:                        # v5.29: central 2048 x 2048 px only (star finding and background map
+        ny0, nx0 = data.shape       # of a 26 Mpx frame took 10 s); one PSF is used for the frame anyway
+        ya, xa = max(0, ny0 // 2 - 1024), max(0, nx0 // 2 - 1024)
+        data = data[ya:ya + 2048, xa:xa + 2048]
     med, sd = _clip_stats(data[::4, ::4].ravel())
     src = find_stars(data - med, fwhm, 10.0 * sd)
     if src is None or len(src) < 5:
@@ -134,8 +150,10 @@ def frame_epsf(data, fwhm, saturation, key=None, log=print):
     bkg, rms, _ = psf_phot.background_map(data, xs, ys, fwhm)
     ny, nx = data.shape
     iy, ix = np.clip(np.round(ys).astype(int), 0, ny - 1), np.clip(np.round(xs).astype(int), 0, nx - 1)
-    sel = psf_phot.select_psf_stars(xs, ys, peaks, bkg[iy, ix], fwhm, saturation, data.shape, rms_at=rms[iy, ix])
-    epsf, n, ov, _ = psf_phot.build_epsf(data - bkg, xs[sel], ys[sel], fwhm, log=log)
+    sel = psf_phot.select_psf_stars(xs, ys, peaks, bkg[iy, ix], fwhm, saturation, data.shape, rms_at=rms[iy, ix],
+                                    n_max=25 if fast else 60)
+    epsf, n, ov, _ = psf_phot.build_epsf(data - bkg, xs[sel], ys[sel], fwhm,
+                                         oversampling=2 if fast and len(sel) >= 12 else None)
     if key is not None:
         if len(_EPSF_CACHE) > 200:
             _EPSF_CACHE.clear()

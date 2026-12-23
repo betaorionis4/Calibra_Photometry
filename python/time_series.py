@@ -1,3 +1,18 @@
+"""
+Light curves (time-series differential photometry) of one or several targets.
+
+run_multi_target_photometry() measures every frame once for all targets: aperture photometry
+(measure_star: windowed centroid, sigma-clipped sky annulus, CCD noise equation - Merline &
+Howell 1995, Exp. Astron. 6, 163) of each target, its comparison stars (ensemble zero point:
+weighted mean with a 0.01 mag floor and 3-sigma clipping, noise.ensemble_zero_point, after
+Honeycutt 1992, PASP 104, 435) and the check star; the airmass term and the colour term
+(Tv_bv) put the target on the standard system. Times are mid-exposure HJD (get_hjd: light-travel
+time to the Sun, astropy). Results go to CSV, plots (plot_light_curve) and the AAVSO Extended
+Format (save_aavso_report, https://www.aavso.org/aavso-extended-file-format).
+Measurements, FWHM and header values are cached for the session (keys include the file's
+modification time and the calibration state), so reruns with other settings only measure what
+changed. (v5.29: module docstring added.)
+"""
 import os
 from python import paths
 from python.version import __version__
@@ -6,10 +21,9 @@ from astropy.io import fits
 from astropy.coordinates import SkyCoord, EarthLocation
 from astropy.time import Time
 import astropy.units as u
-from photutils.aperture import CircularAperture, CircularAnnulus, aperture_photometry
+from photutils.aperture import CircularAperture, CircularAnnulus
 
-# Session-based caches to avoid re-calculating photometry/PSF when roles change
-# Now persisted to disk to survive restarts
+# Session-based caches to avoid re-calculating photometry/PSF when roles change (in memory only)
 _SESSION_PHOT_CACHE = {} # (fpath, ra, dec, ap, ann_in, ann_out) -> measure_star dict
 _SESSION_FWHM_CACHE = {} # (fpath, aperture_radius) -> median_fwhm
 _SESSION_HEADER_CACHE = {} # fpath -> {jd, airmass, lat, lon}
@@ -19,7 +33,7 @@ _SESSION_HEADER_CACHE = {} # fpath -> {jd, airmass, lat, lon}
 # after every run (about 1 MB) but never read back; clear_session_cache still removes an old one.
 
 def clear_session_cache():
-    """ Wipes all in-memory and on-disk photometry caches for a fresh start. """
+    """Clears the in-memory photometry caches (and removes the old on-disk cache file of versions before 5.25, if present)."""
     global _SESSION_PHOT_CACHE, _SESSION_FWHM_CACHE, _SESSION_HEADER_CACHE
     _SESSION_PHOT_CACHE = {}
     _SESSION_FWHM_CACHE = {}
@@ -174,7 +188,7 @@ def _key_prefix(fpath, g_eff, sky_noise_factor, caltag, mtime, c_init, c_track):
             + (f";{caltag}" if caltag else ""))
 
 
-def get_hjd(time_str, ra, dec, header, site_lat=0.0, site_long=0.0):
+def get_hjd(ra, dec, header, site_lat=0.0, site_long=0.0):
     """ Calculates Heliocentric Julian Date (HJD) from DATE-OBS and coordinates.
     Mid-exposure time (DATE-OBS + EXPTIME/2) plus the light-travel time to the Sun from astropy
     (Time.light_travel_time, kind='heliocentric'). AAVSO accepts HJD; for timing work BJD_TDB is the
@@ -258,8 +272,8 @@ def measure_star(image_data, wcs, ra, dec, aperture_radius, annulus_inner, annul
         aperture = CircularAperture(pos, r=aperture_radius)
         annulus = CircularAnnulus(pos, r_in=annulus_inner, r_out=annulus_outer)
         
-        phot_table = aperture_photometry(image_data, aperture, method='exact')
-        raw_flux = phot_table['aperture_sum'][0]
+        # v5.29: do_photometry gives the same sum as aperture_photometry without building a table (50x faster)
+        raw_flux = float(aperture.do_photometry(image_data, method='exact')[0][0])
         
         # Background subtraction
         annulus_mask = annulus.to_mask(method='center')
@@ -297,10 +311,9 @@ def run_time_series_photometry(fits_files, target_ra, target_dec,
                                ensemble_stars, # List of dicts: {'ra', 'dec', 'mag_std', 'bv_std', 'name'}
                                check_star,     # Dict: {'ra', 'dec', 'bv_std', 'name'} or None
                                target_bv,
-                               coeff_term, coeff_color, 
+                               coeff_term,
                                aperture_radius, annulus_inner, annulus_outer,
-                               gain=1.0, k_coeff=0.15, filter_name='V',
-                               observer_name="Calibra User",
+                               gain=1.0, k_coeff=0.15,
                                site_lat=0.0, site_long=0.0,
                                cancel_event=None, update_progress=None,
                                use_flexible_aperture=False, 
@@ -331,9 +344,9 @@ def run_time_series_photometry(fits_files, target_ra, target_dec,
     target = {'name': 'Target', 'ra': target_ra, 'dec': target_dec, 'ensemble': ensemble_stars,
               'check': check_star, 'target_bv': target_bv, 'lc_mode': lc_mode}
     out = run_multi_target_photometry(
-        fits_files, [target], coeff_term=coeff_term, coeff_color=coeff_color,
+        fits_files, [target], coeff_term=coeff_term,
         aperture_radius=aperture_radius, annulus_inner=annulus_inner, annulus_outer=annulus_outer,
-        gain=gain, k_coeff=k_coeff, filter_name=filter_name, observer_name=observer_name,
+        gain=gain, k_coeff=k_coeff,
         site_lat=site_lat, site_long=site_long, cancel_event=cancel_event, update_progress=update_progress,
         use_flexible_aperture=use_flexible_aperture, aperture_fwhm_factor=aperture_fwhm_factor,
         annulus_inner_gap=annulus_inner_gap, annulus_width=annulus_width, print_psf_fitting=print_psf_fitting,
@@ -344,10 +357,9 @@ def run_time_series_photometry(fits_files, target_ra, target_dec,
 
 
 def run_multi_target_photometry(fits_files, targets,
-                                coeff_term=0.0, coeff_color=0.0,
+                                coeff_term=0.0,
                                 aperture_radius=5.0, annulus_inner=7.0, annulus_outer=13.0,
-                                gain=1.0, k_coeff=0.15, filter_name='V',
-                                observer_name="Calibra User",
+                                gain=1.0, k_coeff=0.15,
                                 site_lat=0.0, site_long=0.0,
                                 cancel_event=None, update_progress=None,
                                 use_flexible_aperture=False,
@@ -408,6 +420,8 @@ def run_multi_target_photometry(fits_files, targets,
                        'ra0': float(t['ra']), 'dec0': float(t['dec']),
                        'orig': {id(s_): (float(s_['ra']), float(s_['dec'])) for s_ in ens + ([chk] if chk else [])}})
     active = [st for st in states if st['error'] is None]
+    _fwhm_stars_key = tuple((round(float(s_['ra']), 5), round(float(s_['dec']), 5))
+                            for s_ in [active[0]] + list(active[0]['ens'])) if active else ()
 
     modes = sorted({st['mode'] for st in active})
     print(f"Starting time-series analysis on {len(fits_files)} files... "
@@ -451,7 +465,10 @@ def run_multi_target_photometry(fits_files, targets,
             header_info = _SESSION_HEADER_CACHE.get(fpath)
             if header_info and header_info.get('_mtime') != _mt:
                 header_info = None
-            fwhm_cache_key = (fpath, aperture_radius, _mt)
+            # v5.29: the FWHM depends on the calibration and on the stars it is fitted on (the first target
+            # and its comparison stars); before, the key was the file only and the flexible aperture of a
+            # run depended on what had been run before
+            fwhm_cache_key = (fpath, aperture_radius, _mt, _caltag, _fwhm_stars_key)
             cached_fwhm = _SESSION_FWHM_CACHE.get(fwhm_cache_key)
             
             can_skip = False
@@ -504,7 +521,7 @@ def run_multi_target_photometry(fits_files, targets,
                     from python.master_frames import apply_on_the_fly
                     data, _ = apply_on_the_fly(data, header, fpath)
 
-                    wcs = WCS(header)
+                    wcs = WCS(header).celestial      # v5.29: 2-D part (FITS cubes)
                     lat = header.get('SITELAT', site_lat)
                     lon = header.get('SITELONG', site_long)
                     
@@ -532,12 +549,15 @@ def run_multi_target_photometry(fits_files, targets,
                     _SESSION_HEADER_CACHE[fpath] = {
                         'jd': jd, 'airmass': airmass, 'lat': lat, 'lon': lon, '_mtime': _mt,
                         'JD': header.get('JD'), 'JD_SOBJ': header.get('JD_SOBJ'), 'DATE-OBS': header.get('DATE-OBS'),
-                        'MJD-OBS': header.get('MJD-OBS'), 'SATURATE': header.get('SATURATE'), 'DATAMAX': header.get('DATAMAX'), 'MJD': header.get('MJD'), 'TIME-OBS': header.get('TIME-OBS'),
+                        'MJD-OBS': header.get('MJD-OBS'), 'DATE_OBS': header.get('DATE_OBS'), 'SATURATE': header.get('SATURATE'), 'DATAMAX': header.get('DATAMAX'), 'MJD': header.get('MJD'), 'TIME-OBS': header.get('TIME-OBS'),
                         'UT': header.get('UT'), 'UTSTART': header.get('UTSTART'),
                         'EXPTIME': header.get('EXPTIME', 0.0),
                         'STACKCNT': frame_stackcnt,
                         'EGAIN': header.get('EGAIN'), 'XBINNING': header.get('XBINNING'),      # v5.7.1 gain check
-                        'SITELONG': header.get('SITELONG'), 'SITELAT': header.get('SITELAT'), 'SITEELEV': header.get('SITEELEV')
+                        'SITELONG': header.get('SITELONG'), 'SITELAT': header.get('SITELAT'), 'SITEELEV': header.get('SITEELEV'),
+                        # v5.29: every key get_hjd / frame_start_time read (DATE_OBS and the alternative site keys
+                        # were missing, so a cached rerun could give a different time than the first run)
+                        **{k_: header.get(k_) for k_ in ('LONG-OBS', 'OBSLONG', 'LAT-OBS', 'OBSLAT', 'ALT-OBS', 'OBSALT')}
                     }
                     
                     median_fwhm = None
@@ -553,7 +573,7 @@ def run_multi_target_photometry(fits_files, targets,
                             for idx, s in enumerate(st0['ens']):
                                 sx, sy = wcs.world_to_pixel(SkyCoord(ra=s['ra']*u.deg, dec=s['dec']*u.deg, frame='icrs'))
                                 stars_to_fit.append({'id': f"Ref_{idx}", 'x': sx + 1.0, 'y': sy + 1.0})
-                            median_fwhm = refine_coordinates_psf(data, stars_to_fit, 15, aperture_radius, 60000, 0, display_plots=False, print_psf_fitting=print_psf_fitting)
+                            median_fwhm = refine_coordinates_psf(data, stars_to_fit, 15, aperture_radius, 60000, 0, print_psf_fitting=print_psf_fitting)
                             _SESSION_FWHM_CACHE[fwhm_cache_key] = median_fwhm
                         except Exception: median_fwhm = None
 
@@ -571,7 +591,7 @@ def run_multi_target_photometry(fits_files, targets,
             # v5.23: also the centroid settings and the file's modification time
             key_prefix = _key_prefix(fpath, g_eff, sky_noise_factor, _caltag, _mt, centroid_initial_radius, centroid_tracking_shift)
 
-            def get_cached_measurement(fpath, ra, dec, ap, ann_in, ann_out, data, wcs, gain, max_shift=4.0):
+            def get_cached_measurement(ra, dec, ap, ann_in, ann_out, data, wcs, max_shift=4.0):
                 """measure_star() result for one star in this frame, memoised in _SESSION_PHOT_CACHE
                 (key: file + noise/centroid settings + mtime, position, aperture radii), so a rerun with
                 other comparison stars or modes measures only what is new. None if the frame data
@@ -586,6 +606,16 @@ def run_multi_target_photometry(fits_files, targets,
                 res = measure_star(data, wcs, ra, dec, ap, ann_in, ann_out, g_eff, max_shift, sky_noise_factor, sig_w)
                 _SESSION_PHOT_CACHE[key] = res
                 return res
+
+            def _lock_pos(res_, wcs_):
+                """v5.29: sky position of a measured centroid (the 'lock' of a star), remembered in the
+                cached measurement - a rerun from the session cache (no image loaded) locks the star at the
+                same place; before, it stayed unlocked there and the next frames' keys missed the cache, so
+                almost every frame was measured again. None if neither is available."""
+                if wcs_ is not None:
+                    c_ = wcs_.pixel_to_world(res_['x'], res_['y'])
+                    res_['_lock'] = (float(c_.ra.deg), float(c_.dec.deg))
+                return res_.get('_lock')
 
             def _neighbour_frame(st, target_res, ensemble_res, check_star, wcs, data):
                 """v5.21: neighbour-corrected copies of the target/comparison/check measurements of this frame
@@ -620,8 +650,8 @@ def run_multi_target_photometry(fits_files, targets,
                 chk_res = None
                 if check_star:
                     c_ms = centroid_tracking_shift if check_star.get('locked') else centroid_initial_radius
-                    chk_res = get_cached_measurement(fpath, check_star['ra'], check_star['dec'], curr_ap, curr_ann_in,
-                                                     curr_ann_out, data, wcs, gain, max_shift=c_ms)
+                    chk_res = get_cached_measurement(check_star['ra'], check_star['dec'], curr_ap, curr_ann_in,
+                                                     curr_ann_out, data, wcs, max_shift=c_ms)
                     if chk_res and np.isfinite(chk_res.get('net_flux', np.nan)):
                         if not check_star.get('locked'):
                             c_ = wcs.pixel_to_world(chk_res['x'], chk_res['y'])
@@ -704,18 +734,19 @@ def run_multi_target_photometry(fits_files, targets,
                             pass
                     # Measure Target
                     t_max_shift = centroid_tracking_shift if target_locked else centroid_initial_radius
-                    target_res = get_cached_measurement(fpath, target_ra, target_dec, curr_ap, curr_ann_in, curr_ann_out, data, wcs, gain, max_shift=t_max_shift)
-                    if target_res and not np.isnan(target_res['mag_inst']) and not target_locked and data is not None:
-                        c = wcs.pixel_to_world(target_res['x'], target_res['y'])
-                        target_ra, target_dec = float(c.ra.deg), float(c.dec.deg)
-                        target_locked = True
+                    target_res = get_cached_measurement(target_ra, target_dec, curr_ap, curr_ann_in, curr_ann_out, data, wcs, max_shift=t_max_shift)
+                    if target_res and not np.isnan(target_res['mag_inst']) and not target_locked:
+                        lp_ = _lock_pos(target_res, wcs if data is not None else None)
+                        if lp_ is not None:
+                            target_ra, target_dec = lp_
+                            target_locked = True
                 
                     # Measure Ensemble
                     _sat_lev = saturation_adu(hdr_for_hjd, stack_mode)
                     ensemble_res = []
                     for s in ensemble_stars:
                         s_max_shift = centroid_tracking_shift if s.get('locked') else centroid_initial_radius
-                        res = get_cached_measurement(fpath, s['ra'], s['dec'], curr_ap, curr_ann_in, curr_ann_out, data, wcs, gain, max_shift=s_max_shift)
+                        res = get_cached_measurement(s['ra'], s['dec'], curr_ap, curr_ann_in, curr_ann_out, data, wcs, max_shift=s_max_shift)
                         # v5.23: a comparison star whose peak reaches the saturation level is left out
                         # of this frame (before it biased the zero point of exactly the good-seeing frames)
                         if res and _sat_lev and res.get('peak', 0.0) >= _sat_lev:
@@ -723,10 +754,11 @@ def run_multi_target_photometry(fits_files, targets,
                             st['sat_frames'][s['name']] = st['sat_frames'].get(s['name'], 0) + 1
                             continue
                         if res and not np.isnan(res['mag_inst']):
-                            if not s.get('locked') and data is not None:
-                                c = wcs.pixel_to_world(res['x'], res['y'])
-                                s['ra'], s['dec'] = float(c.ra.deg), float(c.dec.deg)
-                                s['locked'] = True
+                            if not s.get('locked'):
+                                lp_ = _lock_pos(res, wcs if data is not None else None)
+                                if lp_ is not None:
+                                    s['ra'], s['dec'] = lp_
+                                    s['locked'] = True
                         
                             m_inst_corr = res['mag_inst'] - (k_coeff * _am(airmass))
                             safe_ens_bv = s['bv_std'] if s.get('bv_std') is not None and not np.isnan(s.get('bv_std', 0.0)) else 0.0
@@ -764,11 +796,12 @@ def run_multi_target_photometry(fits_files, targets,
                             check_res = None
                             if check_star:
                                 c_max_shift = centroid_tracking_shift if check_star.get('locked') else centroid_initial_radius
-                                check_res = get_cached_measurement(fpath, check_star['ra'], check_star['dec'], curr_ap, curr_ann_in, curr_ann_out, data, wcs, gain, max_shift=c_max_shift)
-                                if check_res and not np.isnan(check_res['mag_inst']) and not check_star.get('locked') and data is not None:
-                                    c = wcs.pixel_to_world(check_res['x'], check_res['y'])
-                                    check_star['ra'], check_star['dec'] = float(c.ra.deg), float(c.dec.deg)
-                                    check_star['locked'] = True
+                                check_res = get_cached_measurement(check_star['ra'], check_star['dec'], curr_ap, curr_ann_in, curr_ann_out, data, wcs, max_shift=c_max_shift)
+                                if check_res and not np.isnan(check_res['mag_inst']) and not check_star.get('locked'):
+                                    lp_ = _lock_pos(check_res, wcs if data is not None else None)
+                                    if lp_ is not None:
+                                        check_star['ra'], check_star['dec'] = lp_
+                                        check_star['locked'] = True
                                 if check_res and not np.isfinite(check_res.get('net_flux', np.nan)):
                                     check_res = None
 
@@ -905,12 +938,13 @@ def run_multi_target_photometry(fits_files, targets,
                         check_inst = np.nan
                         if check_star:
                             c_max_shift = centroid_tracking_shift if check_star.get('locked') else centroid_initial_radius
-                            check_res = check_pre if check_pre is not None else get_cached_measurement(fpath, check_star['ra'], check_star['dec'], curr_ap, curr_ann_in, curr_ann_out, data, wcs, gain, max_shift=c_max_shift)
+                            check_res = check_pre if check_pre is not None else get_cached_measurement(check_star['ra'], check_star['dec'], curr_ap, curr_ann_in, curr_ann_out, data, wcs, max_shift=c_max_shift)
                             if check_res and not np.isnan(check_res['mag_inst']):
-                                if not check_star.get('locked') and data is not None:
-                                    c = wcs.pixel_to_world(check_res['x'], check_res['y'])
-                                    check_star['ra'], check_star['dec'] = float(c.ra.deg), float(c.dec.deg)
-                                    check_star['locked'] = True
+                                if not check_star.get('locked'):
+                                    lp_ = _lock_pos(check_res, wcs if data is not None else None)
+                                    if lp_ is not None:
+                                        check_star['ra'], check_star['dec'] = lp_
+                                        check_star['locked'] = True
                             
                                 check_inst = float(check_res['mag_inst'])
                                 c_inst_corr = check_res['mag_inst'] - (k_coeff * _am(airmass))
@@ -956,7 +990,7 @@ def run_multi_target_photometry(fits_files, targets,
 
             # v5.26: HJD of all targets of this frame in one call (was one astropy call per target)
             if active:
-                _hj = get_hjd(None, [s_['ra'] for s_ in active], [s_['dec'] for s_ in active],
+                _hj = get_hjd([s_['ra'] for s_ in active], [s_['dec'] for s_ in active],
                               hdr_for_hjd, hjd_lat, hjd_lon)
                 if _hj is not None:
                     for s_, h_ in zip(active, np.atleast_1d(_hj)):
@@ -980,7 +1014,6 @@ def run_multi_target_photometry(fits_files, targets,
     if nb_stats:
         print(f"Neighbour light ({nb_mode}): target corrected by {np.median(nb_stats):+.3f} mag (median of "
               f"{len(nb_stats)} frames; range {np.min(nb_stats):+.3f} .. {np.max(nb_stats):+.3f})")
-    # Save cache to disk for future runs
 
     if update_progress:
         update_progress(100)
@@ -1130,13 +1163,13 @@ def date_label(jds):
 
 
 def save_aavso_report(results, output_path, target_name, filter_name, obs_code, 
-                      comp_name="ENSEMBLE", comp_mag="na", check_name="na", check_mag="na",
+                      comp_name="ENSEMBLE", comp_mag="na", check_name="na",
                       trans="NO", software_version=None, comments="na", notes="na", chart="na"):
     """ Generates a report in AAVSO Extended Format
     (https://www.aavso.org/aavso-extended-file-format).
     v5.9: a row (dict) may override per observation: 'aavso_filter' (FILT), 'group' (GROUP),
-    'cname'/'cmag', 'kname'/'kmag_ref' (catalogue value of the check star) and 'notes' - used for
-    multi-filter submission files. """
+    'cname'/'cmag', 'kname' and 'notes' - used for multi-filter submission files. KMAG is the row's
+    measured 'check_mag' (v5.29: the unused check_mag parameter and 'kmag_ref' removed). """
     try:
         def _inst(v):
             try:
@@ -1466,7 +1499,7 @@ def lc_header_lines(meta, records):
     lines = [f"# Calibra {meta.get('version', '')} light curve - {meta.get('target', '')} - written {meta.get('written', '')}",
              "# " + ", ".join(f"{k}={meta[k]}" for k in ('target', 'target_ra', 'target_dec', 'filter', 'mode',
                                                        'target_colour', 'transformation', 'coefficient', 'chart',
-                                                       'reference_catalogue') if k in meta)]
+                                                       'reference_catalogue', 'observer', 'obscode') if k in meta)]
     off, n = catalogue_offset(records)
     if n:
         lines.append(f"# catalogue scale: mag_catalogue = mag + {off:+.4f} (mean catalogue - used value of {n} "

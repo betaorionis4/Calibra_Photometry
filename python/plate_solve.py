@@ -70,7 +70,8 @@ def solve_with_astap(fits_path, astap_exe="astap", search_radius=5.0, annotate=F
     ASTAP uses the header position (RA/DEC/OBJCTRA/OBJCTDEC); if the header has
     none either, a blind solve (radius 180 deg) is made if allow_blind, otherwise
     the file is skipped. fov: image height in degrees (0 = automatic).
-    Returns the WCS (celestial) or None.
+    Returns the new WCS of the file (astropy WCS of the updated primary header; only returned if it
+    has a celestial part) or None. v5.29: docstring made exact.
     """
     
     # 1. Read existing header for RA/Dec hints
@@ -90,7 +91,7 @@ def solve_with_astap(fits_path, astap_exe="astap", search_radius=5.0, annotate=F
     astap_exe = os.path.normpath(astap_exe)
     fits_path = os.path.normpath(fits_path)
     
-    # We remove -wcs to avoid conflicts with our manual merge logic
+    # ASTAP writes the solution to <name>.wcs; it is merged into the header below (merge_wcs_cards)
     radius = float(search_radius) if search_radius else 5.0
     cmd = [astap_exe, "-f", fits_path]
     if annotate:
@@ -305,8 +306,3 @@ def _sep_deg(a, b):
     ra1, d1, ra2, d2 = map(np.radians, (a[0], a[1], b[0], b[1]))
     c = np.sin(d1) * np.sin(d2) + np.cos(d1) * np.cos(d2) * np.cos(ra1 - ra2)
     return float(np.degrees(np.arccos(np.clip(c, -1, 1))))
-
-
-# --- Example Usage ---
-# Ensure 'astap' is in your system PATH, or provide full path to the .exe
-# my_wcs = solve_with_astap("m42_test.fits", astap_exe="C:/Program Files/astap/astap.exe")

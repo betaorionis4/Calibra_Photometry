@@ -210,6 +210,10 @@ def parse_target_list(path):
             t['period'] = _to_float(get(opt['period']))
             t['max'] = _mag_value(get(opt['max']))
             t['min'] = _mag_value(get(opt['min']), t['max'])
+            # v5.29: a GCVS "min" smaller than "max" is an amplitude written without the parentheses
+            # (6.7 % of the SAAF list, e.g. 13.22 / 0.13); before, it was used as a magnitude
+            if t['max'] is not None and t['min'] is not None and t['min'] < t['max']:
+                t['min'] = t['max'] + t['min']
             t['epoch'] = _to_float(get(opt['epoch']))
             targets.append(t)
     else:
@@ -391,7 +395,7 @@ def query_vsx(ra_deg, dec_deg, radius_arcmin, fetch=None):
             try:
                 cache = os.path.join(paths.CATALOG_CACHE_DIR, f"VSX_{ra_deg:.4f}_{dec_deg:.4f}_{radius_arcmin}.csv")
                 os.makedirs(os.path.dirname(cache), exist_ok=True)
-                with open(cache, 'w', newline='', encoding='utf-8') as f:
+                with paths.atomic_open(cache, 'w', newline='', encoding='utf-8') as f:     # v5.29: atomic
                     w = csv.DictWriter(f, fieldnames=['id', 'ra_deg', 'dec_deg', 'Type', 'max', 'min', 'Period'])
                     w.writeheader()
                     for s in fresh:

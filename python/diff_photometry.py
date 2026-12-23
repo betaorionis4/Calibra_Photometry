@@ -4,12 +4,9 @@ import csv
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.stats import norm
-# 'SkyCoord' from astropy is a powerful object used to represent, manipulate, and transform celestial coordinates.
 from astropy.coordinates import SkyCoord
-# 'astropy.units' allows us to attach physical units (like degrees or arcseconds) to numbers, preventing unit-conversion errors.
 import astropy.units as u
 
-# This imports a custom function from another file in this project.
 from python.calibration import get_ref_stars, get_vsx_stars
 
 def compute_zero_points(Tbv, Tb_bv, Tv_bv, kB, kV, B_ref, V_ref, b_ref, v_ref, XB_ref, XV_ref):
@@ -77,7 +74,7 @@ def target_errors(sig_b, sig_v, BV_t, bv0_t, Tbv, Tv_bv, sZ_BV, sZ_V, sTbv=0.0, 
 
 def run_differential_photometry(csv_b, csv_v, ref_catalog, k_b, k_v, Tbv, Tb_bv, Tv_bv, radius_arcmin=15.0, manual_ref_coord=None, target_mode='all', manual_target_coord=None, axes=None,
                                 comp_mode='ensemble', min_snr=30.0, peak_limit=30000.0, exclude_blended=True,
-                                Tbv_err=0.0, Tb_bv_err=0.0, Tv_bv_err=0.0, check_coord=None, bv_range=(-0.2, 1.6),
+                                Tbv_err=0.0, Tv_bv_err=0.0, check_coord=None, bv_range=(-0.2, 1.6),
                                 plot_later=None):
     """
     Reads two CSVs (B and V), matches the stars, determines the zero points and
@@ -97,17 +94,11 @@ def run_differential_photometry(csv_b, csv_v, ref_catalog, k_b, k_v, Tbv, Tb_bv,
       catalogue.
     """
     # 1. Read CSVs
-    # This is an inner function (a function defined inside another function). It acts as a local helper
-    # and has access to variables in the outer function's scope.
     def read_csv_data(filepath):
         data = []  # Initialize an empty list
         if not os.path.exists(filepath): return data  # Guard clause: return early if file doesn't exist
         
-        # 'with open(...)' is a context manager. It automatically ensures the file is safely closed 
-        # after the block finishes, even if an error occurs inside the block.
         with open(filepath, 'r') as f:
-            # DictReader reads the CSV and automatically converts each row into a Python dictionary,
-            # using the first row (headers) as the dictionary keys.
             reader = csv.DictReader(f)
             for row in reader:
                 data.append(row)
@@ -116,15 +107,11 @@ def run_differential_photometry(csv_b, csv_v, ref_catalog, k_b, k_v, Tbv, Tb_bv,
     data_b = read_csv_data(csv_b)
     data_v = read_csv_data(csv_v)
     
-    # Check if lists are empty. In Python, empty lists evaluate to 'False' in a boolean context.
     if not data_b or not data_v:
         return "Error: Could not read B or V CSV files."
         
     # 2. Match B and V stars
-    # 'List Comprehensions' are a concise, "Pythonic" way to create new lists based on existing ones.
-    # The 'if' statement at the end acts as a filter.
-    # Here we filter the data to only include rows that have 'ra_deg', 'dec_deg', and 'mag_inst' populated.
-    # 'r.get("key")' safely attempts to get a value from a dictionary; if the key doesn't exist, it returns None.
+    # rows with position and instrumental magnitude
     valid_b = [r for r in data_b if r.get('ra_deg') and r.get('dec_deg') and r.get('mag_inst')]
     
     # Extract just the RA and Dec values, converting them from strings to floating-point numbers.
@@ -138,18 +125,12 @@ def run_differential_photometry(csv_b, csv_v, ref_catalog, k_b, k_v, Tbv, Tb_bv,
     if not valid_b or not valid_v:
         return "Error: Missing valid coordinates or instrumental magnitudes in input CSVs."
         
-    # Create SkyCoord arrays. By multiplying by 'u.deg', we attach the "degrees" unit.
-    # SkyCoord allows us to perform spherical geometry (like calculating angular distances on the sky) without writing complex trig formulas.
     coords_b = SkyCoord(ra=ra_b*u.deg, dec=dec_b*u.deg)
     coords_v = SkyCoord(ra=ra_v*u.deg, dec=dec_v*u.deg)
     
-    # 'match_to_catalog_sky' is an Astropy method that finds the closest neighbor for each coordinate.
-    # It returns 'idx' (the indices of the closest matches), 'd2d' (the 2D angular distances), and 'd3d' (3D distances, ignored here using '_').
-    # Using '_' as a variable name is a Python convention indicating "I don't care about this value."
+    # nearest V detection for every B detection (2 arcsec)
     idx, d2d, _ = coords_b.match_to_catalog_sky(coords_v)
     
-    # Vectorized boolean masking: 'mask' becomes a numpy array of True/False values,
-    # where True means the distance 'd2d' is less than 2.0 arcseconds.
     mask = d2d < 2.0 * u.arcsec
     # v5.23: one-to-one - the reverse match (V -> B) must point back to the same B detection, so two
     # B detections can no longer pair with the same V star
@@ -157,10 +138,8 @@ def run_differential_photometry(csv_b, csv_v, ref_catalog, k_b, k_v, Tbv, Tb_bv,
     mask = mask & (idx_back[idx] == np.arange(len(idx)))
     
     matched_pairs = []
-    # 'enumerate' iterates over a list and provides both the index ('i') and the value ('is_match') simultaneously.
     for i, is_match in enumerate(mask):
         if is_match:
-            # We append a dictionary to our list, storing the full data row for both the B and V detections that matched.
             matched_pairs.append({
                 'b': valid_b[i],
                 'v': valid_v[idx[i]]
@@ -170,20 +149,19 @@ def run_differential_photometry(csv_b, csv_v, ref_catalog, k_b, k_v, Tbv, Tb_bv,
         return "Error: No matching stars found between B and V results."
         
     # 3. Query Reference Catalog
-    # We need the central coordinates of the image to query the online catalog efficiently.
-    # We calculate the geometric center by averaging the Right Ascension (RA) and Declination (Dec) of all matched stars.
+    # centre of the matched stars (for the catalogue look-up)
     valid_coords = [float(p['v']['ra_deg']) for p in matched_pairs]
     _ra_r = np.radians(valid_coords)               # v5.23: circular mean (fields at RA 0h)
     center_ra = float(np.degrees(np.arctan2(np.mean(np.sin(_ra_r)), np.mean(np.cos(_ra_r)))) % 360.0)
     valid_dec = [float(p['v']['dec_deg']) for p in matched_pairs]
     center_dec = sum(valid_dec) / len(valid_dec)
     
-    # 'get_ref_stars' makes an HTTP request to the VizieR database to download standard catalog data for the requested area.
+    # 'get_ref_stars': reference stars of the area - the local catalogue copy first, VizieR only if allowed and needed.
     ref_stars = get_ref_stars(ref_catalog, center_ra, center_dec, radius_arcmin=radius_arcmin, verbose=False)
     if not ref_stars:
         return f"Error: Could not retrieve reference stars from {ref_catalog}."
         
-    # We reuse the coords_pairs object created earlier (the actual stars detected in the image)
+    # positions of the matched detections (V)
     coords_pairs = SkyCoord(ra=[float(p['v']['ra_deg']) for p in matched_pairs]*u.deg, 
                             dec=[float(p['v']['dec_deg']) for p in matched_pairs]*u.deg)
                             
@@ -204,7 +182,7 @@ def run_differential_photometry(csv_b, csv_v, ref_catalog, k_b, k_v, Tbv, Tb_bv,
         for pair in matched_pairs:
             pair['is_variable'] = False
             
-    # We create another SkyCoord object, this time for the online catalog stars.
+    # reference-catalogue stars (local copy or VizieR)
     coords_cat = SkyCoord(ra=[s['ra_deg'] for s in ref_stars]*u.deg, 
                           dec=[s['dec_deg'] for s in ref_stars]*u.deg)
                             

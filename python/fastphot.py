@@ -55,24 +55,31 @@ def windowed_centroid(img, x0, y0, sigma_w=2.0, half_box=7, max_iter=12, tol=0.0
     """
     ny, nx = img.shape
     xc, yc = float(x0), float(y0)
+    inv2s2 = 1.0 / (2.0 * sigma_w ** 2)
+    last = None
     for _ in range(max_iter):
         xi, yi = int(round(xc)), int(round(yc))
         x_lo, x_hi = xi - half_box, xi + half_box + 1
         y_lo, y_hi = yi - half_box, yi + half_box + 1
         if x_lo < 0 or y_lo < 0 or x_hi > nx or y_hi > ny:
             return np.nan, np.nan
-        cut = img[y_lo:y_hi, x_lo:x_hi]
-        border = np.concatenate([cut[0, :], cut[-1, :], cut[1:-1, 0], cut[1:-1, -1]])
-        sub = cut - np.median(border)
-        yy, xx = np.mgrid[y_lo:y_hi, x_lo:x_hi]
-        w = np.exp(-((xx - xc) ** 2 + (yy - yc) ** 2) / (2.0 * sigma_w ** 2))
-        ws = w * sub
-        tot = ws.sum()
+        if last != (xi, yi):            # v5.29: box and its background only when the box moves
+            cut = img[y_lo:y_hi, x_lo:x_hi]
+            border = np.concatenate([cut[0, :], cut[-1, :], cut[1:-1, 0], cut[1:-1, -1]])
+            sub = cut - np.median(border)
+            xs = np.arange(x_lo, x_hi, dtype=float)
+            ys = np.arange(y_lo, y_hi, dtype=float)
+            last = (xi, yi)
+        # v5.29: the Gaussian window is separable - 1-D weights instead of a 2-D grid per iteration
+        dx, dy = xs - xc, ys - yc
+        wx, wy = np.exp(-dx * dx * inv2s2), np.exp(-dy * dy * inv2s2)
+        sx = sub @ wx                   # per row: sum over x of w_x * sub
+        tot = float(wy @ sx)
         if not np.isfinite(tot) or tot <= 0:
             return np.nan, np.nan
         # factor 2: unbiased windowed-centroid update (SExtractor XWIN scheme)
-        xn = xc + 2.0 * (ws * (xx - xc)).sum() / tot
-        yn = yc + 2.0 * (ws * (yy - yc)).sum() / tot
+        xn = xc + 2.0 * float(wy @ (sub @ (wx * dx))) / tot
+        yn = yc + 2.0 * float((wy * dy) @ sx) / tot
         if not (np.isfinite(xn) and np.isfinite(yn)):
             return np.nan, np.nan
         if abs(xn - xc) > half_box or abs(yn - yc) > half_box:

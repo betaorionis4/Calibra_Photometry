@@ -15,6 +15,8 @@ import glob
 import os
 import re
 
+from python import paths
+
 _FILE_RE = re.compile(r'^(?:RAW-)?(.+?)-\d{3,5}-\d{8}@', re.I)
 _BANDS = {'U', 'B', 'V', 'R', 'I', 'L', 'RC', 'IC', 'LUM', 'CV', 'TG', 'TB', 'TR', 'SG', 'SR', 'SI'}
 _AUID_RE = re.compile(r'^[0-9A-Z]{3}-[0-9A-Z]{3}-[0-9A-Z]{3}$', re.I)
@@ -103,14 +105,6 @@ def parse_submission(path, target=None):
     return {'path': path, 'mtime': os.path.getmtime(path), 'name': name, 'rows': rows}
 
 
-def is_offline(path):
-    """True for OneDrive placeholders whose content is not on the disk (opening them downloads)."""
-    try:
-        return bool(os.stat(path).st_file_attributes & (0x400000 | 0x1000 | 0x40000))
-    except (OSError, AttributeError):
-        return False
-
-
 def find_last_submission(target, folders, max_files=3000):
     """Newest AAVSO submission file (aavso_*.txt, searched recursively in `folders`) with
     observations of `target`. Multiband submission files are preferred when they are as new as
@@ -133,7 +127,7 @@ def find_last_submission(target, folders, max_files=3000):
             stem = re.sub(r'^aavso_', '', os.path.basename(p))
             if var_key(stem.replace('_', ' ')).find(k) != 0:
                 continue
-            if is_offline(p):
+            if paths.is_cloud_only(p):              # v5.29: the shared check (was a copy here)
                 continue
             cands.append(p)
             if len(cands) >= max_files:
@@ -181,10 +175,7 @@ def record_use(history_file, target, band, ensemble, check, report_path=None, wh
                                            'check': check or '', 'report': report_path or '',
                                            'time': float(when if when is not None else time.time())}
     os.makedirs(os.path.dirname(os.path.abspath(history_file)), exist_ok=True)
-    tmp = history_file + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(hist, f, indent=1)
-    os.replace(tmp, history_file)
+    paths.write_json_atomic(history_file, hist, indent=1)      # v5.29: unique temporary name (was a fixed '.tmp')
 
 
 def last_use(history_file, target):

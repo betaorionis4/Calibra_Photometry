@@ -41,7 +41,6 @@ _ALIASES = {
     'auid': ('auid',),
     'airmass': ('airmass',),
     'transformed': ('transformed', 'transfomed'),
-    'validation': ('validation flag', 'val flag'),
 }
 
 
@@ -75,7 +74,7 @@ def is_aavso_file(path):
             head = f.readline().lower()
     except OSError:
         return False
-    cols = [c.strip() for c in head.split(',')]
+    cols = [c.strip().strip('"').strip() for c in head.split(',')]    # v5.29: quoted header ("JD","Magnitude",...)
     have = lambda key: any(a in cols for a in _ALIASES[key])
     return have('jd') and have('mag') and have('band') and have('observer')
 
@@ -202,7 +201,16 @@ def times(rows, ra_deg=None, dec_deg=None):
     jd = np.array([r['jd'] for r in rows], float)
     if ra_deg is None or dec_deg is None:
         return jd, 'JD'
-    return jd_to_hjd(jd, ra_deg, dec_deg), 'HJD'
+    # v5.29: the HJD is kept in each row for this position - a redraw of the tab (new observer
+    # selection, colours, phase) no longer converts all rows again (50 000 rows: 5 s)
+    key = (float(ra_deg), float(dec_deg))
+    need = [i for i, r in enumerate(rows) if r.get('_hjd_pos') != key]
+    if need:
+        h = np.atleast_1d(jd_to_hjd(jd[need], ra_deg, dec_deg))
+        for i, v in zip(need, h):
+            rows[i]['_hjd'] = float(v)
+            rows[i]['_hjd_pos'] = key
+    return np.array([r['_hjd'] for r in rows], float), 'HJD'
 
 
 def to_light_curve_sets(rows, split='observer_band', ra_deg=None, dec_deg=None, name=None):

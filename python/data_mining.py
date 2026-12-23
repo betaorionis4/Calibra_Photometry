@@ -5,7 +5,9 @@ detect_all_stars() finds the stars on a reference frame, track_and_measure() mea
 them at fixed sky positions in every frame (forced aperture photometry), calibrate_and_analyze()
 builds frame zero points from an ensemble of constant stars (differential ensemble photometry,
 Honeycutt 1992, PASP 104, 435) and flags stars whose scatter exceeds the expected noise of their
-magnitude (excess rms; variability indices: Sokolovsky et al. 2017, MNRAS 464, 274).
+magnitude (excess rms over the rms-magnitude relation of the field - the "scatter vs magnitude"
+index; Sokolovsky et al. 2017, MNRAS 464, 274, compare it with other indices, which are not computed
+here - v5.29: wording).
 Candidates are cross-matched with VSX (Watson, Henden & Price 2006, SASS 25, 47; VizieR B/vsx)
 and with a deep catalogue (Gaia DR3, Vallenari et al. 2023, A&A 674, A1).
 """
@@ -15,7 +17,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from astropy.stats import sigma_clipped_stats, mad_std
 from astropy.utils.exceptions import AstropyWarning
-from photutils.aperture import CircularAperture, CircularAnnulus, aperture_photometry
+from photutils.aperture import CircularAperture, CircularAnnulus
 from astropy.coordinates import SkyCoord
 import astropy.units as u
 import os
@@ -106,7 +108,7 @@ def _measure_frame(data, x_arr, y_arr, n_stars, aperture_radius, annulus_inner, 
     pos = np.column_stack([xs, ys])
     apers = CircularAperture(pos, r=aperture_radius)
     annuli = CircularAnnulus(pos, r_in=annulus_inner, r_out=annulus_outer)
-    sums = np.asarray(aperture_photometry(data, apers, method='exact')['aperture_sum'], dtype=float)
+    sums = np.asarray(apers.do_photometry(data, method='exact')[0], dtype=float)   # v5.29: same sums, no table
     ap_masks = apers.to_mask(method='center')
     an_masks = annuli.to_mask(method='center')
     area = apers.area
@@ -803,8 +805,6 @@ def cross_match_deep_catalog(final_stats, center_ra, center_dec, radius_arcmin=N
     hot pixels or cosmic rays.
     """
     if not final_stats or center_ra is None or center_dec is None:
-        for s in final_stats:
-            s['catalog_match'] = False
         return 0
         
     try:
@@ -839,8 +839,6 @@ def cross_match_deep_catalog(final_stats, center_ra, center_dec, radius_arcmin=N
             
     if not cat_stars:
         if verbose: print("No deep catalog stars found for cross-match.")
-        for s in final_stats:
-            s['catalog_match'] = False
         return 0
         
     # Cross match
@@ -854,11 +852,9 @@ def cross_match_deep_catalog(final_stats, center_ra, center_dec, radius_arcmin=N
     match_count = 0
     for i, s in enumerate(final_stats):
         if d2d[i].arcsec < 10.0:  # 10 arcseconds tolerance
-            s['catalog_match'] = True
             s['catalog_id'] = cat_stars[idx[i]].get('cat_id', '')
             match_count += 1
         else:
-            s['catalog_match'] = False
             s['catalog_id'] = ''
             
     return match_count

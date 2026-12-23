@@ -270,8 +270,79 @@ def write_json_atomic(path, obj, **kw):
     d = os.path.dirname(path)
     if d:
         os.makedirs(d, exist_ok=True)
-    tmp = f"{path}.tmp"
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(obj, f, **kw)
-    os.replace(tmp, path)
+    # v5.29: unique temporary name (process and thread) - two threads saving the same file used to share
+    # one '.tmp' file and could replace `path` with the other's half-written content
+    import threading
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(obj, f, **kw)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
     return path
+
+
+class atomic_open:
+    """v5.29: `with atomic_open(path, 'w', newline='', encoding='utf-8') as f:` - writes to a temporary file
+    next to `path` and replaces `path` only when the block ends without an error (caches and outputs that
+    are read back as complete; an interrupted write left a truncated file). Also for 'wb'."""
+
+    def __init__(self, path, mode='w', **kw):
+        import threading
+        self.path, self.mode, self.kw = path, mode, kw
+        self.tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        self.f = None
+
+    def __enter__(self):
+        d = os.path.dirname(self.path)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        self.f = open(self.tmp, self.mode, **self.kw)
+        return self.f
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            self.f.close()
+            if exc_type is None:
+                os.replace(self.tmp, self.path)
+        finally:
+            if os.path.exists(self.tmp):
+                try:
+                    os.remove(self.tmp)
+                except OSError:
+                    pass
+        return False
+
+
+def write_text_atomic(path, text, newline=''):
+    """v5.29: like write_json_atomic for a text file (e.g. the planner's priority list)."""
+    import threading
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, 'w', encoding='utf-8', newline=newline) as f:
+            f.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return path
+
+
+def is_cloud_only(path):
+    """v5.29: True for a OneDrive placeholder whose content is not on this disk (offline, recall on open,
+    recall on data access - opening it would start a download). False if unknown or not Windows."""
+    try:
+        return bool(os.stat(path).st_file_attributes & 0x441000)
+    except (OSError, AttributeError):
+        return False

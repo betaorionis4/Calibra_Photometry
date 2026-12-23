@@ -30,6 +30,7 @@ from python import spectra as sp
 _RESPONSE_CACHE = {}       # (file, side, k) -> (log_response, n_stars)
 _FIELD_MODELS_MAX = 2       # v5.24
 _FIELD_MODELS = {}         # (file, k, tilt) -> FieldModel or the exception of the failed build (v5.17)
+_FIELD_MODELS_LOCK = threading.Lock()   # v5.29: one build per key (two quick clicks built two ~240 MB models)
 _FIELD_EBV = {}            # file -> field reddening E(B-V) typed in the window (v5.17.1; kept while Calibra runs)
 def crowd_note(contam_med):
     """v5.17.1: quality note for a deblended spectrum with much neighbour light (None if below 30 %)."""
@@ -67,6 +68,7 @@ class SpectrumWindow:
         """
         self.data, self.meta, self.out_dir = data, dict(meta), out_dir
         self.res = None
+        self._gen = 0          # v5.29: generation of the extraction; results of an overtaken one are dropped
         self.win = tk.Toplevel(parent)
         self.win.title(f"Grating spectrum - {os.path.basename(meta.get('file', ''))}")
         self.win.geometry("1150x860")
@@ -137,6 +139,8 @@ class SpectrumWindow:
         deblend, weighted = self.v_deblend.get() and self.can_deblend, self.v_weighted.get()
 
         self.fm_note = ''
+        self._gen += 1
+        gen = self._gen
 
         def work():
             try:
@@ -154,12 +158,12 @@ class SpectrumWindow:
                     res = sp.analyse(self.data, self.click[0], self.click[1], px_per_nm=k, tilt_guess=tilt,
                                      gate=gate, auto_tilt=auto, use_balmer=balmer, saturation=self.sat,
                                      weighted=weighted)
-                self._identify(res)
+                res['_meta'] = self._identify(res)     # v5.29: applied in _done (main thread, current run only)
                 err = None
             except Exception as e:
                 res, err = None, e
             try:
-                self.win.after(0, lambda: self._done(res, err))
+                self.win.after(0, lambda: self._done(res, err, gen))
             except Exception:
                 pass
         threading.Thread(target=work, daemon=True).start()
@@ -176,6 +180,10 @@ class SpectrumWindow:
         from python import spectra_field as sf
         self.fm_note = ''
         key = (self.meta.get('file'), round(k, 4), round(tilt, 3))
+        with _FIELD_MODELS_LOCK:
+            return self._field_model_locked(key, k, tilt, sf)
+
+    def _field_model_locked(self, key, k, tilt, sf):
         fm = _FIELD_MODELS.get(key)
         if fm is None:
             try:
@@ -200,36 +208,44 @@ class SpectrumWindow:
         return fm
 
     def _identify(self, res):
-        """Coordinates (WCS) and catalogue ID of the zero order."""
-        self.meta.pop('ra_deg', None); self.meta.pop('dec_deg', None)
-        self.meta['catalogue_id'] = ''
-        self.meta['catalogue_mags'] = ''
+        """Coordinates (WCS) and catalogue ID of the zero order. v5.29: returns the meta values (set in
+        _done, in the main thread) instead of writing self.meta from the worker."""
+        out = {'ra_deg': None, 'dec_deg': None, 'catalogue_id': '', 'catalogue_mags': ''}
         w = self.meta.get('wcs')
         if w is None:
-            return
+            return out
         try:
             ra, dec = w.all_pix2world(res['x0'], res['y0'], 0)
-            self.meta['ra_deg'], self.meta['dec_deg'] = float(ra), float(dec)
+            out['ra_deg'], out['dec_deg'] = float(ra), float(dec)
         except Exception:
-            return
+            return out
         ident = self.meta.get('identify')
         if ident:
             try:
                 c = ident(float(ra), float(dec)) or {}
             except Exception:
                 c = {}
-            self.meta['catalogue_id'] = c.get('display_name') or c.get('cat_id') or ''
+            out['catalogue_id'] = c.get('display_name') or c.get('cat_id') or ''
             bm, vm = c.get('B_mag'), c.get('V_mag')
-            self.meta['bv'] = (float(bm) - float(vm)) if isinstance(bm, (int, float)) and isinstance(vm, (int, float)) \
+            out['bv'] = (float(bm) - float(vm)) if isinstance(bm, (int, float)) and isinstance(vm, (int, float)) \
                 and np.isfinite(bm) and np.isfinite(vm) else None
             mags = []
             for b in 'BVRI':
                 v = c.get(f'{b}_mag')
                 if isinstance(v, (int, float)) and np.isfinite(v):
                     mags.append(f"{b}={v:.2f}")
-            self.meta['catalogue_mags'] = ' '.join(mags)
+            out['catalogue_mags'] = ' '.join(mags)
+        return out
 
-    def _done(self, res, err):
+    def _done(self, res, err, gen=None):
+        if gen is not None and gen != self._gen:
+            return                  # v5.29: overtaken by a newer extraction (results could arrive out of order)
+        if res is not None:
+            for k_, v_ in res.pop('_meta', {}).items():
+                if v_ is None and k_ in ('ra_deg', 'dec_deg'):
+                    self.meta.pop(k_, None)
+                else:
+                    self.meta[k_] = v_
         if err is not None:
             self.info.set(f"Spectrum could not be extracted: {err}")
             return
@@ -482,7 +498,7 @@ class SpectrumWindow:
                     fp.write("catalogue_id,wavelength_nm,signal_adu,blended\n")
                     for n_, i in enumerate(idx):
                         self._say(f"All stars: {n_ + 1} of {len(idx)} ...")
-                        r = fm.analyse_star(i, use_balmer=False)
+                        r = fm.analyse_star(i, use_balmer=False, full=False)   # v5.29: main order only
                         o = r['orders'][fm.side]
                         st_ = fm.stars[i]
                         cid = str(st_.get('cat_id') or st_.get('id') or f"x{fm.x[i]:.0f}_y{fm.y[i]:.0f}")
@@ -567,6 +583,7 @@ class SpectrumWindow:
             messagebox.showerror("Classify", f"E(B-V) field: {e}", parent=self.win)
             return
         self.info.set(self.info.get().split("\nClassify")[0] + "\nClassify: loading templates ...")
+        gen = self._gen
 
         def say(msg):
             try:
@@ -620,7 +637,7 @@ class SpectrumWindow:
             except Exception as e:
                 c, err = None, e
             try:
-                self.win.after(0, lambda: self._classified(c, err))
+                self.win.after(0, lambda: self._classified(c, err) if gen == self._gen else None)   # v5.29
             except Exception:
                 pass
         threading.Thread(target=work, daemon=True).start()

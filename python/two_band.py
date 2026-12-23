@@ -20,6 +20,8 @@ For the pair X1 - X2 = C:
     X1 = b1 + T1 * C,  X2 = b2 + T2 * C
 The partner value of a point is the weighted mean of the other band's points within
 `window` days (default 0.5 d = the same night; Mira colours change over weeks).
+Transformation equations as in the AAVSO CCD Photometry Guide (transformation chapter) and the AAVSO
+Transform Generator (v5.29: reference added).
 """
 import csv
 import os
@@ -171,9 +173,25 @@ def untransformed(lc):
     return corr, T
 
 
-def _partner(t, rows, b_of, window):
-    """Weighted mean of b over the rows within window days of t: (b, err, n, dt)."""
-    sel = [r for r in rows if abs(r['hjd'] - t) <= window]
+def _time_index(rows):
+    """v5.29: (order, sorted times) of rows for _partner."""
+    ts = np.array([r['hjd'] for r in rows], float)
+    order = np.argsort(ts, kind='stable')
+    return order, ts[order]
+
+
+def _partner(t, rows, b_of, window, index=None):
+    """Weighted mean of b over the rows within window days of t: (b, err, n, dt).
+    index (v5.29): _time_index(rows) - candidates by binary search instead of a scan of all rows (O(N^2) for
+    two long light curves); the same rows in the same order, so the result is identical."""
+    if index is None:
+        sel = [r for r in rows if abs(r['hjd'] - t) <= window]
+    else:
+        order, tsorted = index
+        eps = 1e-9 * (abs(t) + window + 1.0)            # the exact test below decides at the edges
+        lo = int(np.searchsorted(tsorted, t - window - eps, 'left'))
+        hi = int(np.searchsorted(tsorted, t + window + eps, 'right'))
+        sel = [rows[i] for i in np.sort(order[lo:hi]) if abs(rows[i]['hjd'] - t) <= window]
     if not sel:
         return np.nan, np.nan, 0, np.nan
     w = np.array([1.0 / r['mag_err'] ** 2 for r in sel])
@@ -226,9 +244,10 @@ def solve(lc_a, lc_b, T=None, window=0.5, setup=None):
         d = info[me]
         rows_o = [r for r in info[oth]['lc']['rows'] if not r.get('upper_limit')]   # limits are no partners
         res, n_out = [], 0
+        idx_o = _time_index(rows_o)
         for r in d['lc']['rows']:
             b_me, s_me = b_of(me)(r), r['mag_err']
-            b_o, s_o, n_o, dt = _partner(r['hjd'], rows_o, b_of(oth), window)
+            b_o, s_o, n_o, dt = _partner(r['hjd'], rows_o, b_of(oth), window, idx_o)
             if not np.isfinite(b_o):
                 n_out += 1
                 continue
@@ -252,7 +271,10 @@ def solve(lc_a, lc_b, T=None, window=0.5, setup=None):
                      + d['T'] * (d['check_colour'] - d['cbar']))
             else:
                 k = np.nan
-            row = {kk: r.get(kk) for kk in ('file', 'date_ut', 'ut_mid', 'hjd', 'airmass', 'exptime', 'n_frames', 'snr', 'fwhm')
+            # v5.29: comp_inst / check_inst kept - the AAVSO writer needs them for CMAG/KMAG with ONE
+            # comparison star (since 5.28; they were dropped here, giving CMAG = KMAG = na)
+            row = {kk: r.get(kk) for kk in ('file', 'date_ut', 'ut_mid', 'hjd', 'airmass', 'exptime', 'n_frames', 'snr', 'fwhm',
+                                            'comp_inst', 'check_inst')
                    if r.get(kk) not in (None, '')}
             row.update({'mag': X, 'mag_err': sX, 'mag_untransformed': r['mag'] - d['corr'],
                         'transformation': X - (r['mag'] - d['corr']),
@@ -350,7 +372,7 @@ def aavso_reports(res, out_dir, target, obs_code='na', version=''):
         save_aavso_report(d['rows'], fn, target, band, obs_code or "na",       # AAVSO codes B, V, R (= Rc), I (= Ic)
                           comp_name="ENSEMBLE" if len(ens) > 1 else (ens[0]['name'] if ens else "na"),
                           comp_mag="na",   # v5.28: one comparison star -> instrumental (row's comp_inst)
-                          check_name=chk['name'] if chk else "na", check_mag=chk['mag_used'] if chk else "na",
+                          check_name=chk['name'] if chk else "na",
                           trans="YES", software_version=version,
                           comments=f"RefCat: {d['meta'].get('reference_catalogue', 'na')} | two-band transformation "
                                    f"{cn} ({n1}={res['T'][0]:+.3f} {n2}={res['T'][1]:+.3f})",
@@ -457,7 +479,7 @@ def submission_report(chosen, out_dir, target, obs_code='na', version='', gap=0.
             rr.update(aavso_filter=band,
                       cname="ENSEMBLE" if len(ens) > 1 else (ens[0]['name'] if ens else "na"),
                       cmag="na",           # v5.28: one comparison star -> the writer uses the row's comp_inst
-                      kname=chk['name'] if chk else "na", kmag_ref=chk['mag_used'] if chk else "na",
+                      kname=chk['name'] if chk else "na",
                       notes=f"Ensemble of {len(ens)}- " + " ".join(s['name'] for s in ens)
                             + f" | two-band {p[0]}-{p[1]}; target colour from the same night")
             rows.append(rr)

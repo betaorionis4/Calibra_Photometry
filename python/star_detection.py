@@ -22,7 +22,7 @@ def detect_stars(image_data, header, detect_sigma,
 
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', AstropyWarning)
-        wcs = WCS(header)
+        wcs = WCS(header).celestial          # v5.29: 2-D part (FITS cubes)
     has_wcs = wcs.has_celestial
 
     mean, median_bg, std_bg = sigma_clipped_stats(image_data, sigma=3.0, maxiters=5)

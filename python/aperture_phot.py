@@ -4,7 +4,7 @@ from python.noise import effective_gain, flux_variance, sky_stats
 
 
 def perform_aperture_photometry(image_data, results, aperture_radius, annulus_inner, annulus_outer, print_table=True,
-                                gain=1.0, read_noise=0.0, dark_current=0.0, exptime=1.0,
+                                gain=1.0,
                                 header=None, stack_mode='average', sky_noise_factor=1.0):
     """
     Aperture photometry with local (annulus) background for all stars in `results`.

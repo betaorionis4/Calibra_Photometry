@@ -36,7 +36,7 @@ MIN_INTERVAL = 10.0              # s between automatic downloads
 PAUSE_AFTER_FAILURE = 1800.0     # s
 USER_AGENT = "Calibra photometry software (APASS DR10 field download)"
 
-_RUNTIME = {'last': 0.0, 'failed_at': 0.0, 'failed_msg': ''}
+_RUNTIME = {'last': 0.0, 'failed_at': 0.0}
 
 
 def sexagesimal(ra_deg, dec_deg):
@@ -191,13 +191,12 @@ def auto_download(ra_deg, dec_deg, radius_arcmin, log=print):
         return True
     except Exception as e:
         _RUNTIME['failed_at'] = time.time()
-        _RUNTIME['failed_msg'] = str(e)
         log(f"{e} - using VizieR (APASS DR9) instead; no further automatic APASS DR10 download for "
             f"{PAUSE_AFTER_FAILURE / 60:.0f} min.")
         return False
 
 
-def fields_from_images(paths, group_deg=0.25, margin=1.1):
+def fields_from_images(files, group_deg=0.25, margin=1.1):
     """
     Fields to download for a set of plate-solved images: images whose centres lie within
     group_deg of each other form one field. Returns (fields, no_wcs) with fields =
@@ -214,7 +213,7 @@ def fields_from_images(paths, group_deg=0.25, margin=1.1):
     def sep(v1, v2):
         return np.degrees(np.arccos(np.clip(np.dot(v1, v2), -1, 1)))
     imgs, no_wcs = [], []
-    for p, w, shape in image_footprints(paths):
+    for p, w, shape in image_footprints(files):        # v5.29: parameter renamed (shadowed the paths module)
         if w is None:
             no_wcs.append(p)
             continue

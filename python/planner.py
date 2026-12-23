@@ -5,7 +5,8 @@ Which variable stars can be observed from a site in a given night and time windo
 above a minimum altitude, in a chosen azimuth sector, away from the Moon, with
 magnitudes suited to the instrument - from the local GCVS list, a priority list or a
 list of open clusters. Everything is computed locally (no internet): positions of Sun
-and Moon from low-precision formulas (Astronomical Almanac; Sun ~0.01 deg, Moon ~0.3 deg),
+and Moon from low-precision formulas (Astronomical Almanac; Sun ~0.01 deg, Moon ~0.3 deg geocentric - the
+topocentric Moon differs by its parallax, up to ~1 deg near the horizon, which is not applied),
 sidereal time (IAU 1982), precession J2000 -> date (IAU 1976); formulas as in Meeus,
 Astronomical Algorithms (2nd ed., 1998), ch. 12, 21, 25, 47, 48. Accurate to a few
 arcminutes - plenty for planning. Refraction is ignored.
@@ -406,15 +407,16 @@ def load_priority():
 
 
 def save_priority(targets):
-    os.makedirs(os.path.dirname(paths.PRIORITY_FILE), exist_ok=True)
-    with open(paths.PRIORITY_FILE, 'w', newline='', encoding='utf-8') as f:
-        w = csv.writer(f)
-        w.writerow(['name', 'ra', 'dec', 'type', 'period', 'max', 'min', 'epoch', 'notes', 'added'])
-        for t in targets:
-            w.writerow([t.get('name', ''), f"{float(t['ra']):.6f}", f"{float(t['dec']):.6f}", t.get('type') or '',
-                        '' if _f(t.get('period')) is None else t['period'], '' if _f(t.get('max')) is None else t['max'],
-                        '' if _f(t.get('min')) is None else t['min'], '' if _f(t.get('epoch')) is None else t['epoch'],
-                        t.get('notes', ''), t.get('added', '')])
+    import io as _io
+    f = _io.StringIO()             # v5.29: built in memory, written atomically (no truncated list after a crash)
+    w = csv.writer(f)
+    w.writerow(['name', 'ra', 'dec', 'type', 'period', 'max', 'min', 'epoch', 'notes', 'added'])
+    for t in targets:
+        w.writerow([t.get('name', ''), f"{float(t['ra']):.6f}", f"{float(t['dec']):.6f}", t.get('type') or '',
+                    '' if _f(t.get('period')) is None else t['period'], '' if _f(t.get('max')) is None else t['max'],
+                    '' if _f(t.get('min')) is None else t['min'], '' if _f(t.get('epoch')) is None else t['epoch'],
+                    t.get('notes', ''), t.get('added', '')])
+    paths.write_text_atomic(paths.PRIORITY_FILE, f.getvalue())
 
 
 def add_priority(new, notes=''):
@@ -474,14 +476,16 @@ def cluster_variables(cluster, catalog_targets, radius_factor=1.5, field_radius_
     r = cluster['radius_arcmin'] * radius_factor
     if field_radius_arcmin:
         r = max(r, field_radius_arcmin)
+    # v5.29: one vectorised separation for the whole list (was one numpy call per star: 0.17 s per cluster)
+    cand = [t for t in catalog_targets if t.get('ra') is not None]
+    if not cand:
+        return []
+    d = separation(cluster['ra'], cluster['dec'], np.array([float(t['ra']) for t in cand]),
+                   np.array([float(t['dec']) for t in cand])) * 60.0
     out = []
-    for t in catalog_targets:
-        if t.get('ra') is None:
-            continue
-        d = separation(cluster['ra'], cluster['dec'], float(t['ra']), float(t['dec'])) * 60.0
-        if d <= r:
-            tt = dict(t); tt['dist_arcmin'] = float(d)
-            out.append(tt)
+    for k in np.where(d <= r)[0]:
+        tt = dict(cand[k]); tt['dist_arcmin'] = float(d[k])
+        out.append(tt)
     out.sort(key=lambda t: t['dist_arcmin'])
     return out
 
@@ -493,7 +497,12 @@ def gcvs_targets():
     info = cfg['catalogs'].get('GCVS')
     if not info or not cfg.get('use_local', True):
         return []
-    out = []
+    out, seen = [], set()
     for f, ent in lc._gcvs_lists(info):
-        out += [dict(t) for t in ent[1]]
+        for t in ent[1]:                       # v5.29: a star in several GCVS files only once
+            k = lc.name_key(t.get('name', ''))
+            if k and k in seen:
+                continue
+            seen.add(k)
+            out.append(dict(t))
     return out

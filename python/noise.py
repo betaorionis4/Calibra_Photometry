@@ -193,7 +193,8 @@ def blank_sky_noise_factor(image, star_xy, aperture_radius, annulus_inner, annul
 
 
 def ensemble_zero_point(zps, errs, clip=3.0, floor=0.01):
-    """v5.23: zero point of an ensemble of comparison stars (calibrated light curves).
+    """v5.23: zero point of an ensemble of comparison stars (calibrated light curves) - ensemble
+    differential photometry in the sense of Honeycutt, R. K. 1992, PASP 104, 435.
 
     zps:  per-star zero points (catalogue mag - instrumental mag), errs: their photometric errors.
     Weighted mean with weights 1/(err^2 + floor^2) - the floor (0.01 mag) stands for the catalogue

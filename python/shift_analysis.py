@@ -5,21 +5,22 @@ import astropy.units as u
 from python.calibration import get_ref_stars
 
 def generate_shift_report(results, ref_catalog_file, header, tolerance_arcsec, output_md, 
-                          center_ra=None, center_dec=None, radius_arcmin=15.0):
+                          center_ra=None, center_dec=None, radius_arcmin=15.0, ref_stars=None):
     """
     Cross-matches detected stars with the reference catalog and generates a 
     markdown report detailing the systematic positional shifts (RA, Dec, X, Y).
     """
     # v4.15: use the same search radius as the calibration step (was always 15')
-    ref_stars = get_ref_stars(ref_catalog_file, center_ra, center_dec, radius_arcmin=radius_arcmin)
+    if ref_stars is None:           # v5.29: the pipeline passes the stars of the calibration step
+        ref_stars = get_ref_stars(ref_catalog_file, center_ra, center_dec, radius_arcmin=radius_arcmin)
     if not ref_stars:
-        # Check if we should warn about missing local file
-        if not ref_catalog_file.upper() in ["ATLAS", "APASS"]:
-            print(f"Error: Reference catalog not found at {ref_catalog_file}")
+        # v5.29: the argument is a catalogue name, not a file - "catalog not found at GAIA_DR3" was misleading
+        print(f"Shift report skipped: no {ref_catalog_file} reference stars in the field "
+              f"(catalogue not available locally or online).")
         return
         
     try:
-        wcs = WCS(header)
+        wcs = WCS(header).celestial          # v5.29: 2-D part (FITS cubes)
     except Exception as e:
         print(f"Warning: Could not create WCS for shift analysis: {e}")
         return
@@ -65,16 +66,18 @@ def generate_shift_report(results, ref_catalog_file, header, tolerance_arcsec, o
     report_lines.append("| Reference ID | Detected ID | dRA (arcsec) | dDec (arcsec) | dX (pixels) | dY (pixels) |")
     report_lines.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
 
+    # v5.29: offsets of all matched stars in one call (was two SkyCoord objects per star)
+    hit = [i for i in range(len(ref_stars)) if d2d[i].arcsec <= tolerance_arcsec]
+    off = {}
+    if hit:
+        c_ref = SkyCoord(ra=[ref_stars[i]['ra_deg'] for i in hit] * u.deg, dec=[ref_stars[i]['dec_deg'] for i in hit] * u.deg)
+        c_det = SkyCoord(ra=[det_valid[idx[i]]['ra'] for i in hit] * u.deg, dec=[det_valid[idx[i]]['dec'] for i in hit] * u.deg)
+        dra_a, ddec_a = c_ref.spherical_offsets_to(c_det)
+        off = {i: (float(a), float(b)) for i, a, b in zip(hit, dra_a.arcsec, ddec_a.arcsec)}
     for i, ref in enumerate(ref_stars):
-        if d2d[i].arcsec <= tolerance_arcsec:
+        if i in off:
             det = det_valid[idx[i]]
-            
-            c_ref = SkyCoord(ra=ref['ra_deg']*u.deg, dec=ref['dec_deg']*u.deg)
-            c_det = SkyCoord(ra=det['ra']*u.deg, dec=det['dec']*u.deg)
-            
-            dra, ddec = c_ref.spherical_offsets_to(c_det)
-            dra_arcsec = dra.arcsec
-            ddec_arcsec = ddec.arcsec
+            dra_arcsec, ddec_arcsec = off[i]
             
             dx = det['x'] - ref['pixel_x']
             dy = det['y'] - ref['pixel_y']

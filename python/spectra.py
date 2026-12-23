@@ -232,7 +232,7 @@ def trace_offset(trace, s):
 
 
 def extract_weighted(st, s, t, offs, half=20, block=50):
-    """v5.17: profile-weighted extraction. The spectra are wider than the gate (MWT: core sigma ~3 px with broad,
+    """v5.17: profile-weighted extraction (in the spirit of Horne, K. 1986, PASP 98, 609). The spectra are wider than the gate (MWT: core sigma ~3 px with broad,
     asymmetric wings; +-6 px hold only ~70 % of the light). Sky per column = median of half+6..half+30 px on
     both sides; the profile of the star itself (median over blocks of `block` columns, >= 0, normalised within
     +-half px) weights the pixels: flux = sum(P (D - sky)) / sum(P^2) - the full signal within +-half px with

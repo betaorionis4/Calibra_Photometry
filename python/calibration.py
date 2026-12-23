@@ -132,7 +132,7 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
         return (_local(substitute=True) or []) if not prefer_off else []      # 6
     _online.set_timeout()
     
-    v = Vizier(columns=['*', '_RAJ2000', '_DEJ2000'], row_limit=-1)
+    v = Vizier(columns=['*', '_RAJ2000', '_DEJ2000'], row_limit=-1, timeout=_online.TIMEOUT)
     coord = SkyCoord(ra=ra_deg, dec=dec_deg, unit=(u.deg, u.deg), frame='icrs')
     
     try:
@@ -244,10 +244,10 @@ def fetch_online_catalog(ra_deg, dec_deg, radius_arcmin=15, catalog_name="ATLAS"
                         if 'recno' in cols:
                             cat_id = f"APASS {row['recno']}"
                         else:
-                            try:
-                                c_coord = SkyCoord(ra=ra*u.deg, dec=dec*u.deg)
-                                ra_str = c_coord.ra.to_string(unit='hour', sep='', precision=2, pad=True)
-                                dec_str = c_coord.dec.to_string(unit='degree', sep='', precision=1, pad=True, alwayssign=True).replace(' ', '')
+                            try:                # v5.29: same text without a SkyCoord per row
+                                from python.star_detection import format_hms as _fh, format_dms as _fd
+                                ra_str = _fh(ra).replace('h', '').replace('m', '').rstrip('s')
+                                dec_str = _fd(dec).replace('d', '').replace('m', '').rstrip('s')
                                 cat_id = f"APASS J{ra_str}{dec_str}"
                             except Exception:
                                 cat_id = f"APASS_{len(ref_stars)}"
@@ -343,7 +343,8 @@ def band_mag(star, band):
 
 
 def gaia_to_vb(G, bp, rp):
-    """Johnson V, B from Gaia G, BP, RP (Gaia DR3 documentation polynomials)."""
+    """Johnson V, B from Gaia G, BP, RP. V: Riello et al. 2021, A&A 649, A3, Table C2 (G - V polynomial).
+    B: no published source is recorded for this polynomial (see docs/references.md)."""
     if any(x is None or np.isnan(x) for x in (G, bp, rp)):
         return np.nan, np.nan
     c = bp - rp
@@ -355,6 +356,7 @@ def stars_from_local_rows(rows, catalog_name):
     """v4.26: convert raw rows of a local catalogue copy (python.local_catalogs.query)
     into Calibra's reference-star dicts - same conversions as for VizieR results."""
     from python import local_catalogs as lc
+    from python.star_detection import format_hms as _fmt_hms, format_dms as _fmt_dms
     cat = lc.normalize_name(catalog_name)
     out = []
     for row in rows:
@@ -399,11 +401,10 @@ def stars_from_local_rows(rows, catalog_name):
         if ident:
             cat_id = f"{prefix} {ident}".strip()
         else:
-            try:
-                c_coord = SkyCoord(ra=ra * u.deg, dec=dec * u.deg)
+            try:                    # v5.29: same text as astropy's to_string(sep=''), without a SkyCoord per row
                 cat_id = (f"{prefix or 'J'} J" if prefix else "J") + \
-                    c_coord.ra.to_string(unit='hour', sep='', precision=2, pad=True) + \
-                    c_coord.dec.to_string(unit='degree', sep='', precision=1, pad=True, alwayssign=True)
+                    _fmt_hms(ra).replace('h', '').replace('m', '').rstrip('s') + \
+                    _fmt_dms(dec).replace('d', '').replace('m', '').rstrip('s')
             except Exception:
                 cat_id = f"{prefix}_{len(out)}"
         out.append({'id': f"online_{len(out)}", 'cat_id': cat_id, 'ra_deg': ra, 'dec_deg': dec,
@@ -455,7 +456,7 @@ def cross_match_with_gaia(ref_stars, ra_deg, dec_deg, radius_arcmin, verbose=Tru
             if verbose:
                 print(f"Querying GAIA DR3 for cross-matching near RA={ra_deg:.4f}, Dec={dec_deg:.4f}...")
             _online.set_timeout()
-            v = Vizier(columns=['Source', '_RAJ2000', '_DEJ2000'], row_limit=-1)
+            v = Vizier(columns=['Source', '_RAJ2000', '_DEJ2000'], row_limit=-1, timeout=_online.TIMEOUT)
             coord = SkyCoord(ra=ra_deg, dec=dec_deg, unit=(u.deg, u.deg), frame='icrs')
             try:
                 result = v.query_region(coord, radius=(radius_arcmin * 1.1) * u.arcmin, catalog="I/355")
@@ -484,6 +485,9 @@ def cross_match_with_gaia(ref_stars, ra_deg, dec_deg, radius_arcmin, verbose=Tru
     except Exception as e:
         print(f"Error cross-matching with Gaia: {e}")
 
+_AUID_CACHE = {}
+
+
 def cross_match_with_local_auids(ref_stars, local_csv_path=None, verbose=True):
     local_csv_path = local_csv_path or paths.REFERENCE_STARS_FILE
     if not ref_stars:
@@ -497,11 +501,17 @@ def cross_match_with_local_auids(ref_stars, local_csv_path=None, verbose=True):
         from astropy.coordinates import SkyCoord
         import astropy.units as u
         
-        local_stars = read_reference_catalog(local_csv_path)
+        # v5.29: the AUID file and its coordinates are read once per file version (were read per frame)
+        st_ = os.stat(local_csv_path)
+        key_ = (local_csv_path, st_.st_size, st_.st_mtime_ns)
+        if _AUID_CACHE.get('key') != key_:
+            ls_ = read_reference_catalog(local_csv_path)
+            _AUID_CACHE.update(key=key_, stars=ls_, coords=SkyCoord(
+                ra=[s['ra_deg'] for s in ls_], dec=[s['dec_deg'] for s in ls_], unit=u.deg) if ls_ else None)
+        local_stars, local_coords = _AUID_CACHE['stars'], _AUID_CACHE['coords']
         if not local_stars:
             return
-            
-        local_coords = SkyCoord(ra=[s['ra_deg'] for s in local_stars], dec=[s['dec_deg'] for s in local_stars], unit=u.deg)
+
         star_coords = SkyCoord(ra=[s['ra_deg'] for s in ref_stars], dec=[s['dec_deg'] for s in ref_stars], unit=u.deg)
         
         idx, d2d, _ = star_coords.match_to_catalog_sky(local_coords)
@@ -568,7 +578,7 @@ def save_to_cache(ref_stars, ra, dec, radius, catalog_name, cache_dir=None, verb
     cache_file = os.path.join(cache_dir, f"{catalog_name}_{ra:.3f}_{dec:.3f}_{float(radius):.1f}.csv")
     fieldnames = ['id', 'cat_id', 'gaia_id', 'auid', 'vsx_name', 'ra_deg', 'dec_deg', 'V_mag', 'B_mag', 'raw_g', 'raw_r', 'raw_G', 'raw_BP', 'raw_RP',
                   'U_mag', 'R_mag', 'I_mag']   # v5.3
-    with open(cache_file, 'w', newline='') as f:
+    with paths.atomic_open(cache_file, 'w', newline='') as f:      # v5.29: atomic (read back as complete)
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         for s in ref_stars:
@@ -686,7 +696,7 @@ def fetch_vsx_catalog(ra_deg, dec_deg, radius_arcmin=15, verbose=True):
         return []
     _online.set_timeout()
     
-    v = Vizier(catalog="B/vsx/vsx", columns=['OID', 'Name', '_RAJ2000', '_DEJ2000', 'Type', 'max', 'min', 'f_min', 'Period'], row_limit=-1)
+    v = Vizier(catalog="B/vsx/vsx", columns=['OID', 'Name', '_RAJ2000', '_DEJ2000', 'Type', 'max', 'min', 'f_min', 'Period'], row_limit=-1, timeout=_online.TIMEOUT)
     coord = SkyCoord(ra=ra_deg, dec=dec_deg, unit=(u.deg, u.deg), frame='icrs')
     
     try:
@@ -885,7 +895,7 @@ def get_vsx_stars(ra_deg, dec_deg, radius_arcmin=15, cache_dir=None, verbose=Tru
             return g if g is not None else []
     
     if vsx_stars:
-        with open(cache_file, 'w', newline='', encoding='utf-8') as f:
+        with paths.atomic_open(cache_file, 'w', newline='', encoding='utf-8') as f:     # v5.29: atomic
             fieldnames = ['id', 'ra_deg', 'dec_deg', 'Type', 'max', 'min', 'Period']
             writer = csv.DictWriter(f, fieldnames=fieldnames)
             writer.writeheader()
@@ -942,6 +952,17 @@ def mark_variable_stars(star_list, center_ra, center_dec, radius_arcmin, verbose
     return star_list
 
 
+_LAST_REF = {}      # v5.29: reference stars of the last match_and_calibrate call (see last_ref_stars)
+
+
+def last_ref_stars(ref_catalog_file, center_ra, center_dec, radius_arcmin):
+    """v5.29: the reference stars match_and_calibrate loaded for this catalogue / centre / radius, or None
+    - the pipeline's shift analysis reuses them (it loaded and VSX-marked them a second time per frame)."""
+    if _LAST_REF.get('key') == (ref_catalog_file, center_ra, center_dec, radius_arcmin):
+        return _LAST_REF.get('stars')
+    return None
+
+
 def match_and_calibrate(results, ref_catalog_file, filter_name, tolerance_arcsec=2.0, 
                         default_zp=23.399, run_new_calibration=True, output_report=None,
                         center_ra=None, center_dec=None, snr_threshold=10.0,
@@ -959,7 +980,9 @@ def match_and_calibrate(results, ref_catalog_file, filter_name, tolerance_arcsec
     Catalogues: ATLAS-RefCat2 (Tonry et al. 2018, ApJ 867, 105), APASS DR9/DR10 (Henden et al.
     2016, VizieR II/336), Gaia DR3 (Vallenari et al. 2023, I/355), Landolt / Stetson standards
     (Landolt 1992 AJ 104, 340; Stetson 2000, PASP 112, 925), AAVSO VSP sequences.
-    Returns (zero_point, zp_error) - (nan, nan) if no zero point could be determined."""
+    Returns (zero_point, zp_error) - (nan, nan) if no zero point could be determined; None when the
+    default zero point is applied instead (run_new_calibration False, no catalogue stars or no usable
+    matches) - the magnitudes in `results` then use default_zp. Callers use `res[0] if res else default`."""
     print("\n=================================================================")
     print("--- 4. Zero Point Calibration ---")
     print("=================================================================\n")
@@ -983,6 +1006,9 @@ def match_and_calibrate(results, ref_catalog_file, filter_name, tolerance_arcsec
                 rs['mag_calibrated_err'] = np.nan
         return
     ref_stars = get_ref_stars(ref_catalog_file, center_ra, center_dec, radius_arcmin=radius_arcmin, verbose=print_to_console)
+    _LAST_REF.clear()
+    if ref_stars:
+        _LAST_REF.update(key=(ref_catalog_file, center_ra, center_dec, radius_arcmin), stars=ref_stars)
 
     if not ref_stars:
         print(f"WARNING: No reference stars loaded. Applying default Zero Point: {default_zp:.3f}")
@@ -997,7 +1023,9 @@ def match_and_calibrate(results, ref_catalog_file, filter_name, tolerance_arcsec
         
     # Exclude variable stars
     if center_ra is not None and center_dec is not None:
-        mark_variable_stars(ref_stars, center_ra, center_dec, radius_arcmin, verbose=print_to_console)
+        # v5.29: get_ref_stars has already marked catalogue stars (same VSX cross-match) - not done twice
+        if not all('is_variable' in s for s in ref_stars):
+            mark_variable_stars(ref_stars, center_ra, center_dec, radius_arcmin, verbose=print_to_console)
         mark_variable_stars(results, center_ra, center_dec, radius_arcmin, verbose=False)
     else:
         for s in ref_stars: s['is_variable'] = False
@@ -1109,16 +1137,17 @@ def match_and_calibrate(results, ref_catalog_file, filter_name, tolerance_arcsec
     zps = []
     matched_ref_stars = [valid_ref_stars[i] for i in idx[match_mask]]
     
+    # v5.29: coordinate texts of all matched stars in one call (was a SkyCoord per star)
+    coord_strs = SkyCoord(ra=[r_['ra_deg'] for r_ in matched_ref_stars] * u.deg,
+                          dec=[r_['dec_deg'] for r_ in matched_ref_stars] * u.deg).to_string(
+        'hmsdms', sep=':', precision=2) if matched_ref_stars else []
     for i, det_rs in enumerate(matched_det):
         mag_inst = det_rs['mag_inst']
         ref_star = matched_ref_stars[i]
         mag_ref = ref_star[mag_key]
         zp = mag_ref - mag_inst
         zps.append(zp)
-        
-        # Format Coordinates
-        c = SkyCoord(ra=ref_star['ra_deg']*u.deg, dec=ref_star['dec_deg']*u.deg)
-        coord_str = c.to_string('hmsdms', sep=':', precision=2)
+        coord_str = coord_strs[i]
         
         v_mag = ref_star.get('V_mag', np.nan)
         b_mag = ref_star.get('B_mag', np.nan)
@@ -1251,7 +1280,7 @@ def resolve_auid(auid, target_hint=None, verbose=True):
         # 2. Fallback: Try VizieR VSX catalog directly by Name
         if verbose: print("  Falling back to VizieR VSX name search...")
         from astroquery.vizier import Vizier
-        v = Vizier(columns=['OID', 'Name', '_RAJ2000', '_DEJ2000'], row_limit=1)
+        v = Vizier(columns=['OID', 'Name', '_RAJ2000', '_DEJ2000'], row_limit=1, timeout=_online.TIMEOUT)
         try:
             if not _online.available('vizier'):
                 return None
@@ -1410,11 +1439,3 @@ def fetch_aavso_chart_stars(target_name, fov_arcmin=60.0, verbose=True):
     
     return []
 
-if __name__ == '__main__':
-    # Test the parser
-    test_file = r'c:\Astro\StarID\photometry_refstars\reference_stars.csv'
-    print(f"Testing parsing of: {test_file}")
-    stars = read_reference_catalog(test_file)
-    print(f"Successfully loaded {len(stars)} reference stars:")
-    for s in stars[:10]:
-        print(f"ID: {s['id']}, RA: {s['ra_deg']:.4f}, Dec: {s['dec_deg']:.4f}, V: {s['V_mag']:.3f}, B: {s['B_mag']:.3f}")

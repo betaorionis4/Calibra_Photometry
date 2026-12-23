@@ -4,6 +4,97 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.29] — 2026-12-23 — GUI, threads, clean-up, speed and references (second code review, sections 2–6; third code review)
+
+Changed files: `gui.py`, `calibra.py`, `python/aavso_data.py`, `python/aavso_tab.py`, `python/apass_dr10.py`, `python/aavso_sequences.py`, `python/aperture_phot.py`, `python/calibration.py`, `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/color_calibration.py`, `python/data_mining.py`, `python/diff_photometry.py`, `python/faint_target.py`, `python/fastphot.py`, `python/field_variables.py`, `python/fits_viewer.py`, `python/globular_fit.py`, `python/gui_utils.py`, `python/instruments.py`, `python/lc_autofill.py`, `python/local_catalogs.py`, `python/master_frames.py`, `python/multiframe.py`, `python/neighbours.py`, `python/nina_export.py`, `python/noise.py`, `python/online.py`, `python/paths.py`, `python/period_analysis.py`, `python/planner.py`, `python/planner_tab.py`, `python/plate_solve.py`, `python/psf_fitting.py`, `python/psf_phot.py`, `python/shift_analysis.py`, `python/spectra.py`, `python/spectra_field.py`, `python/spectrum_window.py`, `python/star_detection.py`, `python/time_series.py`, `python/transforms.py`, `python/two_band.py`, `python/version.py`, `tests/test_calibra.py`, `tests/test_v529.py` (156 pass), `docs/references.md`, `docs/user_manual.md`, `README.md`.
+
+### GUI (section 2)
+- Differential Photometry: any failure of the name look-up falls back to the local catalogues (before only NameResolveError).
+- Pipeline settings: the "Run Star Detection" and "Display Matplotlib Plots" check boxes are gone (they had no effect); `psf_fitting` no longer calls `plt.show()`.
+- Period Analysis: results of an older light curve are dropped when a new one has been loaded meanwhile; invalid numbers in the entries no longer raise errors (`_pa_int`).
+- FITS viewer: profile fit of a star with NaN pixels (only finite pixels are fitted).
+- Cluster CMD: decimal commas in all number fields.
+- Colour coefficients: `color_coefficients.json` is used if it is newer than the instrument setup.
+- Data Mining: "cancelled - nothing saved" after a cancel.
+- Light Curves: the observer name goes into the CSV header (`observer`, `obscode`).
+
+### Threads and risks (section 3)
+- Light Curves, pipeline, faint target and Cluster CMD read all GUI values in the main thread before the worker starts (snapshots: filter keywords, neighbour options, forced-photometry settings, catalogue radius).
+- The VSX status line shows the right position (late-binding lambda).
+- "Combine selected" in faint-target mode measures missing frames in a worker thread.
+- Calibration: a second click while a batch is running is refused.
+- Master frames: changing the calibration settings while frames are being calibrated no longer raises KeyError (caches replaced, not cleared).
+- FITS viewer: the background threads no longer use the WCS object or Tk.
+- Atomic writes: session file, planner priority list; `write_json_atomic` uses a unique temporary file per thread.
+- Cloud-only OneDrive files are not opened by the master-frame scan, the File Manager header view or the automatic catalogue radius.
+- `cluster_cmd.frame_exptime` closes the FITS file.
+
+### Clean-up (section 4)
+- Removed: unused parameters (`coeff_color`, `filter_name`, `observer_name` of the time-series functions; `get_hjd(time_str)`; `read_noise/dark_current/exptime` of `perform_aperture_photometry`; `amplitude_spectrum(e)`; `write_combined_csv(mag_cal)`; `find_hb(v_bright)`; `_rgb_offsets(E_start, it)`; `stored_aavso_sequence(cat_name)`; `do_save(quiet)`; SelectableLabel padx/pady), unused config keys (`calibration_settings`, `flat_already_bias_subtracted` in the pipeline config), `_NEEDS`, `failed_msg`, `ref_markers`, `spectra_field.profile`, unreachable branches in the Period Analysis refit, an always-true `elif`, re-imports, a wrapper function, the second VSX cross-match in Data Mining, the second gain check in the pipeline, the duplicated Stetson URL.
+- The FITS viewer computes its zero point in one place (`_zp_sets`); the `_location.peak` function attribute became a return dictionary; `checked_iids()` everywhere.
+
+### Speed (section 5) - identical results unless noted
+- Local catalogue rows: column look-up once per file layout, names without a SkyCoord per row, AUID file read once: 0.59 → 0.06 s for 1485 rows.
+- Aperture sums with `do_photometry` instead of `aperture_photometry` (Light Curves, faint target, Data Mining): 0.68 → 0.013 ms per call.
+- Neighbour PSF: new option "fast PSF" (central 2048 × 2048 px, 25 stars, oversampling 2): 12.2 → 3.6 s per frame; fluxes change slightly, therefore off by default.
+- Cluster CMD: the fit runs in the background (on copies of the star data); edits during a fit discard the older result.
+- AAVSO Data: HJD computed once per position (20 000 rows: 2.0 → 0.002 s on a redraw); one redraw at start instead of three.
+- Data Mining: windowed centroid with separable weights and vectorised sums: 0.39 → 0.27 ms per star (differences ≤ 1e-12 px).
+- Differential Photometry: the accuracy pop-out copies the plot instead of running the analysis again.
+- Spectra "All stars": only the deblended main order per star: 2.4× faster.
+- Two-band transformation: partner search by binary search: 3.4× faster.
+- Master flats: normalised once per flat (not per frame).
+- Local catalogues near the pole: only the RA tiles of the field (0.3° at Dec 89.5°: 74 instead of 360 tiles).
+- Shift analysis and calibration report: one SkyCoord for all stars.
+
+### Fixed after the third review (before the commit)
+- Two-band AAVSO reports with ONE comparison star wrote CMAG = KMAG = na (since 5.28): `two_band.solve` now keeps `comp_inst` / `check_inst` (new test).
+- Cluster CMD: an early return (e.g. empty "fixed E(B-V)") no longer lets an older fit overwrite the message.
+- Light Curves: an invalid latitude no longer leaves the busy flag set ("still in progress" until restart).
+- Differential Photometry: the accuracy pop-out no longer leaves a figure in pyplot per opening.
+- "Load Last Coefficients": compares with the date of the setup's coefficients (the setup file is rewritten by every session save).
+
+### Comments and references (section 6)
+- `docs/references.md`: corrected (Honeycutt, Bevington/Numerical Recipes now cited in the code), added Press & Rybicki 1989, Baluev 2008, Horne 1986, Howell ch. 4, Berry & Burnell, Cantat-Gaudin 2020, Hunt & Reffert 2023, Harris 2010, Lindegren 2018, Pecaut & Mamajek 2013, Bressan 2012, Salaris 1993, the Astronomical Almanac; a list of values without a published source (B polynomial of `gaia_to_vb`).
+- Docstrings: FITS viewer (no more "StarID", references), `match_and_calibrate` return values, `combine_processed` tuples, planner Moon accuracy (geocentric), diff_photometry (local copies first).
+- In-app texts: About (all tools), Help ("Markdown"), Light Curves (all bands), pipeline (flexible aperture factor), Data Mining (10″).
+
+
+### Third code review (code_review_2026-12-23.md), done inside 5.29
+
+**Results (planned as 5.30)**
+- Light Curves: an import that finds no star clears the old rows and the check-star index; a fixed-position measurement uses the band and catalogue of the run (a multiband run had reset them); the neighbour radius handles RA 0/360; the AAVSO cross-match uses the circular-mean centre and a radius covering all stars; the CSV header lists the calibration files of the run.
+- Globular-cluster fit: with E(B-V) and [Fe/H] both given, both are kept (mode "both"; E(B-V) was refitted).
+- Cluster CMD: the stack counter of a frame no longer wraps (int32); a Cantat-Gaudin 2020 member file loaded from disk gets the Gaia DR2 parallax zero point (it got DR3); the fit cache key includes the magnitude band.
+- FITS cubes: Light Curves, faint target, star detection and shift analysis use the 2-D part of the WCS (every star of a cube failed).
+- Light Curves: the FWHM cache key includes the calibration state and the stars (the flexible aperture depended on the run order); the header cache keeps DATE_OBS and the alternative site keys (a cached rerun could give JD instead of HJD).
+- Transformations: standards matched one-to-one (a close pair got the same measurement).
+- GCVS: a "min" smaller than "max" is read as an amplitude (6.7 % of the SAAF list); stars in several GCVS files are listed once (planner, viewer markers); 'V0533 Cas' = 'V533 Cas' (stored AAVSO sequences under the old name are still found).
+- NINA plan: the exposure is computed for every filter, the shortest is used (V,L saturated in L); the "ZP V" field is a magnitude (label fixed; a flux is converted instead of crashing).
+- Planner: a manual start before noon belongs to the night of the date; "Add to Priority List" works again (AttributeError); RA "01:60.0" is written as "02:00.0".
+- Online: VizieR gets the 20 s timeout (it kept 60 s), the Sesame timeout is no longer raised from 10 to 20 s.
+- Local catalogues: duplicate removal treats RA 0 and 360 as the same.
+
+**GUI, threads and files (planned as 5.31)**
+- Data Mining: a cancel after phase 3 says that the results were saved.
+- Period Analysis: period limits 0 or negative are refused (ZeroDivisionError), decimal commas and "d" accepted, the refit catches invalid limits.
+- Combine/regroup is refused while a fixed-position measurement runs (its result replaced the newer groups).
+- Worker threads no longer read Tk variables (master library) or index the file list after a slow look-up (plate solving); the Field Variables worker hands its results to the main thread.
+- Cloud-only OneDrive files are not opened by: the VSX list, the instrument check after loading, the master list (NCOMBINE, now cached), the master scan, the Cluster CMD frame list (read at Measure), the AAVSO Data session restore.
+- Pipeline: image data from the first HDU with data (cubes: first plane); a text AIRMASS works, a missing one is written as empty (was 1.0000); shift analysis message.
+- Cluster CMD: a typo in Detection (sigma) shows a message; r_max "4,5" accepted; overtaken fits stop early; the fit cache keeps 32 fits; the measure worker uses a snapshot of the bands.
+- Period Analysis: `harmonic_family` with equal frequencies no longer raises.
+- Spectrum window: results of an overtaken extraction are dropped; one field model at a time.
+- AAVSO Data: session restore resolves the name in a worker; quoted column names recognised.
+- Atomic writes (temporary file + replace): catalogue and VSX caches, masters, calibrated frames, color_coefficients.json, cluster caches, table index, AAVSO sequences, star history, instrument setups (new helper `paths.atomic_open`).
+
+**Clean-up, speed, references (planned as 5.32)**
+- Removed: `stack_detect(log)`, `calibrate(log)`, `plot_gc(meta)`, `save_aavso_report(check_mag)` and `kmag_ref` (KMAG is the measured check magnitude of each row), `display_plots` (gui → calibra → psf_fitting), `build_epsf(log)`, `_find_for_flat(results)`, `run_differential_photometry(Tb_bv_err)`, `globular_fit.at(E_)`, the `__main__` test block of calibration.py, `online.status`, `lc_autofill.is_offline` (uses `paths.is_cloud_only`), the unused 'validation' column alias, `vars_dict['cmd_refresh']`, the Data Mining `catalog_match` flag, unused `vtype`, local re-imports, the repeated `sys.path.insert`; `checked_iids()` in the last two places; 3.26156 → `LY_PER_PC`.
+- Speed: File Manager refreshed once per burst during batch calibration / plate solving (was rebuilt per file); VSX list queries a field once; Data Mining reads the image size from the header; viewer VSX/AAVSO markers in one WCS call (1 s → ms for 3000 variables); planner cluster variables vectorised; Light Curves rerun from the session cache locks the stars at the cached centroid (3 frames: 0 instead of 3 frames read again, identical results); pipeline shift analysis reuses the reference stars of the calibration step and stars are VSX-marked once; Cluster CMD robust fit computes only the peak per E(B-V) (2.65 → 1.45 s, identical), isochrone age with the tree queries done once (0.93 → 0.23 s, identical); local catalogue lines split without csv when they have no quotes (1.5×, 1.34 million lines compared: identical).
+- References and texts: master_frames (Howell; Berry & Burnell), psf_phot (Stetson 1987), two_band (AAVSO guide), YBC (Chen et al. 2019), globular fit (Buonanno et al. 1998, Sarajedini 1994 - marked "to be checked"); time_series module docstring; Data Mining (what Sokolovsky 2017 is cited for); `amplitude_spectrum`, plate_solve, FITS viewer Cluster CMD tab and cluster_cmd work-flow docstrings; Gaia zero-point text (DR2/DR3); help texts (local or online catalogues, Stetson, "Load Last Coefficients"); O-C T0 in short forms (HJD−2450000, HJD−2400000); diff_photometry without the Python-tutorial comments.
+
+---
+
 ## [5.28] — 2026-12-22 — Result bugs from the second code review
 
 Changed files: `gui.py`, `python/faint_target.py`, `python/time_series.py`, `python/calibration.py`, `python/plate_solve.py`, `python/planner.py`, `python/planner_tab.py`, `python/cluster_cmd.py`, `python/cluster_tab.py`, `python/globular_fit.py`, `python/aavso_tab.py`, `python/aavso_sequences.py`, `python/color_calibration.py`, `python/fits_viewer.py`, `python/data_mining.py`, `python/spectrum_window.py`, `python/version.py`, `tests/test_calibra.py` (9 new tests, 152 pass), `docs/user_manual.md`, `README.md`.

@@ -59,6 +59,10 @@ switched on the frame is calibrated in memory (masters are loaded once and kept)
 no calibrated files are written. Frames that were already calibrated (Calibra
 'cal_' files, BIASFILE/FLATFILE/CALSTAT keywords, HISTORY entries of calibration
 software) are left unchanged.
+
+References (v5.29): Howell, S. B., Handbook of CCD Astronomy, 2nd ed. (2006), ch. 4 (bias, dark, flat
+calibration and flat normalisation); Berry, R. & Burnell, J., The Handbook of Astronomical Image
+Processing, 2nd ed. (2005) (master frames, median / sigma-clipped combination).
 """
 import datetime as _dt
 import hashlib
@@ -86,7 +90,24 @@ _STATE = {'loaded': False, 'on_the_fly': False, 'folder': '', 'mode': 'auto',
           'library': ''}
 
 
+def _write_fits_atomic(hdu, path):
+    """v5.29: masters and calibrated frames are written to a temporary file and then renamed - an
+    interrupted write left a truncated FITS file that was later found and used (or failed to open)."""
+    import threading
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        hdu.writeto(tmp, overwrite=True)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
 # ------------------------------------------------------------------ configuration
+
 def _load():
     if _STATE['loaded']:
         return
@@ -248,8 +269,10 @@ def _filter_from_name(path):
     return ''
 
 
-def scan_folder(folder, max_depth=3, force_type=None, log=None):
+def scan_folder(folder, max_depth=3, force_type=None, log=None, masters_only=False):
     """Calibration frames (and existing masters) below folder.
+    masters_only (v5.29, master list): cloud-only OneDrive files are not opened unless their name looks
+    like a master (reading the header of every raw frame downloaded the whole folder).
     force_type ('BIAS', 'FLAT', 'DARK'): v4.29 - every FITS file in the folder is a frame of that
     type, whatever its name; files whose header names another type (e.g. a light frame) are used
     as well, with a warning (v4.33: the folder chosen by the user decides). Masters and Calibra 'cal_' files are recognised as before."""
@@ -264,6 +287,9 @@ def scan_folder(folder, max_depth=3, force_type=None, log=None):
                 continue
             p = os.path.join(dp, f)
             try:
+                if masters_only and 'master' not in f.lower() and _file_key(p) not in _MASTER_SCAN \
+                        and paths.is_cloud_only(p):
+                    continue                # v5.29: see masters_only
                 fi = _frame_info_cached(p)
             except Exception as e:
                 (log or print)(f"  (skipped {f}: {e})")
@@ -429,7 +455,7 @@ def _write_master(path, data, key, frames, method, extra=None, calhash=None):
         h[k] = v
     for f in sorted(frames, key=lambda x: x['path'])[:200]:
         h.add_history(os.path.basename(f['path'])[:70])
-    fits.PrimaryHDU(data=np.asarray(data, np.float32), header=h).writeto(path, overwrite=True)
+    _write_fits_atomic(fits.PrimaryHDU(data=np.asarray(data, np.float32), header=h), path)
 
 
 def _sources(folder=None, bias_folder=None, flat_folder=None, dark_folder=None):
@@ -521,7 +547,7 @@ def build_masters(folder=None, method='sigma', sigma=3.0, min_frames=3, progress
             continue
         sub_path = None
         if typ == 'FLAT':
-            sub_path = _find_for_flat(key, fr, built, results)
+            sub_path = _find_for_flat(key, fr, built)
         h = _input_hash(fr)
         if sub_path:                  # flats depend on the subtracted master as well
             try:
@@ -583,7 +609,7 @@ def build_masters(folder=None, method='sigma', sigma=3.0, min_frames=3, progress
     return results
 
 
-def _find_for_flat(flat_key, flats, built, results):
+def _find_for_flat(flat_key, flats, built):          # v5.29: unused results parameter removed
     """Master flat-dark (or dark) with the flats' exposure, else master bias - matching size/bin/gain/offset."""
     shape, xb, yb, gain, off = flat_key[1:6]
     exp = float(np.median([f['exptime'] for f in flats]))
@@ -649,6 +675,8 @@ def _scan_masters_only(folder, max_depth):
             try:
                 st = os.stat(p)
                 key = (p, st.st_size, int(st.st_mtime))
+                if key not in _MASTER_SCAN and getattr(st, 'st_file_attributes', 0) & 0x441000:
+                    continue            # v5.29: cloud-only OneDrive file - not read (would download it)
                 if key not in _MASTER_SCAN:
                     _MASTER_SCAN[key] = frame_info(p)
                 out.append(_MASTER_SCAN[key])
@@ -664,7 +692,7 @@ def find_masters(folder=None, *more, library=None):
     infos = []
     for d in (folder,) + more:
         if d and os.path.isdir(d):
-            infos += scan_folder(d)
+            infos += scan_folder(d, masters_only=True)
     if library and os.path.isdir(library):
         infos += _scan_masters_only(library, LIBRARY_DEPTH)
     for fi in infos:
@@ -813,6 +841,7 @@ class Calibrator:
 
     def __init__(self, max_cached=8):
         self.cache = {}
+        self.fnorm = {}
         self.hdr = {}
         self.max_cached = max_cached
         self.masters = None
@@ -820,24 +849,56 @@ class Calibrator:
 
     def _is_calibra_flat(self, path):
         """Calibra's own master flats are bias-corrected and normalised (FLATNORM)."""
-        if path not in self.hdr:
+        hdr = self.hdr                  # v5.29: local reference (see reset)
+        if path not in hdr:
             try:
                 h = fits.getheader(path)
-                self.hdr[path] = bool(h.get('FLATNORM', False)) or str(h.get('CREATOR', '')) == 'Calibra'
+                hdr[path] = bool(h.get('FLATNORM', False)) or str(h.get('CREATOR', '')) == 'Calibra'
             except Exception:
-                self.hdr[path] = False
-        return self.hdr[path]
+                hdr[path] = False
+        return hdr[path]
 
     def reset(self):
-        self.hdr.clear()
-        self.cache.clear()
+        # v5.29: new objects instead of clear() - a worker in the middle of _load()/library() keeps the
+        # old ones and finishes; it no longer gets a KeyError or None when the settings change meanwhile
+        self.hdr = {}
+        self.cache = {}
+        self.fnorm = {}
         self.masters = None
-        self.warned.clear()
+        self.warned = set()
+
+    def _flat_norm(self, flat_p, bias_p):
+        """Normalised master flat (median 1, bad pixels 1). v5.29: kept per flat, bias and setting (was
+        computed again for every frame, 0.1 s)."""
+        fnorm = self.fnorm
+        key = (flat_p, bias_p, bool(_STATE['flat_already_sub']))
+        Fn = fnorm.get(key)
+        if Fn is not None:
+            return Fn
+        F = self._load(flat_p)
+        if not _STATE['flat_already_sub'] and bias_p and not self._is_calibra_flat(flat_p) \
+                and float(np.median(F[::8, ::8])) > 1.1:
+            F = F - self._load(bias_p)        # flat from other software, not yet bias-subtracted
+        med = float(np.median(F[::4, ::4]))
+        Fn = F / med if med > 0 else F
+        Fn = np.where(np.isfinite(Fn) & (Fn > 0.05), Fn, 1.0)
+        if len(fnorm) >= 4:
+            try:
+                fnorm.pop(next(iter(fnorm)))
+            except (StopIteration, KeyError, RuntimeError):
+                pass
+        fnorm[key] = Fn
+        return Fn
 
     def _load(self, path, adu_scale=True):
-        if path not in self.cache:
-            if len(self.cache) >= self.max_cached:
-                self.cache.pop(next(iter(self.cache)))
+        cache = self.cache
+        d = cache.get(path)
+        if d is None:
+            if len(cache) >= self.max_cached:
+                try:
+                    cache.pop(next(iter(cache)))
+                except (StopIteration, KeyError, RuntimeError):
+                    pass
             d = fits.getdata(path).astype(np.float32)
             if d.ndim == 3:
                 d = d[0]
@@ -845,14 +906,16 @@ class Calibrator:
             if adu_scale and np.nanmax(d) <= 1.1 and 'FLAT' not in str(fits.getheader(path).get('IMAGETYP', '')).upper() \
                     and 'flat' not in os.path.basename(path).lower():
                 d = d * 65535.0
-            self.cache[path] = d
-        return self.cache[path]
+            cache[path] = d
+        return d
 
     def library(self):
-        if self.masters is None:
+        m = self.masters
+        if m is None:
             _load()
-            self.masters = find_masters(*all_folders(), library=library_folder()) if _STATE['mode'] == 'auto' else []
-        return self.masters
+            m = find_masters(*all_folders(), library=library_folder()) if _STATE['mode'] == 'auto' else []
+            self.masters = m
+        return m
 
     def choose(self, light):
         """(bias_path, dark (path, scaled, t_dark), flat_path, notes) for a frame_info dict."""
@@ -891,14 +954,8 @@ class Calibrator:
                 D = B + (D - B) * f
         else:
             D = self._load(bias_p)
-        F = self._load(flat_p)
-        if not _STATE['flat_already_sub'] and bias_p and not self._is_calibra_flat(flat_p) \
-                and float(np.median(F[::8, ::8])) > 1.1:
-            F = F - self._load(bias_p)        # flat from other software, not yet bias-subtracted
-        med = float(np.median(F[::4, ::4]))
-        Fn = F / med if med > 0 else F
-        Fn = np.where(np.isfinite(Fn) & (Fn > 0.05), Fn, 1.0)
-        cal = (raw - D) / Fn
+        cal = (raw - D) / self._flat_norm(flat_p, bias_p)
+
         sat = float(_STATE['sat_limit'] or 0)
         if sat > 0:
             m = raw >= sat
@@ -1081,5 +1138,5 @@ def calibrate_to_file(path, out_dir=None, overwrite=False):
     if _STATE['sat_limit']:
         header['SATURATE'] = (float(_STATE['sat_limit']), 'raw saturation level (kept in calibrated data)')
     os.makedirs(out_dir, exist_ok=True)
-    fits.PrimaryHDU(data=cal, header=header).writeto(out, overwrite=True)
+    _write_fits_atomic(fits.PrimaryHDU(data=cal, header=header), out)
     return out, "calibrated" + (" (" + "; ".join(info['notes']) + ")" if info['notes'] else "")

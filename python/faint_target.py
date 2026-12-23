@@ -71,7 +71,7 @@ def _read_frame(fpath):
     import warnings
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        wcs = WCS(header)
+        wcs = WCS(header).celestial          # v5.29: 2-D part (FITS cubes)
     return data, header, wcs
 
 
@@ -96,7 +96,7 @@ def _pix(wcs, ra, dec):
 
 def _forced_flux(data, x, y, r_ap, r_in, r_out, g_eff, sky_factor=1.0):
     """Aperture flux at a FIXED position (no centroiding). None if not fully on the image."""
-    from photutils.aperture import CircularAperture, CircularAnnulus, aperture_photometry
+    from photutils.aperture import CircularAperture, CircularAnnulus
     from python.noise import sky_stats, flux_variance
     ny, nx = data.shape
     if not (np.isfinite(x) and np.isfinite(y)):
@@ -105,7 +105,7 @@ def _forced_flux(data, x, y, r_ap, r_in, r_out, g_eff, sky_factor=1.0):
         return None
     ap = CircularAperture((x, y), r=r_ap)
     an = CircularAnnulus((x, y), r_in=r_in, r_out=r_out)
-    raw = float(aperture_photometry(data, ap, method='exact')['aperture_sum'][0])
+    raw = float(ap.do_photometry(data, method='exact')[0][0])     # v5.29: = aperture_photometry sum, no table
     sky_med, sky_std, n_sky = sky_stats(an.to_mask(method='center').get_values(data), sigma=3.0)
     if not n_sky:
         return None
@@ -126,7 +126,7 @@ def frame_fwhm(data, wcs, stars, box=15):
         for k, s in enumerate(stars):
             x, y = _pix(wcs, s['ra'], s['dec'])
             lst.append({'id': f"Ref_{k}", 'x': x + 1.0, 'y': y + 1.0})
-        f = refine_coordinates_psf(data, lst, box, 5.0, 60000, 0, display_plots=False)
+        f = refine_coordinates_psf(data, lst, box, 5.0, 60000, 0)
         return float(f) if f and np.isfinite(f) and f > 0 else None
     except Exception:
         return None
@@ -295,7 +295,7 @@ def measure_frames(fits_files, target, ensemble, check=None,
                                    (dx, dy), g_eff, log)
             lat = hdr.get('SITELAT', site_lat)
             lon = hdr.get('SITELONG', site_long)
-            hjd = get_hjd(None, target['ra'], target['dec'], hdr, lat, lon)
+            hjd = get_hjd(target['ra'], target['dec'], hdr, lat, lon)
             airmass = _header_airmass(hdr)       # v5.28: NaN if missing or < 1 (as in Light Curves)
             frames.append({'file': os.path.basename(f), 'path': f, 'jd': jd, 'hjd': hjd if hjd else jd,
                            'exptime': exptime, 'airmass': airmass, 'fwhm': fwhms.get(f, med_fwhm or np.nan),

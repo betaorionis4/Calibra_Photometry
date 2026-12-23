@@ -171,6 +171,8 @@ def combine(frames, tol_arcsec=MATCH_ARCSEC, peak_limit=None, clip=CLIP, sigma_f
         err_int = float(1.0 / np.sqrt(np.sum(w)))
         n = int(use.sum())
         if n >= 3:
+            # Birge ratio: internal error scaled by sqrt(chi2_red) if the scatter is larger (Bevington &
+            # Robinson 2003, ch. 4; Numerical Recipes 3rd ed., sec. 15.2)
             chi2 = float(np.sum(w * (m[use] - mu) ** 2) / (n - 1))
             err = err_int * max(1.0, np.sqrt(chi2))
         else:
@@ -184,7 +186,7 @@ def combine(frames, tol_arcsec=MATCH_ARCSEC, peak_limit=None, clip=CLIP, sigma_f
             'n_good': n_good}
 
 
-def write_combined_csv(path, stars, airmass, mag_cal=None):
+def write_combined_csv(path, stars, airmass):
     """Pipeline CSV format (columns used by Differential Photometry / colour fit) + n_frames etc."""
     from python.star_detection import format_hms, format_dms   # v5.24: no SkyCoord per star
     cols = ['id', 'raw_x', 'raw_y', 'refined_x', 'refined_y', 'ra_deg', 'dec_deg', 'ra_hms', 'dec_dms',

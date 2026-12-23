@@ -3,23 +3,34 @@ Colour-magnitude (Hertzsprung-Russell) diagrams of star clusters (v5.10).
 
 Workflow (see cluster_tab.py for the GUI):
   1. measure_frame   - all stars inside a circle (centre, radius in arcmin) of one plate-solved
-                       frame: detection (DAOStarFinder), aperture = factor x FWHM, local sky.
+                       frame: detection (DAOStarFinder, find_stars), aperture = factor x FWHM, local
+                       sky; or PSF photometry (_measure_psf, v5.13). Series of frames (v5.15):
+                       stack_detect finds the stars on the aligned stack, joint_positions (v5.19)
+                       merges the detections of all bands, the frames are measured at these
+                       positions (forced) and combine_equal adds the fluxes per exposure time.
   2. combine_band    - several frames of one band -> one instrumental magnitude per star
                        (offsets to the deepest frame, weighted mean).
   3. pair_bands      - stars measured in both bands (position match).
   4. calibrate       - standard magnitudes and colour from the reference catalogue stars in the
-                       field: X1 = b1 + Z1 + T1*C, X2 = b2 + Z2 + T2*C, C = X1 - X2
-                       (T1, T2 from the instrument setup, fitted in the field, or 0).
+                       field (match_catalogue): X1 = b1 + Z1 + T1*C, X2 = b2 + Z2 + T2*C, C = X1 - X2
+                       (T1, T2 from the instrument setup, fitted in the field, or 0); radial_check
+                       (v5.18) tests the zero point against the distance from the cluster centre.
   5. members         - cluster members from Hunt & Reffert 2023 (Gaia DR3) or Cantat-Gaudin
                        2020 (Gaia DR2) via VizieR (main server or mirrors), cached on disk;
-                       or a local member list (CSV).
-  6. selection       - cuts (magnitude, colour, error, radius, membership, flags).
+                       or a local member list (CSV); mark_members flags them.
+  6. selection       - cuts (magnitude, colour, error, radius, membership, flags), select / write_csv.
+  7. fits            - fit_main_sequence (reddening and true distance modulus from the main-sequence
+                       table, v5.13, or the PARSEC ZAMS, v5.14), parallax_distance (Gaia check), fit_age
+                       (PARSEC isochrones, v5.16); globular clusters: python/globular_fit.py (v5.19).
+                       plot / plot_fit draw the diagrams. (v5.29: steps 1, 4-7 completed.)
 """
 import csv
 import os
 import warnings
 
 import numpy as np
+
+from python import paths as _pth
 
 BAND_ORDER = ['U', 'B', 'V', 'R', 'I']
 # blue band, red band -> (T blue, T red, colour coefficient) names in instrument setups
@@ -266,7 +277,7 @@ def measure_frame(path, ra0, dec0, radius_arcmin, band_of=None, detect_sigma=5.0
         res_ = [{'id': f"S{k}", 'x': xs[k] + 1.0, 'y': ys[k] + 1.0} for k in range(len(xs))]
         with contextlib.redirect_stdout(io.StringIO()):
             perform_aperture_photometry(data, res_, rad, r_in, r_out, print_table=False, gain=gain,
-                                        exptime=exptime, header=hdr, stack_mode=stack_mode,
+                                        header=hdr, stack_mode=stack_mode,
                                         sky_noise_factor=sky_noise_factor)
         return res_
 
@@ -342,14 +353,16 @@ def frame_exptime(path):
     from astropy.io import fits
     try:
         h = fits.getheader(path)
-        if h.get('NAXIS', 0) == 0 and len(fits.open(path)) > 1:
-            h = fits.getheader(path, 1)
+        if h.get('NAXIS', 0) == 0:
+            with fits.open(path) as hl:     # v5.29: closed (was left open)
+                if len(hl) > 1:
+                    h = hl[1].header
         return float(h.get('EXPTIME', h.get('EXPOSURE', 0.0)) or 0.0)
     except Exception:
         return 0.0
 
 
-def stack_detect(paths, ra0, dec0, radius_arcmin, detect_sigma=5.0, detect_fwhm=3.5, log=print):
+def stack_detect(paths, ra0, dec0, radius_arcmin, detect_sigma=5.0, detect_fwhm=3.5):      # v5.29: unused log parameter removed
     """v5.15: stars detected on the stack of a frame series (same band, same exposure time): the frames
     are aligned to the first one via their WCS (bilinear), averaged without the highest value per pixel
     (cosmics, satellite trails; with >= 3 frames). Only used for DETECTION - the photometry is done on the
@@ -377,7 +390,7 @@ def stack_detect(paths, ra0, dec0, radius_arcmin, detect_sigma=5.0, detect_fwhm=
     H, W = yb - ya, xb - xa
     tot = data[ya:yb, xa:xb].astype(np.float32)
     mx = tot.copy()
-    cnt = np.isfinite(tot).astype(np.uint8)
+    cnt = np.isfinite(tot).astype(np.int32)       # v5.29: was uint8 (wrapped at 256 frames)
     tot = np.where(np.isfinite(tot), tot, 0).astype(np.float32)
     used = 1
     step = 32
@@ -864,7 +877,7 @@ def match_catalogue(stars, ref_stars, band1, band2, tol_arcsec=2.0):
     return int(n)
 
 
-def calibrate(stars, band1, band2, mode='setup', coeffs=None, err_max=0.05, r_min=None, log=print):
+def calibrate(stars, band1, band2, mode='setup', coeffs=None, err_max=0.05, r_min=None):      # v5.29: unused log parameter removed
     """Standard magnitudes X1, X2 and colour C = X1 - X2 of all paired stars.
 
     mode 'setup': T1, T2 = coeffs (from the instrument setup); 'field': T1, T2 fitted from the
@@ -1123,7 +1136,7 @@ def cluster_info(name, log=print):
            'r50': float(r['r50']) * 60.0, 'rt': float(r['rt']) * 60.0,
            'n': str(r['N']), 'plx': str(r['Plx']), 'dist_pc': str(r['dist50'])}
     rows.append(rec)
-    with open(cache, 'w', newline='', encoding='utf-8') as f:
+    with _pth.atomic_open(cache, 'w', newline='', encoding='utf-8') as f:     # v5.29: atomic (cache)
         w = csv.DictWriter(f, fieldnames=list(rec.keys()))
         w.writeheader()
         for x in rows:
@@ -1178,7 +1191,7 @@ def fetch_members(ra, dec, radius_arcmin, source='HR23', refresh=False, log=prin
         out.append({'cluster': str(row[src['name']]).strip(), 'ra': g('RA_ICRS'), 'dec': g('DE_ICRS'),
                     'prob': g(src['prob']), 'gmag': g('Gmag'), 'bp_rp': g('BP-RP'), 'plx': g('Plx'),
                     'id': str(row[src['cols'][1]]) if src['cols'][1] in t.colnames else ''})
-    with open(fn, 'w', newline='', encoding='utf-8') as f:
+    with _pth.atomic_open(fn, 'w', newline='', encoding='utf-8') as f:     # v5.29: atomic (cache)
         w = csv.writer(f)
         w.writerow(['# ' + src['label'] + ' (VizieR ' + src['table'] + ')'])
         w.writerow(['cluster', 'ra', 'dec', 'prob', 'gmag', 'bp_rp', 'plx', 'id'])
@@ -1281,7 +1294,8 @@ def select(stars, cuts):
     def val(k):
         v = cuts.get(k)
         try:
-            return float(v) if v not in (None, '') else None
+            # v5.29: a decimal comma is accepted (was ignored -> no cut)
+            return float(str(v).strip().replace(',', '.')) if str(v if v is not None else '').strip() else None
         except (TypeError, ValueError):
             return None
     mk = 'X1' if cuts.get('mag_band') == 1 else 'X2'
@@ -1434,7 +1448,7 @@ def plot(fig, stars, mask, meta, show_removed=True, show_errors=False, title='',
     if fit:
         if fit.get('kind') == 'gc':                       # v5.19: globular-cluster fit
             from python import globular_fit as gf
-            gf.plot_gc(fig.add_subplot(gs[1, :]), stars, mask, fit, meta)
+            gf.plot_gc(fig.add_subplot(gs[1, :]), stars, mask, fit)
         else:
             plot_fit(fig.add_subplot(gs[1, :]), stars, mask, fit, meta)
     fig.tight_layout()
@@ -1458,7 +1472,8 @@ MAIN_SEQUENCE = [
     ('M2', 1.49, 10.1, 0.99, 2.15), ('M3', 1.53, 11.2, 1.11, 2.47), ('M4', 1.63, 12.5, 1.27, 2.81)]
 
 # v5.14: zero-age main sequence for young clusters (< ~300 Myr), solar metallicity Z = 0.0152, from the
-# PARSEC v1.2S isochrones (Bressan et al. 2012, MNRAS 427, 127; YBC bolometric corrections, Johnson-Cousins
+# PARSEC v1.2S isochrones (Bressan et al. 2012, MNRAS 427, 127; YBC bolometric corrections - Chen et al. 2019,
+# A&A 632, A105 -, Johnson-Cousins
 # UBVRI; CMD 3.9, stev.oapd.inaf.it/cmd, retrieved 2026-12-12): for each initial mass the faintest main-
 # sequence point of the isochrones log(age) 6.0-10.05; 0.64-8 Msun (B3 to K7). Spectral types from B-V via the
 # mean dwarf table. Columns as MAIN_SEQUENCE: SpT, (B-V)0, M_V, (V-Rc)0, (V-Ic)0.
@@ -1556,11 +1571,12 @@ def spt_number(spt):
     return 10.0 * 'OBAFGKM'.index(m.group(1).upper()) + float(m.group(2) or 0)
 
 
-def _location(r, clip, estimator):
+def _location(r, clip, estimator, info=None, peak_only=False):
     """Location of the sequence in the residuals r and the stars kept (clip x robust sigma).
     'median': clipped median of all. 'mode' (v5.13): peak of the smoothed residual distribution, then
     the median in a window symmetric about it - robust against one-sided contamination (field stars
-    below the sequence, binaries above it)."""
+    below the sequence, binaries above it). v5.29: peak_only=True (mode) stops after info['peak'] and
+    returns (None, None) - the E search needs only the peak height."""
     if estimator == 'mode' and len(r) >= 8:
         h, bw = 0.12, 0.01                                         # smoothing (mag), bin width
         lo_, hi_ = np.percentile(r, 1) - 3 * h, np.percentile(r, 99) + 3 * h
@@ -1573,7 +1589,10 @@ def _location(r, clip, estimator):
         kx = np.arange(-int(4 * h / bw), int(4 * h / bw) + 1) * bw
         dens = np.convolve(cnt, np.exp(-0.5 * (kx / h) ** 2), mode='same')
         dm = lo_ + bw * int(np.argmax(dens))
-        _location.peak = float(dens.max())                         # stars on the sequence (for the E search)
+        if info is not None:                                       # v5.29: was a function attribute
+            info['peak'] = float(dens.max())                       # stars on the sequence (for the E search)
+            if peak_only:
+                return None, None
         core = np.abs(r - dm) <= 0.5
         s = max(1.4826 * np.median(np.abs(r[core] - dm)), 0.05) if core.sum() >= 3 else 0.1
         for _ in range(3):
@@ -1609,15 +1628,19 @@ def _fit_once(C, M, c0s, ms, kc, km, Egrid, clip=2.5, crange=None, estimator='me
         C0 = C - kc * E
         ok = (C0 >= lo) & (C0 <= hi)
         r = M[ok] - km * E - np.interp(C0[ok], c0s, ms)
-        _location.peak = None
-        dm, keep = _location(r, clip, estimator)
-        if estimator == 'mode' and _location.peak is not None:
-            score = -_location.peak        # most stars lined up on the shifted sequence (field stars spread out)
+        info_ = {}
+        # v5.29: with 'mode' only the peak height per E (the clipping loop is done once, for the best E;
+        # identical result, about half the time)
+        dm, keep = _location(r, clip, estimator, info_, peak_only=(estimator == 'mode'))
+        if estimator == 'mode' and 'peak' in info_:
+            score = -info_['peak']        # most stars lined up on the shifted sequence (field stars spread out)
         else:
             score = np.mean(np.abs(r[keep] - dm)) * (1 + 2.0 * (1 - keep.sum() / nref))
         if best is None or score < best[0]:
-            best = (score, E, dm)
-    return best
+            best = (score, E, dm, r if dm is None else None)
+    if best is not None and best[2] is None:
+        best = (best[0], best[1], _location(best[3], clip, estimator)[0])
+    return best if best is None else best[:3]
 
 
 def fit_main_sequence(stars, mask, band1, band2, mag_band, E_fixed=None, seq=None, clip=2.5, nboot=100,
@@ -1761,7 +1784,7 @@ def fit_lines(fit, stars, mask, plx=None, cluster=''):
                  f"{max(s['M_abs'] for s in sel):.1f}")
     if plx:
         L.append(f"Gaia check: median parallax of {plx[2]} selected members {plx[0]:.3f} +- {plx[1]:.3f} mas "
-                 f"(zero point +0.017 mas added) -> {plx[3]:,.0f} pc = {plx[3] * LY_PER_PC:,.0f} ly; "
+                 f"(Gaia zero point of the member list added: DR3 +0.017, DR2 +0.029 mas) -> {plx[3]:,.0f} pc = {plx[3] * LY_PER_PC:,.0f} ly; "
                  f"photometric/Gaia = {fit['dist_pc'] / plx[3]:.2f}")
     L.append(f"Systematics: main sequence {fit['seq_source']} (+-0.1-0.2 mag), reddening law R_V = 3.1; "
              "unresolved binaries and evolved stars make a sequence brighter -> distance too short if not clipped. "
@@ -2090,14 +2113,13 @@ def fit_age(stars, mask, fit, isos=None, age_fixed=None, age_range=None, nboot=5
             ok = np.isfinite(c) & np.isfinite(m)
             trees.append(cKDTree(np.c_[_dense(c[ok], m[ok])]))
 
-        def costs(fitd, w=None, sub=None):
+        def qterms(fitd):
+            """Capped squared distances of every star to every isochrone (one tree query each)."""
             P = np.c_[(C - fitd['E_colour']) * 4.0, M - fitd['dm_app']]
-            out = []
-            for t in (trees if sub is None else [trees[i] for i in sub]):
-                d, _ = t.query(P)
-                q = np.minimum(d / sig_mag, 3.0) ** 2
-                out.append(float(np.sum(q if w is None else q * w)))
-            return np.array(out)
+            return [np.minimum(t.query(P)[0] / sig_mag, 3.0) ** 2 for t in trees]
+
+        def costs(fitd):
+            return np.array([float(np.sum(q)) for q in qterms(fitd)])
 
         def best(cs, ag=None):
             ag = ages if ag is None else ag
@@ -2109,7 +2131,10 @@ def fit_age(stars, mask, fit, isos=None, age_fixed=None, age_range=None, nboot=5
                     dx = 0.5 * (y0 - y2) / den
                     return float(ag[j] + np.clip(dx, -0.5, 0.5) * (ag[j + 1] - ag[j - 1]) / 2)
             return float(ag[j])
-        cs = costs(fit)
+        # v5.29: the distances are queried once - the bootstrap only re-weights the stars (before, every
+        # bootstrap sample queried the trees again; identical result, ~4x faster)
+        q_fit = qterms(fit)
+        cs = np.array([float(np.sum(q)) for q in q_fit])
         la = best(cs)
         rng = np.random.default_rng(seed)
         bl = []
@@ -2117,7 +2142,7 @@ def fit_age(stars, mask, fit, isos=None, age_fixed=None, age_range=None, nboot=5
         sub = list(range(max(0, j0 - 6), min(len(ages), j0 + 7)))
         for _ in range(nboot):
             w = np.bincount(rng.integers(0, len(C), len(C)), minlength=len(C)).astype(float)
-            bl.append(best(costs(fit, w, sub), ages[sub]))
+            bl.append(best(np.array([float(np.sum(q_fit[i] * w)) for i in sub]), ages[sub]))
         res.update(logage=la, e_logage=float(np.std(bl)) if len(bl) > 5 else np.nan, n=len(C),
                    ages=ages, cost=cs, edge=bool(np.argmin(cs) in (0, len(cs) - 1)))
         res['alt'] = []

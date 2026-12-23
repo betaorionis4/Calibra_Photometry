@@ -187,9 +187,8 @@ def build(parent, root, vars_dict, hooks):
     def ra_txt(v):
         if v is None:
             return ""
-        h = (float(v) % 360) / 15.0
-        hh = int(h); mm = (h - hh) * 60
-        return f"{hh:02d}:{mm:04.1f}"
+        tm = int(round((float(v) % 360) / 15.0 * 600)) % (24 * 600)   # v5.29: tenths of a minute, no '01:60.0'
+        return f"{tm // 600:02d}:{(tm % 600) / 10:04.1f}"
 
     def dec_txt(v):
         if v is None:
@@ -300,6 +299,12 @@ def build(parent, root, vars_dict, hooks):
                 # next calendar day; before, it started on `date` itself - one night too early
                 if ev and ev.date() > date:
                     grid_date = ev.date()
+            else:
+                # v5.29: a manual start before noon is after midnight of the night `date` (as the date
+                # of a night is the evening's); before, the grid started on `date` - the previous night
+                m_ = re.match(r'^\s*(\d{1,2})[:.h]', t0)
+                if m_ and int(m_.group(1)) < 12:
+                    grid_date = date + _dt.timedelta(days=1)
             if t1 == 'dawn':
                 t1 = mo.strftime("%H:%M") if mo else "06:00"
             times, jd = P.time_grid(grid_date, t0, t1, tz, step_min=10)
@@ -410,7 +415,8 @@ def build(parent, root, vars_dict, hooks):
         if not ts:
             messagebox.showinfo("Observation Planner", "Select targets in the list first."); return
         n = P.add_priority(ts)
-        status.set(f"{n} target(s) added to the priority list ({P.PRIORITY_FILE}).")
+        from python import paths as _paths       # v5.29: P.PRIORITY_FILE does not exist (AttributeError)
+        status.set(f"{n} target(s) added to the priority list ({_paths.PRIORITY_FILE}).")
 
     def from_priority():
         names = [r['target'].get('name', '') for r in selected_rows()]
@@ -556,8 +562,16 @@ def build(parent, root, vars_dict, hooks):
             items = []
             for r in rows:
                 t = r['target']
-                band = fl[0][2]
-                exp, inf = NE.choose_exposure(t, setup, band, sky_mag=sky)
+                # v5.29: exposure for every filter of the plan, the shortest is used (one exposure time per
+                # target); before, only the first filter counted and e.g. 'V,L' saturated in L
+                best = None
+                for f_ in fl:
+                    e_, i_ = NE.choose_exposure(t, setup, f_[2], sky_mag=sky)
+                    if best is None or e_ < best[0]:
+                        best = (e_, i_, f_[2])
+                exp, inf = best[0], dict(best[1])
+                if len(fl) > 1:
+                    inf['note'] = "; ".join(x for x in (inf.get('note'), f"set by {best[2]}") if x)
                 k_best = int(np.argmin([abs((tt - r['best']).total_seconds()) for tt in times]))
                 items.append({'target': t, 'ok': r['ok'], 'best_jd': jd[k_best], 'exposure': exp, 'info': inf,
                               'filters': [f[0] for f in fl], 'request': NE.block_request(t, jd[0], jd[-1], sn)})

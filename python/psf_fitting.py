@@ -64,12 +64,14 @@ def _fit_gaussian2d(xx, yy, z, amp, cx, cy, sigma0=2.0):
     return _GaussFit(_clip(p))
 
 
-def refine_coordinates_psf(image_data, results, box_size, aperture_radius, saturation_limit, max_plots_to_show, display_plots=False, plot_output_dir=None, base_filename="", print_psf_fitting=False):
-    """Refine the star positions with a 2-D Gaussian fit in a box_size cut-out (astropy
-    LevMarLSQFitter) and measure the FWHM = 2.355 sigma (2 sqrt(2 ln 2) sigma; mean of the x and y
+def refine_coordinates_psf(image_data, results, box_size, aperture_radius, saturation_limit, max_plots_to_show, plot_output_dir=None, base_filename="", print_psf_fitting=False):
+    """Refine the star positions with a 2-D Gaussian fit in a box_size cut-out (v5.26: scipy leastsq
+    with astropy's Gaussian2D model and derivatives, the settings of LevMarLSQFitter) and measure the FWHM = 2.355 sigma (2 sqrt(2 ln 2) sigma; mean of the x and y
     widths). A fitted centre that moves by more than max(1.5 px, FWHM/2) is not used. Saturated
     stars (peak above saturation_limit) are flagged. (The neighbour subtraction in neighbours.py uses
     a Moffat profile for the wings; for the centre and FWHM the Gaussian is sufficient.)
+    Up to max_plots_to_show diagnostic plots are saved to plot_output_dir (v5.29: the display_plots
+    parameter is gone - the Agg backend in a worker thread cannot show windows).
     Updates `results` in place; returns the median FWHM in pixels (None if no star was fitted)."""
     if print_psf_fitting:
         print("=================================================================")
@@ -186,8 +188,6 @@ def refine_coordinates_psf(image_data, results, box_size, aperture_radius, satur
                 if plot_output_dir:
                     plot_path = os.path.join(plot_output_dir, f"{base_filename}_star_{star_id}.png")
                     plt.savefig(plot_path)
-                if display_plots:
-                    plt.show()
                 plt.close(fig)
                 plots_shown += 1
 

@@ -285,7 +285,7 @@ def test_multi_target_light_curves(tmp_path):
     assert out[2][0][0]['lc_mode'] == 'raw'
     # identical to the single-target function
     r1, _ = run_time_series_photometry(files, targets[0]['ra'], targets[0]['dec'], targets[0]['ensemble'],
-                                       targets[0]['check'], targets[0]['target_bv'], 0.0, 0.0, 6, 9, 14,
+                                       targets[0]['check'], targets[0]['target_bv'], 0.0, 6, 9, 14,
                                        gain=1.0, k_coeff=0.0)
     assert [r['mag'] for r in r1] == [r['mag'] for r in out[0][0]]
     png = fvm.plot_overview([(t['name'], r) for t, (r, _) in zip(targets, out)], str(tmp_path / "ov.png"))
@@ -1293,12 +1293,12 @@ def test_hjd_sexagesimal_site():
     h['SITELAT'] = '38 27 33'; h['SITELONG'] = '-01 04 57'; h['ALT-OBS'] = 673.0
     assert _site_deg(h, ('SITELAT',)) == pytest.approx(38.4592, abs=1e-4)
     assert _site_deg(h, ('SITELONG',)) == pytest.approx(-1.0825, abs=1e-4)
-    hjd = get_hjd(None, 316.991, -5.29444, h)
+    hjd = get_hjd(316.991, -5.29444, h)
     assert hjd is not None
     assert (hjd - (2461358.3882240 + 30 / 86400)) * 86400 == pytest.approx(0, abs=0.1)     # ACP HJD-OBS + 30 s
     assert (hjd - (2461358.3885496529 + 30 / 86400)) * 86400 == pytest.approx(-28.1, abs=0.2)  # correction -28 s
     h2 = h.copy(); h2['SITELAT'] = 'garbage'
-    assert abs(get_hjd(None, 316.991, -5.29444, h2) - hjd) * 86400 < 0.05                 # site barely matters
+    assert abs(get_hjd(316.991, -5.29444, h2) - hjd) * 86400 < 0.05                 # site barely matters
 
 
 def test_light_curve_ut_column():
@@ -2463,13 +2463,13 @@ def test_cluster_cmd_calibration_members_and_cuts(tmp_path):
                       'e1': 0.005, 'e2': 0.005, 'n1': 1, 'n2': 1, 'sat': k == 3, 'blend': False, 'edge': False,
                       'cat1': B if k % 2 == 0 else np.nan, 'cat2': V if k % 2 == 0 else np.nan, 'true': (B, V)})
     stars[10]['cat1'] += 0.5                                           # a variable / wrong catalogue value
-    info = cc.calibrate(stars, 'B', 'V', mode='setup', coeffs=(T1, T2), log=lambda *a: None)
+    info = cc.calibrate(stars, 'B', 'V', mode='setup', coeffs=(T1, T2))
     assert abs(info['Z1'] - Z1) < 1e-3 and abs(info['Z2'] - Z2) < 1e-3 and info['n'] == 29   # 30 with catalogue values - outlier
     assert all(abs(s['X1'] - s['true'][0]) < 1e-3 and abs(s['X2'] - s['true'][1]) < 1e-3 for s in stars)
-    info = cc.calibrate(stars, 'B', 'V', mode='field', log=lambda *a: None)
+    info = cc.calibrate(stars, 'B', 'V', mode='field')
     assert info['mode'] == 'field' and abs(info['T1'] - T1) < 0.01 and abs(info['T2'] - T2) < 0.01
     assert cc.setup_pair_coeffs({'Tv_vr': 0.03, 'Tvr': 1.25}, 'V', 'R')[1] == pytest.approx(0.03 - 1 + 0.8)
-    info = cc.calibrate(stars[:4], 'B', 'V', mode='setup', coeffs=(T1, T2), log=lambda *a: None)
+    info = cc.calibrate(stars[:4], 'B', 'V', mode='setup', coeffs=(T1, T2))
     assert info['mode'] == 'instrumental'
     # member list (semicolon separated, sexagesimal not needed) -> marking -> cuts
     p = tmp_path / 'm.csv'
@@ -2479,7 +2479,7 @@ def test_cluster_cmd_calibration_members_and_cuts(tmp_path):
     mem = cc.read_member_file(str(p))
     assert len(mem) == 21 and cc.cluster_names(mem)[0] == ('NGC_1', 20)
     assert cc.mark_members(stars, mem, 'NGC 1') == 20
-    cc.calibrate(stars, 'B', 'V', mode='setup', coeffs=(T1, T2), log=lambda *a: None)
+    cc.calibrate(stars, 'B', 'V', mode='setup', coeffs=(T1, T2))
     m = cc.select(stars, {'members_only': True, 'prob_min': 0.5, 'no_sat': True})
     assert m.sum() == 18                                                # 20 - low probability - saturated
     m = cc.select(stars, {'mag_max': 13.0, 'col_min': 0.5, 'r_max': 3.0})
@@ -2769,7 +2769,7 @@ def test_cluster_cmd_equal_exposure_series(tmp_path):
     kw = dict(detect_fwhm=3.0, fwhm_factor=2.0, gain=1.0, saturation=1e9, log=log)
     R = 1.9
     single = cc.measure_frame(paths[0], ra0, dec0, R, **kw)
-    det = cc.stack_detect(paths, ra0, dec0, R, detect_sigma=5.0, detect_fwhm=3.0, log=log)
+    det = cc.stack_detect(paths, ra0, dec0, R, detect_sigma=5.0, detect_fwhm=3.0)
     assert det is not None and det[2]['n_frames'] == 4
     ms = [cc.measure_frame(p, ra0, dec0, R, positions=(det[0], det[1]), **kw) for p in paths]
     comb = cc.combine_equal(ms, log=log)
@@ -2811,17 +2811,17 @@ def test_cluster_cmd_core_calibration_and_metal_poor_isochrones():
                       'b2': b2 + rng.normal(0, 0.01), 'e1': 0.01, 'e2': 0.01, 'n1': 1, 'n2': 1, 'sat': False,
                       'blend': False, 'edge': False, 'cat1': B, 'cat2': V})
     log = lambda *a: None
-    info = cc.calibrate(stars, 'B', 'V', mode='setup', coeffs=(T1, T2), log=log)
+    info = cc.calibrate(stars, 'B', 'V', mode='setup', coeffs=(T1, T2))
     assert info['radial']['offset'] > 0.1 and 1.5 < info['radial']['r_ok'] < 3.0
     assert any('centre' in n and 'Distance from' in n for n in info['notes'])
     assert info['Z2'] > Z2 - 0.06                       # pulled, but not by all of the core bias
-    info = cc.calibrate(stars, 'B', 'V', mode='setup', coeffs=(T1, T2), r_min=2.5, log=log)
+    info = cc.calibrate(stars, 'B', 'V', mode='setup', coeffs=(T1, T2), r_min=2.5)
     assert abs(info['Z1'] - Z1) < 0.01 and abs(info['Z2'] - Z2) < 0.01 and info['r_min'] == 2.5
     assert any("only beyond 2.5'" in n for n in info['notes'])
     m = cc.select(stars, {'r_min': '2.5'})
     assert m.sum() == sum(1 for s_ in stars if s_['r'] >= 2.5)
     out = [dict(s_, r=5 + s_['r']) for s_ in stars[200:]]       # an open cluster: no core, no note
-    info = cc.calibrate(out, 'B', 'V', mode='setup', coeffs=(T1, T2), log=log)
+    info = cc.calibrate(out, 'B', 'V', mode='setup', coeffs=(T1, T2))
     assert info['radial']['offset'] < 0.02 and not any('centre' in n for n in info['notes'])
     mhs = cc.builtin_metallicities()
     assert mhs[0] == 0.0 and -2.2 in mhs and -0.4 in mhs and len(mhs) == 11
@@ -3049,7 +3049,7 @@ def test_globular_cluster_fit(tmp_path):
     import matplotlib
     matplotlib.use('Agg')
     from matplotlib.figure import Figure
-    gf.plot_gc(Figure().add_subplot(111), stars, np.ones(len(stars), bool), g4, {})
+    gf.plot_gc(Figure().add_subplot(111), stars, np.ones(len(stars), bool), g4)
     try:
         gf.fit_globular(stars, np.ones(len(stars), bool), band1='V', band2='R', mag_band='R')
         assert False
@@ -3364,7 +3364,7 @@ def test_v523_frame_time_and_airmass():
     assert abs(t2.jd - t.jd) < 1e-8
     assert abs(frame_start_time({'MJD-OBS': 60370.9166667}).jd - t.jd) < 1e-6
     assert np.isnan(_header_airmass({})) and _header_airmass({'AIRMASS': 1.5}) == 1.5
-    h = get_hjd(None, 150.0, 20.0, {'DATE-OBS': '2024-03-01 22:00:00', 'EXPTIME': 0.0}, 59.0, 17.0)
+    h = get_hjd(150.0, 20.0, {'DATE-OBS': '2024-03-01 22:00:00', 'EXPTIME': 0.0}, 59.0, 17.0)
     assert h is not None and abs(h - t.jd) < 0.01                                     # HJD, not None
 
 
@@ -3381,9 +3381,9 @@ def test_v523_ensemble_zero_point():
 def test_v523_aavso_kmag_na_and_jd_fallback(tmp_path):
     from python.time_series import save_aavso_report
     rows = [{'jd': 2461372.3, 'hjd': 2461372.30312, 'mag': 12.3, 'mag_err': 0.02, 'airmass': np.nan,
-             'check_mag': np.nan, 'kmag_ref': 11.111}]
+             'check_mag': np.nan}]
     p = str(tmp_path / 'r.txt')
-    save_aavso_report(rows, p, 'X Cep', 'V', 'TEST', check_name='K1', check_mag=11.111)
+    save_aavso_report(rows, p, 'X Cep', 'V', 'TEST', check_name='K1')
     txt = open(p).read()
     line = [l for l in txt.splitlines() if not l.startswith('#')][0].split(',')
     assert line[10] == 'na' and line[11] == 'na' and '#DATE=HJD' in txt   # KMAG, AMASS
@@ -3625,8 +3625,8 @@ def test_v526_hjd_array_equals_scalar():
     from python.time_series import get_hjd
     h = fits.Header(); h['DATE-OBS'] = '2026-11-01T21:36:33'; h['EXPTIME'] = 30.0
     ras, decs = [316.9, 120.0, 10.5], [-5.2, 45.0, -60.0]
-    many = get_hjd(None, ras, decs, h)
-    one = [get_hjd(None, r, d, h) for r, d in zip(ras, decs)]
+    many = get_hjd(ras, decs, h)
+    one = [get_hjd(r, d, h) for r, d in zip(ras, decs)]
     assert np.allclose(many, one, rtol=0, atol=1e-10)
 
 
@@ -3748,9 +3748,9 @@ def test_v528_aavso_cmag_kmag_single_comp_instrumental(tmp_path):
              'airmass': 1.2, 'comp_inst': -11.2345, 'check_inst': -9.8761}]
     p1, p2 = tmp_path / "single.txt", tmp_path / "ens.txt"
     save_aavso_report(rows, str(p1), "X Tst", "V", "TST01", comp_name="000-AAA-001", comp_mag=11.5,
-                      check_name="000-AAA-002", check_mag=13.0)
+                      check_name="000-AAA-002")
     save_aavso_report(rows, str(p2), "X Tst", "V", "TST01", comp_name="ENSEMBLE", comp_mag="na",
-                      check_name="000-AAA-002", check_mag=13.0)
+                      check_name="000-AAA-002")
     f1 = [l for l in open(p1) if not l.startswith('#')][0].split(',')
     f2 = [l for l in open(p2) if not l.startswith('#')][0].split(',')
     assert f1[7:11] == ['000-AAA-001', '-11.235', '000-AAA-002', '-9.876']     # instrumental (AAVSO definition)

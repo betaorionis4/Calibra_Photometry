@@ -1,6 +1,14 @@
 """
 'Cluster CMD' tab (v5.10): colour-magnitude (Hertzsprung-Russell) diagrams of star clusters.
-The measurement and calibration live in cluster_cmd.py.
+The measurement and calibration live in cluster_cmd.py, the globular-cluster fit in globular_fit.py.
+
+Work flow: frames of two bands -> Measure (worker thread: aperture or PSF photometry, combined per band,
+calibrated with the setup's transformation coefficients) -> member selection (Gaia DR3 query, a
+Cantat-Gaudin 2020 / Gaia DR2 list or a member file; distance from the centre, error cuts) -> fit:
+main-sequence fit (E(B-V), distance; optional PARSEC isochrone age) or the globular-cluster fit
+(horizontal branch, red-giant branch, turn-off). The fit runs in a worker thread on copies of the stars;
+a newer fit (generation counter) discards older results, and fits are cached per settings (at most 32).
+The Gaia check uses the parallax zero point of the member list's Gaia release. (v5.29: docstring.)
 
 build(parent, root, vars_dict, hooks) with hooks:
   'loaded_files'() -> [paths]  - the FITS files loaded in the File Manager
@@ -16,9 +24,22 @@ from tkinter import ttk, messagebox, filedialog
 import numpy as np
 
 from python import cluster_cmd as cc
+from python import paths as _paths
+
+_HDR_CACHE = {}     # v5.29: path -> (mtime, header) of the frame list (refresh_files ran at every start)
 
 BG = "white"
 HEAD = ("Segoe UI", 10, "bold")
+
+
+def _num(text, default=None):
+    """v5.29: number of an entry field, a decimal comma accepted; empty -> default (ValueError if None)."""
+    t = str(text if text is not None else '').strip().replace(',', '.')
+    if not t:
+        if default is None:
+            raise ValueError("empty field")
+        return float(default)
+    return float(t)
 
 
 def build(parent, root, vars_dict, hooks):
@@ -104,23 +125,37 @@ def build(parent, root, vars_dict, hooks):
     bands_lbl = tk.StringVar(value="")
     tk.Label(f1, textvariable=bands_lbl, bg=BG, fg="#1a3a5f", font=("Segoe UI", 9)).pack(anchor="w", padx=8)
 
-    def band_of_file(p):
+    def band_of_file(p, read_cloud=True):
+        """Band of a frame; None for a cloud-only OneDrive file when read_cloud is False (v5.29: not
+        downloaded just to show the list; headers are remembered per file and modification time)."""
         try:
-            from astropy.io import fits
-            h = fits.getheader(p)
-            if h.get('NAXIS', 0) == 0:
-                h = fits.getheader(p, 1)
+            mt = os.path.getmtime(p)
+            ent = _HDR_CACHE.get(p)
+            if ent and ent[0] == mt:
+                h = ent[1]
+            else:
+                if not read_cloud and _paths.is_cloud_only(p):
+                    return None
+                from astropy.io import fits
+                h = fits.getheader(p)
+                if h.get('NAXIS', 0) == 0:
+                    h = fits.getheader(p, 1)
+                _HDR_CACHE[p] = (mt, h)
             return cc.frame_band(h, hooks.get('band_of'))
         except Exception:
             return '?'
 
-    def refresh_files():
+    def refresh_files(read_cloud=False):
         lb.delete(0, 'end')
         st['bands'] = {}
         for p in st['files']:
-            b = band_of_file(p)
+            b = band_of_file(p, read_cloud)
+            cloud = b is None
+            b = '?' if cloud else b
             st['bands'][p] = b
-            lb.insert('end', f"[{b:>2}]  {os.path.basename(p)}")
+            lb.insert('end', f"[{b:>2}]  {os.path.basename(p)}" + ("  (OneDrive, not on this disk - read at Measure)"
+                                                                  if cloud else ""))
+        st['cloud_files'] = [p for p in st['files'] if st['bands'][p] == '?' and _paths.is_cloud_only(p)]
         files_var.set(';'.join(st['files']))
         have = sorted({b for b in st['bands'].values() if b != '?'}, key=cc.band_sort_key)
         cnt = {b: sum(1 for v in st['bands'].values() if v == b) for b in have}
@@ -344,6 +379,8 @@ def build(parent, root, vars_dict, hooks):
         if not b1 or not b2 or b1 == b2:
             messagebox.showerror("Cluster CMD", "Choose two different bands.")
             return
+        if st.get('cloud_files'):           # v5.29: cloud-only frames are read now (the measurement needs them)
+            refresh_files(read_cloud=True)
         files = [p for p in st['files'] if st['bands'].get(p) in (b1, b2)]
         if not any(st['bands'][p] == b1 for p in files) or not any(st['bands'][p] == b2 for p in files):
             messagebox.showerror("Cluster CMD", f"Frames in both bands are needed ({b1} and {b2}).")
@@ -352,15 +389,20 @@ def build(parent, root, vars_dict, hooks):
             if not ra_var.get().strip():
                 image_centre()
             ra0, dec0 = centre()
-            R = float(rad_var.get())
+            R = _num(rad_var.get())
         except Exception as e:
             messagebox.showerror("Cluster CMD", f"Centre/radius not valid: {e}")
             return
         try:
-            small = float(smallfac_var.get()) if smallap_var.get() else 0.0
+            small = _num(smallfac_var.get()) if smallap_var.get() else 0.0
         except ValueError:
             small = 0.0
-        prm = dict(detect_sigma=float(sig_var.get() or 5), detect_fwhm=setting('detect_fwhm', 3.5),
+        try:
+            det_sig = _num(sig_var.get(), 5.0)
+        except ValueError:                  # v5.29: a typo raised an uncaught error (nothing happened)
+            messagebox.showerror("Cluster CMD", f"Detection (sigma) not valid: '{sig_var.get()}'.")
+            return
+        prm = dict(detect_sigma=det_sig, detect_fwhm=setting('detect_fwhm', 3.5),
                    small_aperture=small, method=method_var.get() or 'aperture',
                    fwhm_factor=setting('aperture_fwhm_factor', 2.5),
                    annulus_gap=setting('annulus_inner_gap', 2.0), annulus_width=setting('annulus_width', 5.0),
@@ -374,7 +416,7 @@ def build(parent, root, vars_dict, hooks):
         cat = catalogue_name()
         mode = coef_var.get() if cat else 'instrumental'
         try:
-            calerr = float(calerr_var.get())
+            calerr = _num(calerr_var.get())
         except ValueError:
             calerr = 0.05
         try:
@@ -390,6 +432,13 @@ def build(parent, root, vars_dict, hooks):
         run_btn.state(['disabled'])
         prog['value'] = 0
 
+        # v5.29: GUI values read here in the main thread; the worker reads no Tk variables
+        stackeq_on, joint_on, mcl_name = bool(stackeq_var.get()), bool(joint_var.get()), mcl_var.get()
+        conf_txt = conf_var.get()
+        band_of_ = hooks['band_of_snapshot']() if hooks.get('band_of_snapshot') else hooks.get('band_of')
+
+        bands_ = dict(st['bands'])          # v5.29: snapshot (refresh_files replaces st['bands'] in the main thread)
+
         def work():
             try:
                 frames = {b1: [], b2: []}
@@ -397,20 +446,20 @@ def build(parent, root, vars_dict, hooks):
                 # photometry on every frame, signal summed (weighted); other frames one by one
                 groups = {}
                 for p in files:
-                    groups.setdefault((st['bands'].get(p), round(cc.frame_exptime(p), 3)), []).append(p)
+                    groups.setdefault((bands_.get(p), round(cc.frame_exptime(p), 3)), []).append(p)
                 done_n = 0
                 try:
-                    conf_sig = float(conf_var.get().replace(',', '.')) if conf_var.get().strip() else None
+                    conf_sig = float(conf_txt.replace(',', '.')) if conf_txt.strip() else None
                 except ValueError:
                     conf_sig = None
                 # detection on the stacks first (all groups), then optionally one joint list (v5.19)
                 dets = {}
                 for (gb, gt), grp in groups.items():
-                    if stackeq_var.get() and len(grp) >= 2:
+                    if stackeq_on and len(grp) >= 2:
                         ui(status_var.set, f"Stacking {len(grp)} x {gt:g} s {gb} for the detection...")
                         try:
                             det = cc.stack_detect(grp, ra0, dec0, R, detect_sigma=prm['detect_sigma'],
-                                                  detect_fwhm=prm['detect_fwhm'], log=log)
+                                                  detect_fwhm=prm['detect_fwhm'])
                         except Exception as e:
                             det = None
                             log(f"  stack of {len(grp)} x {gt:g} s {gb} not possible ({e}) - frames one by one")
@@ -418,7 +467,7 @@ def build(parent, root, vars_dict, hooks):
                             dets[(gb, gt)] = det
                             log(f"  {len(grp)} x {gt:g} s {gb}: {det[2]['n_stars']} stars detected on the stack")
                 joint = None
-                if joint_var.get() and len({k[0] for k in dets}) == 2:
+                if joint_on and len({k[0] for k in dets}) == 2:
                     order = sorted(dets, key=lambda k: (k[0] != b2, -k[1]))      # magnitude band, longest first
                     confirm, sep = None, 6.0
                     if conf_sig and conf_sig < prm['detect_sigma']:
@@ -430,7 +479,7 @@ def build(parent, root, vars_dict, hooks):
                         for b_, k in best.items():
                             try:
                                 lo[b_] = cc.stack_detect(groups[k], ra0, dec0, R, detect_sigma=conf_sig,
-                                                         detect_fwhm=prm['detect_fwhm'], log=log)
+                                                         detect_fwhm=prm['detect_fwhm'])
                             except Exception:
                                 lo[b_] = None
                         if all(lo.get(b_) is not None for b_ in (b1, b2)):
@@ -453,7 +502,7 @@ def build(parent, root, vars_dict, hooks):
                     for p in grp:
                         done_n += 1
                         ui(status_var.set, f"Measuring {os.path.basename(p)} ({done_n}/{len(files)})...")
-                        ms.append(cc.measure_frame(p, ra0, dec0, R, band_of=hooks.get('band_of'), log=log,
+                        ms.append(cc.measure_frame(p, ra0, dec0, R, band_of=band_of_, log=log,
                                                    positions=pos, **prm))
                         ui(prog.configure, {'value': 80.0 * done_n / len(files)})
                     ms = [m for m in ms if m]
@@ -483,7 +532,7 @@ def build(parent, root, vars_dict, hooks):
                         coeffs = (t1, t2)
                         if note:
                             notes.append(note)
-                info = cc.calibrate(stars, b1, b2, mode=mode, coeffs=coeffs, err_max=calerr, r_min=cal_rmin, log=log)
+                info = cc.calibrate(stars, b1, b2, mode=mode, coeffs=coeffs, err_max=calerr, r_min=cal_rmin)
                 info['notes'] = notes + info['notes']
                 info.update(catalogue=cat or 'none', setup=setup if info['mode'] == 'setup' else '',
                             ra0=ra0, dec0=dec0, radius=R, n_frames={b: sum(f.get('n_frames', 1) for f in frames[b]) for b in (b1, b2)},
@@ -496,7 +545,7 @@ def build(parent, root, vars_dict, hooks):
                             nn_px={b: round(float(np.median([f['nn_median_px'] for f in frames[b]])), 1)
                                    for b in (b1, b2)})
                 if st['members']:
-                    cc.mark_members(stars, st['members'], mcl_var.get())
+                    cc.mark_members(stars, st['members'], mcl_name)
 
                 def done():
                     st['stars'], st['info'] = stars, info
@@ -584,7 +633,7 @@ def build(parent, root, vars_dict, hooks):
     def fetch_members():
         try:
             ra0, dec0 = centre()
-            R = float(rad_var.get())
+            R = _num(rad_var.get())
         except Exception as e:
             messagebox.showerror("Cluster CMD", f"Centre/radius not valid: {e}")
             return
@@ -607,7 +656,19 @@ def build(parent, root, vars_dict, hooks):
         if not p:
             return
         try:
-            members_loaded(cc.read_member_file(p), os.path.basename(p))
+            # v5.29: the origin includes the file's first comment line - Calibra's member cache names the Gaia
+            # release there ('(Gaia DR2)' for CG20), which selects the parallax zero point (DR3 was assumed)
+            head_ = ''
+            try:
+                with open(p, encoding='utf-8', errors='replace') as fh_:
+                    l0_ = fh_.readline()
+                head_ = l0_.strip().strip('"').lstrip('#').strip() if l0_.lstrip().lstrip('"').startswith('#') else ''
+            except OSError:
+                pass
+            org_ = os.path.basename(p) + (f" [{head_}]" if head_ else '')
+            if 'CG20' in os.path.basename(p).upper() and 'DR2' not in org_:
+                org_ += ' (Gaia DR2)'
+            members_loaded(cc.read_member_file(p), org_)
         except Exception as e:
             messagebox.showerror("Cluster CMD", str(e))
 
@@ -711,113 +772,197 @@ def build(parent, root, vars_dict, hooks):
                   "[M/H] ~ [Fe/H] + 0.2); other sets: a CMD 3.x table (stev.oapd.inaf.it/cmd, UBVRI) as file. "
                   "Globular cluster (v5.19): the horizontal branch gives the distance (M_V(HB) = 0.16 [Fe/H] + 0.84), "
                   "the red-giant branch compared with the built-in metal-poor isochrones gives [Fe/H] (with E(B-V) "
-                  "fixed) or E(B-V) (with [Fe/H] fixed); with both free the slope of the giant branch decides (weak). "
+                  "fixed) or E(B-V) (with [Fe/H] fixed); with both given both are kept and only the distance and age "
+                  "are fitted; with both free the slope of the giant branch decides (weak). "
                   "The age needs the turn-off (~3.5 mag below the HB); if it is not reached, the expected turn-off "
                   "and the exposure needed are given. Select the stars outside the core (Distance from).").pack(anchor="w", padx=8)
     fit_txt.pack(fill="x", padx=8, pady=(2, 8))
 
-    def do_fit(show_errors=True):
-        """Fit with the current selection -> st['fit'] (None on failure)."""
-        st['fit'] = None
-        if not st['stars'] or st['mask'] is None:
-            return None
+    _FIT_FIELDS = ('C0', 'M_abs', 'eM_abs', 'spt', 'ms_res', 'fit_used', 'hb')
+    fit_gen = {'n': 0}
+
+    def _fit_params():
+        """v5.29: all settings of the fit, read here in the main thread (the fit itself runs in a worker
+        thread). Raises ValueError with the text for the result box."""
         i = st['info']
-        if i['mode'] == 'instrumental':
-            fit_txt.delete('1.0', 'end')
-            fit_txt.insert('end', "Not calibrated (instrumental magnitudes) - a main-sequence fit needs a catalogue.")
-            return None
-        if fitkind_var.get() == 'gc':                   # v5.19: globular-cluster fit
+        P = {'i': i, 'kind': fitkind_var.get(), 'name': name_var.get().strip(),
+             'origin': str(st.get('members_origin', '')), 'stars_id': id(st['stars'])}
+        if P['kind'] == 'gc':                           # v5.19: globular-cluster fit
             try:
-                ef = None if efit_var.get() else float(efix_var.get().replace(',', '.'))
-                fe = float(gcfeh_var.get().replace(',', '.').replace('\u2212', '-')) if gcfeh_var.get().strip() else None
-                vh = float(gcvhb_var.get().replace(',', '.')) if gcvhb_var.get().strip() else None
-                key = ('gc', id(st['stars']), np.asarray(st['mask'], bool).tobytes(), ef, fe, vh)
-                cache = st.setdefault('fit_cache', {})
-                if cache.get('_stars') is not st['stars']:
-                    cache.clear(); cache['_stars'] = st['stars']
-                fields = ('C0', 'M_abs', 'eM_abs', 'spt', 'ms_res', 'fit_used', 'hb')
-                if key in cache:
-                    fit, vals = cache[key]
-                    for s_, v_ in zip(st['stars'], vals):
+                P['ef'] = None if efit_var.get() else float(efix_var.get().replace(',', '.'))
+                P['fe'] = float(gcfeh_var.get().replace(',', '.').replace('\u2212', '-')) if gcfeh_var.get().strip() else None
+                P['vh'] = float(gcvhb_var.get().replace(',', '.')) if gcvhb_var.get().strip() else None
+                P['mb'] = i['band1'] if magband_var.get() == 'blue' else i['band2']
+            except Exception as e:
+                raise ValueError(f"Globular-cluster fit not possible: {e}")
+            return P
+        try:
+            P['ef'] = None if efit_var.get() else float(efix_var.get().replace(',', '.'))   # v5.23: '0,3'
+            kind = seqkind_var.get()
+            P['seqsrc'] = 'ZAMS' if kind == 'zams' else (seqfile_var.get().strip() or None) if kind == 'file' else None
+            P['mb'] = i['band1'] if magband_var.get() == 'blue' else i['band2']
+            P['rng'] = (sptlo_var.get().strip(), spthi_var.get().strip())
+            P['est'] = 'mode' if robust_var.get() else 'median'
+        except Exception as e:
+            raise ValueError(f"Main-sequence fit not possible: {e}")
+        P['iso'] = bool(iso_on_var.get())
+        if P['iso']:
+            try:
+                P['age_fixed'] = None if iso_fit_var.get() else float(iso_age_var.get().replace(',', '.'))
+                P['ifile'] = iso_file_var.get().strip() or None
+                P['imh'] = None if P['ifile'] else cc.parse_mh(iso_mh_var.get())
+            except Exception as e:
+                P['iso_error'] = str(e)
+        return P
+
+    _FIT_CACHE_MAX = 32
+    fit_cache_lock = threading.Lock()
+
+    def _cache_put(cache, key, val):
+        """v5.29: the fit cache keeps the last _FIT_CACHE_MAX fits (it grew with every cut edit)."""
+        with fit_cache_lock:
+            cache.pop(key, None)
+            cache[key] = val
+            keys = [k_ for k_ in cache if k_ != '_stars']
+            for k_ in keys[:max(0, len(keys) - _FIT_CACHE_MAX)]:
+                cache.pop(k_, None)
+
+    class _Overtaken(Exception):
+        pass
+
+    def _fit_compute(stars, mask, P, cache, alive=lambda: True):
+        """Worker part of the fit (no Tk): fits on `stars` (copies of the star dicts) -> dict with fit, plx,
+        text. Fits already done for this measurement and these settings are reused (v5.13.1: switching
+        cuts back and forth, e.g. members only <-> all, is instant). v5.29: alive() is checked between the
+        steps - a fit overtaken by a newer edit stops early (its result would be dropped anyway)."""
+        i = P['i']
+        if P['kind'] == 'gc':
+            try:
+                key = ('gc', P['stars_id'], np.asarray(mask, bool).tobytes(), P['ef'], P['fe'], P['vh'], P['mb'],
+                       i['band1'], i['band2'])               # v5.29: band of the magnitude axis in the key
+                hit = cache.get(key)
+                if hit is not None:
+                    fit, vals = hit
+                    for s_, v_ in zip(stars, vals):
                         s_.update(v_)
                 else:
                     from python import globular_fit as gf
-                    fit = gf.fit_globular(st['stars'], st['mask'], i['band1'], i['band2'],
-                                          i['band1'] if magband_var.get() == 'blue' else i['band2'],
-                                          E_fixed=ef, feh_fixed=fe, v_hb=vh)
-                    cache[key] = (fit, [{k: s_.get(k) for k in fields if k in s_} for s_ in st['stars']])
+                    fit = gf.fit_globular(stars, mask, i['band1'], i['band2'], P['mb'],
+                                          E_fixed=P['ef'], feh_fixed=P['fe'], v_hb=P['vh'])
+                    _cache_put(cache, key, (fit, [{k: s_.get(k) for k in _FIT_FIELDS if k in s_} for s_ in stars]))
             except Exception as e:
-                fit_txt.delete('1.0', 'end')
-                fit_txt.insert('end', f"Globular-cluster fit not possible: {e}")
-                return None
-            st['fit'] = fit
-            st['plx'] = None
-            fit_txt.delete('1.0', 'end')
-            fit_txt.insert('end', "\n".join(cc.fit_lines(fit, st['stars'], st['mask'], None, name_var.get().strip())))
-            return fit
+                return {'fit': None, 'text': f"Globular-cluster fit not possible: {e}"}
+            return {'fit': fit, 'plx': None, 'text': "\n".join(cc.fit_lines(fit, stars, mask, None, P['name']))}
+        ef, rng, est, mb = P['ef'], P['rng'], P['est'], P['mb']
         try:
-            ef = None
-            if not efit_var.get():
-                ef = float(efix_var.get().replace(',', '.'))      # v5.23: '0,3' as in the GC fit
-            kind = seqkind_var.get()
-            seqsrc = 'ZAMS' if kind == 'zams' else (seqfile_var.get().strip() or None) if kind == 'file' else None
-            seq = cc.read_sequence(seqsrc)
-            mb = i['band1'] if magband_var.get() == 'blue' else i['band2']
-            rng = (sptlo_var.get().strip(), spthi_var.get().strip())
-            est = 'mode' if robust_var.get() else 'median'
-            # v5.13.1: fits already done for this measurement and these settings are reused (switching cuts
-            # back and forth, e.g. members only <-> all, is instant)
-            key = (id(st['stars']), np.asarray(st['mask'], bool).tobytes(), i['band1'], i['band2'], mb, ef,
-                   str(seqsrc), est, rng)
-            cache = st.setdefault('fit_cache', {})
-            if cache.get('_stars') is not st['stars']:
-                cache.clear(); cache['_stars'] = st['stars']
-            fields = ('C0', 'M_abs', 'eM_abs', 'spt', 'ms_res', 'fit_used')
-            if key in cache:
-                fit, vals = cache[key]
-                for s_, v_ in zip(st['stars'], vals):
+            seq = cc.read_sequence(P['seqsrc'])
+            key = (P['stars_id'], np.asarray(mask, bool).tobytes(), i['band1'], i['band2'], mb, ef,
+                   str(P['seqsrc']), est, rng)
+            hit = cache.get(key)
+            if hit is not None:
+                fit, vals_ = hit
+                for s_, v_ in zip(stars, vals_):
                     s_.update(v_)
             else:
-                fit = cc.fit_main_sequence(st['stars'], st['mask'], i['band1'], i['band2'], mb, E_fixed=ef,
+                fit = cc.fit_main_sequence(stars, mask, i['band1'], i['band2'], mb, E_fixed=ef,
                                            seq=seq, estimator=est, spt_range=rng if any(rng) else None)
-                cache[key] = (fit, [{k: s_.get(k) for k in fields if k in s_} for s_ in st['stars']])
+                vals_ = [{k: s_.get(k) for k in _FIT_FIELDS if k in s_} for s_ in stars]
+                _cache_put(cache, key, (fit, vals_))
         except Exception as e:
-            fit_txt.delete('1.0', 'end')
-            fit_txt.insert('end', f"Main-sequence fit not possible: {e}")
-            return None
-        if iso_on_var.get():
+            return {'fit': None, 'text': f"Main-sequence fit not possible: {e}"}
+        if not alive():
+            raise _Overtaken()
+        if P['iso']:
             try:
-                age_fixed = None if iso_fit_var.get() else float(iso_age_var.get().replace(',', '.'))
-                ifile = iso_file_var.get().strip() or None
-                imh = None if ifile else cc.parse_mh(iso_mh_var.get())
+                if P.get('iso_error'):
+                    raise ValueError(P['iso_error'])
+                age_fixed, ifile, imh = P['age_fixed'], P['ifile'], P['imh']
                 ikey = key + (age_fixed, ifile, imh)
-                if ikey not in cache:
+                iso_ = cache.get(ikey)
+                if iso_ is None:
                     isos = cc.read_isochrones(ifile, mh=imh)
                     alts = []
                     if age_fixed is None and ef is None and fit.get('eE_BV', 0) > 0:
                         for e_ in (fit['E_BV'] - fit['eE_BV'], fit['E_BV'] + fit['eE_BV']):
+                            if not alive():
+                                raise _Overtaken()
                             try:
                                 alts.append(cc.fit_main_sequence(
-                                    st['stars'], st['mask'], i['band1'], i['band2'], mb, E_fixed=max(e_, 0.0),
+                                    stars, mask, i['band1'], i['band2'], mb, E_fixed=max(e_, 0.0),
                                     seq=seq, estimator=est, spt_range=rng if any(rng) else None, nboot=0))
                             except Exception:
                                 pass
-                        for s_, v_ in zip(st['stars'], cache[key][1]):      # the alt fits overwrite per-star values
+                        for s_, v_ in zip(stars, vals_):      # the alt fits overwrite per-star values
                             s_.update(v_)
-                    cache[ikey] = cc.fit_age(st['stars'], st['mask'], fit, isos, age_fixed=age_fixed, alt_fits=alts)
-                fit = dict(fit, iso=cache[ikey])
+                    if not alive():
+                        raise _Overtaken()
+                    iso_ = cc.fit_age(stars, mask, fit, isos, age_fixed=age_fixed, alt_fits=alts)
+                    _cache_put(cache, ikey, iso_)
+                fit = dict(fit, iso=iso_)
+            except _Overtaken:
+                raise
             except Exception as e:
                 fit = dict(fit, iso_error=str(e))
-        st['fit'] = fit
         # v5.28: the parallax zero point of the member list's Gaia release (CG20 = DR2: -0.029 mas, Lindegren et al.
         # 2018, A&A 616, A2; DR3: -0.017 mas, Lindegren et al. 2021); before always the DR3 value
-        st['plx'] = cc.parallax_distance(st['stars'], st['mask'],
-                                         plx_zero=-0.029 if 'DR2' in str(st.get('members_origin', '')) else -0.017)
-        fit_txt.delete('1.0', 'end')
-        fit_txt.insert('end', "\n".join(cc.fit_lines(fit, st['stars'], st['mask'], st['plx'], name_var.get().strip())))
+        plx = cc.parallax_distance(stars, mask, plx_zero=-0.029 if 'DR2' in P['origin'] else -0.017)
+        text = "\n".join(cc.fit_lines(fit, stars, mask, plx, P['name']))
         if fit.get('iso_error'):
-            fit_txt.insert('end', "\nIsochrone age not possible: " + fit['iso_error'])
-        return fit
+            text += "\nIsochrone age not possible: " + fit['iso_error']
+        return {'fit': fit, 'plx': plx, 'text': text}
+
+    def do_fit(then):
+        """Fit with the current selection -> st['fit'] (None on failure), then then(fit) in the main thread.
+        v5.29: the fit runs in a worker thread on copies of the star dicts (1-3 s were spent on the GUI
+        thread after every cut edit); a result that is overtaken by a newer edit is dropped."""
+        st['fit'] = None
+        fit_gen['n'] += 1                   # first: a fit still running is dropped also after an early return
+        gen = fit_gen['n']
+        if not st['stars'] or st['mask'] is None:
+            return then(None)
+        if st['info']['mode'] == 'instrumental':
+            fit_txt.delete('1.0', 'end')
+            fit_txt.insert('end', "Not calibrated (instrumental magnitudes) - a main-sequence fit needs a catalogue.")
+            return then(None)
+        try:
+            P = _fit_params()
+        except ValueError as e:
+            fit_txt.delete('1.0', 'end')
+            fit_txt.insert('end', str(e))
+            return then(None)
+        stars_live, mask = st['stars'], np.array(st['mask'], copy=True)
+        copies = [dict(s_) for s_ in stars_live]
+        cache = st.setdefault('fit_cache', {})
+        if cache.get('_stars') is not stars_live:
+            with fit_cache_lock:
+                cache.clear(); cache['_stars'] = stars_live
+        if not st['busy']:
+            status_var.set("Fitting ...")
+
+        def work():
+            try:
+                res = _fit_compute(copies, mask, P, cache, alive=lambda: gen == fit_gen['n'])
+            except _Overtaken:
+                return                                         # v5.29: a newer fit runs
+            except Exception as e:
+                res = {'fit': None, 'text': f"Fit not possible: {e}"}
+
+            def apply():
+                if gen != fit_gen['n'] or st['stars'] is not stars_live:
+                    return                                    # overtaken by a newer edit / new measurement
+                for s_, c_ in zip(stars_live, copies):        # per-star results of the fit
+                    s_.update({k: c_[k] for k in _FIT_FIELDS if k in c_})
+                st['fit'] = res['fit']
+                if res['fit'] is not None:
+                    st['plx'] = res.get('plx')
+                fit_txt.delete('1.0', 'end')
+                fit_txt.insert('end', res['text'])
+                then(res['fit'])
+            try:
+                root.after(0, apply)
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
 
     def fit_button():
         if not st['stars']:
@@ -829,6 +974,7 @@ def build(parent, root, vars_dict, hooks):
     def fit_off():
         st['fit_on'] = False
         st['fit'] = None
+        fit_gen['n'] += 1                  # v5.29: a fit still running is dropped
         fit_txt.delete('1.0', 'end')
         replot()
 
@@ -906,7 +1052,7 @@ def build(parent, root, vars_dict, hooks):
         st['mask'] = mask
         i = st['info']
         try:
-            rmax = float(c['r_max']) if c['r_max'] else None
+            rmax = float(c['r_max'].replace(',', '.')) if c['r_max'] else None    # v5.29: '4,5' (circle was missing)
         except ValueError:
             rmax = None
         try:
@@ -915,7 +1061,12 @@ def build(parent, root, vars_dict, hooks):
             rmin = None
         meta = dict(i, mag_band=c['mag_band'], r_max=rmax, r_min=rmin)
         st['meta'] = meta
-        fit = do_fit() if st['fit_on'] else None
+        if st['fit_on']:
+            do_fit(lambda fit_: _draw(fit_, mask, meta))    # v5.29: fit in the background, then drawn
+        else:
+            _draw(None, mask, meta)
+
+    def _draw(fit, mask, meta):
         h = 11.0 if fit else 6.2
         if abs(fig.get_size_inches()[1] - h) > 0.1:
             fig.set_size_inches(11, h)
@@ -1004,4 +1155,3 @@ def build(parent, root, vars_dict, hooks):
             st['files'] = ps
             refresh_files()
     files_var.trace_add('write', files_changed)
-    vars_dict['cmd_refresh'] = refresh_files

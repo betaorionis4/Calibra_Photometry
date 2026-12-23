@@ -10,8 +10,8 @@ Per target:
   * exposure time: from the standard exposure times of the setup - the longest one that does
     not saturate the star at its brightest, not longer than period/50 (time resolution), with
     the signal-to-noise ratio at its faintest reported; shorter times if even the shortest
-    standard time saturates. Zero point: measured value of the setup (planning 'zp_v_e' in
-    e-/s for V = 0), else estimated from the aperture.
+    standard time saturates. Zero point: measured value of the setup (planning 'zp_v_e': the V
+    magnitude that gives 1 e-/s; v5.29: the text said e-/s at V = 0), else estimated from the aperture.
   * how long: eclipsing binaries with epoch and period - the predicted minimum +-
     (6 % of the period, at least 45 min, at most 3 h) if it falls in the night; short periods
     (<= 0.5 d) - one period (plus 30 min, at most 5 h); 0.5-1 d - 2 h; longer periods / Miras /
@@ -49,10 +49,14 @@ def _f(v):
 
 # ------------------------------------------------------------------ photometric model
 def zp_e(setup, band='V'):
-    """Zero point in electrons/s (magnitude giving 1 e-/s) for a band. Measured value of the
-    setup ('planning'->'zp_v_e', V band; other bands scaled) or estimated from the aperture."""
+    """Zero point (the magnitude giving 1 e-/s) for a band. Measured value of the setup
+    ('planning'->'zp_v_e', V band; other bands scaled) or estimated from the aperture."""
     pl = setup.get('planning') or {}
     meas = _f(pl.get('zp_v_e'))
+    if meas is not None and meas > 40.0:
+        # v5.29: a flux (e-/s at V = 0, as the old label asked for) instead of a magnitude - converted;
+        # used as a magnitude it overflowed and Compute Plan failed
+        meas = 2.5 * math.log10(meas)
     ratio = 2.5 * math.log10(_BAND_PHOTONS.get(band, _BAND_PHOTONS['V']) / _BAND_PHOTONS['V'])
     if meas is not None:
         return meas + ratio, 'measured'

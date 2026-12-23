@@ -86,14 +86,6 @@ _COLS = {
     'min': ('min', 'magmin', 'mag_min'),
     'period': ('period', 'per'),
 }
-# which quantities each catalogue needs
-_NEEDS = {
-    'ATLAS': ('g_sdss', 'r_sdss'),
-    'GAIA_DR3': ('G', 'BP', 'RP'),
-    'APASS': ('V', 'B'),
-    'VSX': ('type',),
-    'LANDOLT': ('V',),
-}
 # RefCat2 column order (files without header)
 REFCAT2_COLS = ['ra', 'dec', 'plx', 'dplx', 'pmra', 'dpmra', 'pmdec', 'dpmdec', 'gaia', 'dgaia', 'bp', 'dbp',
                 'rp', 'drp', 'teff', 'agaia', 'dupvar', 'ag', 'rp1', 'r1', 'r10', 'g', 'dg', 'gchi', 'gcontrib',
@@ -305,6 +297,10 @@ def _delimiter(line):
 def _split(line, delim):
     if delim is None:
         return line.split()
+    # v5.29: a line without quotes (nearly all catalogue lines) is split directly - the same tokens as
+    # csv.reader, which was built anew for every line (3x slower per file); quoted lines still use csv
+    if line and len(line) < 131072 and '"' not in line and '\r' not in line and '\n' not in line and '\0' not in line:
+        return [t.strip() for t in line.split(delim)]
     return [t.strip().strip('"') for t in next(csv.reader([line], delimiter=delim))]
 
 
@@ -484,7 +480,15 @@ def _tile_names(ra, dec, radius_deg):
     cosd = max(np.cos(np.radians(min(89.0, max(abs(d0), abs(d1))))), 1e-3)   # worst case: largest |dec|
     dra = radius_deg / cosd
     if max(abs(d0), abs(d1)) > 89.0 or dra >= 180:
-        ras = range(0, 360)
+        # v5.29: near the pole all 360 RA tiles only if the circle contains the pole; otherwise the exact
+        # largest RA offset of a circle of radius r around dec0: arcsin(sin r / cos dec0) (+0.01 deg)
+        if 90.0 - abs(dec) <= radius_deg or radius_deg >= 90.0:
+            ras = range(0, 360)
+        else:
+            x_ = np.sin(np.radians(radius_deg)) / max(np.cos(np.radians(dec)), 1e-12)
+            dra = 180.0 if x_ >= 1.0 else float(np.degrees(np.arcsin(x_))) + 0.01
+            ras = range(0, 360) if dra >= 180 else \
+                {k % 360 for k in range(int(np.floor(ra - dra)), int(np.floor(ra + dra)) + 1)}
     else:
         # v5.24: exactly the tiles from floor(ra - dra) to floor(ra + dra) (the arange with a
         # step of 1 deg and an end of +1 could add one more tile, which was then read in full)
@@ -618,8 +622,7 @@ def _table_index_build(cat, info, progress=None):
     if changed:
         try:
             os.makedirs(paths.CATALOG_CACHE_DIR, exist_ok=True)
-            with open(_index_file(cat), 'w', encoding='utf-8') as f:
-                json.dump(idx, f)
+            paths.write_json_atomic(_index_file(cat), idx)      # v5.29: atomic (a truncated index was rebuilt)
         except OSError:
             pass
     return idx
@@ -1059,7 +1062,7 @@ def query(catalog_name, ra, dec, radius_arcmin, verbose=False):
         if len(cand) > 1:              # v4.31: overlapping downloads (e.g. APASS DR10 boxes) - drop duplicates
             seen, uniq = set(), []
             for r_ in rows:
-                k_ = (round(r_['_ra'], 5), round(r_['_dec'], 5))
+                k_ = (round(r_['_ra'] % 360.0, 5) % 360.0, round(r_['_dec'], 5))     # v5.29: 0 = 360 deg
                 if k_ not in seen:
                     seen.add(k_)
                     uniq.append(r_)
@@ -1070,18 +1073,36 @@ def query(catalog_name, ra, dec, radius_arcmin, verbose=False):
 
 
 # ------------------------------------------------------------------ values
-def value(row, key):
-    """Float value of a quantity ('g_sdss', 'r_sdss', 'G', 'BP', 'RP', 'V', 'B', 'BV', 'max', ...)
-    from a raw row; millimag integers are converted; missing -> nan."""
-    cols = list(row.keys())
+_COLUMN_OF = {}     # v5.29: (column names of a row, quantity) -> column name or None
+
+
+def _column(row, key):
+    """Column of `row` holding quantity `key` - looked up once per column layout (all rows of one
+    catalogue file share it; the name normalisation per cell took most of the conversion time)."""
+    ck = (tuple(row), key)
+    try:
+        return _COLUMN_OF[ck]
+    except KeyError:
+        pass
+    cols = list(row)
     aliases = _COLS[key]
     if key in ('G',) and 'phot_g_mean_mag' not in row and 'gaia' in row and 'g' in row:
         aliases = ('gaia',)            # RefCat2: 'g' is Pan-STARRS g, 'gaia' is Gaia G
     i = _find([c.lower() for c in cols], aliases)
-    if i is None:
+    if len(_COLUMN_OF) > 5000:
+        _COLUMN_OF.clear()
+    _COLUMN_OF[ck] = c = (cols[i] if i is not None else None)
+    return c
+
+
+def value(row, key):
+    """Float value of a quantity ('g_sdss', 'r_sdss', 'G', 'BP', 'RP', 'V', 'B', 'BV', 'max', ...)
+    from a raw row; millimag integers are converted; missing -> nan."""
+    c = _column(row, key)
+    if c is None:
         return np.nan
     try:
-        v = float(str(row[cols[i]]).strip())
+        v = float(str(row[c]).strip())
     except ValueError:
         return np.nan
     if key in ('max', 'min', 'period', 'BV', 'UB', 'VR', 'RI', 'VI'):   # colours may be negative
@@ -1094,9 +1115,8 @@ def value(row, key):
 
 
 def text(row, key):
-    cols = list(row.keys())
-    i = _find([c.lower() for c in cols], _COLS[key])
-    return str(row[cols[i]]).strip() if i is not None else ''
+    c = _column(row, key)
+    return str(row[c]).strip() if c is not None else ''
 
 
 # ------------------------------------------------------------------ GCVS lists
@@ -1120,7 +1140,7 @@ def gcvs_in_field(ra, dec, radius_arcmin):
     info = _STATE['catalogs'].get('GCVS')
     if not _STATE['use_local'] or not info:
         return None
-    stars = []
+    stars, seen = [], set()
     for f, ent in _gcvs_lists(info):
         _, targets, (tra, tdec), _names = ent
         if not targets:
@@ -1129,6 +1149,10 @@ def gcvs_in_field(ra, dec, radius_arcmin):
         cosang = np.sin(d1) * np.sin(d2) + np.cos(d1) * np.cos(d2) * np.cos(np.radians(tra - ra))
         sep = np.degrees(np.arccos(np.clip(cosang, -1, 1))) * 60.0
         for k in np.where(sep <= radius_arcmin)[0]:
+            nk = name_key(targets[k].get('name', ''))
+            if nk and nk in seen:               # v5.29: the same star in several GCVS files only once
+                continue
+            seen.add(nk)
             t = dict(targets[k])
             t['source'] = 'GCVS (local)'
             stars.append(t)
@@ -1166,7 +1190,8 @@ def name_key(name):
     """Normalised star name for look-ups: case, spaces, underscores and a leading 'GCVS'
     do not matter ('HU Aqr' = 'hu aqr' = 'HU  AQR' = 'HU_Aqr'; 'V1500 Cyg' = 'V 1500 Cyg')."""
     s = re.sub(r'[\s_]+', '', str(name or '')).lower()
-    return s[4:] if s.startswith('gcvs') and len(s) > 4 else s
+    s = s[4:] if s.startswith('gcvs') and len(s) > 4 else s
+    return re.sub(r'^v0+(?=[1-9])', 'v', s)      # v5.29: 'V0533 Cas' = 'V533 Cas' (AAVSO zero padding)
 
 
 def gcvs_lookup(name):

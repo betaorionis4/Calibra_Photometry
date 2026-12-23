@@ -82,9 +82,14 @@ def match_standards(lists, standards, tol_arcsec=2.0):
             continue
         cm = SkyCoord([m['ra'] for m in ms] * u.deg, [m['dec'] for m in ms] * u.deg)
         idx, d2d, _ = cs.match_to_catalog_sky(cm)
+        # v5.29: one-to-one - a measurement close to two standards (a close pair) goes to the closer
+        # one only; before, both standards got the same measurement
+        best = {}
         for i, (j, d) in enumerate(zip(idx, d2d.arcsec)):
-            if d < tol_arcsec:
-                rows[i]['meas'][band] = ms[j]
+            if d < tol_arcsec and (j not in best or d < best[j][1]):
+                best[j] = (i, d)
+        for j, (i, _d) in best.items():
+            rows[i]['meas'][band] = ms[j]
     return [r for r in rows if r['meas']]
 
 

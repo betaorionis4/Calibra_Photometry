@@ -1,6 +1,6 @@
 # References used in Calibra
 
-This page lists the methods, catalogues and formulas that Calibra uses, with the module that uses each one. The code comments and docstrings cite the same papers (v5.25).
+This page lists the methods, catalogues and formulas that Calibra uses, with the module that uses each one. The code comments and docstrings cite the same papers (v5.25; checked again in v5.29).
 
 ## Photometry and noise
 
@@ -8,12 +8,14 @@ This page lists the methods, catalogues and formulas that Calibra uses, with the
 |---|---|---|
 | CCD equation (signal-to-noise, error per star) | Merline, W. J. & Howell, S. B. 1995, Exp. Astron. 6, 163; Howell, S. B., *Handbook of CCD Astronomy*, 2nd ed. (2006), sec. 4.4 | `noise.py`, `aperture_phot.py` |
 | Magnitude error σ_m = 1.0857 / SNR (1.0857 = 2.5 / ln 10) | Howell 2006, sec. 4.4 | `noise.py`, `calibration.py` |
-| Star detection (DAOFIND) | Stetson, P. B. 1987, PASP 99, 191 | `star_detection.py`, `data_mining.py` |
+| Star detection (DAOFIND), DAOPHOT-like PSF photometry | Stetson, P. B. 1987, PASP 99, 191 | `star_detection.py`, `data_mining.py`, `psf_phot.py` |
 | PSF photometry (effective PSF) | Anderson, J. & King, I. R. 2000, PASP 112, 1360 | `psf_phot.py` |
 | Moffat profile | Moffat, A. F. J. 1969, A&A 3, 455 | `neighbours.py` (neighbour subtraction) |
 | Windowed centroid (XWIN) | Bertin, E. & Arnouts, S. 1996, A&AS 117, 393 (SExtractor) | `fastphot.py` |
-| Ensemble differential photometry | Honeycutt, R. K. 1992, PASP 104, 435 | `data_mining.py`, `time_series.py`, `diff_photometry.py` |
+| Ensemble differential photometry | Honeycutt, R. K. 1992, PASP 104, 435 | `data_mining.py`, `noise.ensemble_zero_point` (Light Curves) |
 | Variability indices | Sokolovsky, K. V. et al. 2017, MNRAS 464, 274 | `data_mining.py` |
+| Profile-weighted extraction of a spectrum | Horne, K. 1986, PASP 98, 609 | `spectra.py` |
+| Master bias, dark and flat; flat normalisation | Howell, S. B., *Handbook of CCD Astronomy*, 2nd ed. (2006), ch. 4; Berry, R. & Burnell, J., *The Handbook of Astronomical Image Processing*, 2nd ed. (2005) | `master_frames.py` |
 
 ## Catalogues
 
@@ -26,7 +28,8 @@ This page lists the methods, catalogues and formulas that Calibra uses, with the
 | Stetson standard fields | Stetson, P. B. 2000, PASP 112, 925 (data: CADC/CANFAR, STETSON/Standards) |
 | AAVSO VSX | Watson, C. L., Henden, A. A. & Price, A. 2006, SASS 25, 47 (VizieR B/vsx) |
 | GCVS | Samus, N. N. et al. 2017, Astron. Rep. 61, 80 (VizieR B/gcvs) |
-| Globular clusters | Harris, W. E. 1996, AJ 112, 1487 (2010 edition) |
+| Globular clusters | Harris, W. E. 1996, AJ 112, 1487 (2010 edition: arXiv:1012.3224) |
+| Open clusters, members | Cantat-Gaudin, T. et al. 2020, A&A 640, A1; Hunt, E. L. & Reffert, S. 2023, A&A 673, A114 |
 
 ## Conversions between photometric systems
 
@@ -36,7 +39,7 @@ This page lists the methods, catalogues and formulas that Calibra uses, with the
 | Gaia G, BP, RP → V, Rc, Ic | Riello, M. et al. 2021, A&A 649, A3 (Table C2); Gaia DR3 documentation sec. 5.5.1 | `calibration.py` |
 | Pan-STARRS g, r, i → Rc, Ic | Tonry, J. L. et al. 2012, ApJ 750, 99 (Table 6) | `calibration.py` |
 | Sloan r, i → Rc, Ic | Lupton 2005, https://www.sdss3.org/dr8/algorithms/sdssUBVRITransform.php | `calibration.py` |
-| Gaia parallax zero point | Lindegren, L. et al. 2021, A&A 649, A4 | `cluster_cmd.py` |
+| Gaia parallax zero point | Lindegren, L. et al. 2018, A&A 616, A2 (DR2); 2021, A&A 649, A4 (DR3) | `cluster_tab.py`, `cluster_cmd.py` |
 
 ## Transformation and extinction
 
@@ -62,6 +65,8 @@ This page lists the methods, catalogues and formulas that Calibra uses, with the
 - Kovács, G., Zucker, S. & Mazeh, T. 2002, A&A 391, 369 — BLS.
 - Deeming, T. J. 1975, Ap&SS 36, 137 — spectral window.
 - Montgomery, M. H. & O'Donoghue, D. 1999, DSSN 13, 28 — frequency, amplitude and phase errors.
+- Press, W. H. & Rybicki, G. B. 1989, ApJ 338, 277 — fast Lomb-Scargle (extirpolation).
+- Baluev, R. V. 2008, MNRAS 385, 1279 — false-alarm probability of the periodogram peak.
 - Breger, M. et al. 1993, A&A 271, 482 — S/N ≥ 4 criterion.
 - More in [period_analysis_guide.md](period_analysis_guide.md).
 
@@ -70,10 +75,25 @@ This page lists the methods, catalogues and formulas that Calibra uses, with the
 - Pickles, A. J. 1998, PASP 110, 863 — stellar spectral library (`spectral_class.py`).
 - Cardelli, J. A., Clayton, G. C. & Mathis, J. S. 1989, ApJ 345, 245 — extinction law (`spectral_class.py`).
 - Schlegel, D. J., Finkbeiner, D. P. & Davis, M. 1998, ApJ 500, 525 (table 6) — A_X / E(B−V) (`cluster_cmd.py`).
+- Pecaut, M. J. & Mamajek, E. E. 2013, ApJS 208, 9 — dwarf colour sequence, spectral types (`cluster_cmd.py`, `spectral_class.py`).
+- Bressan, A. et al. 2012, MNRAS 427, 127 — PARSEC isochrones (`cluster_cmd.py`, `globular_fit.py`).
+- Chen, Y. et al. 2019, A&A 632, A105 — YBC bolometric corrections of the PARSEC tables (`cluster_cmd.py`).
+- Buonanno, R. et al. 1998, A&A 333, 505 — vertical method ΔV(TO−HB) for ages (`globular_fit.py`; to be checked against the paper).
+- Sarajedini, A. 1994, AJ 107, 618 — reddening and metallicity from the red-giant branch (`globular_fit.py`; to be checked against the paper).
+- Salaris, M., Chieffi, A. & Straniero, O. 1993, ApJ 414, 580 — [M/H] from [Fe/H] and α enhancement (`globular_fit.py`).
 - Grating equation d sin θ = m λ, small-angle form (`spectra.py`).
-- Meeus, J., *Astronomical Algorithms*, 2nd ed. (1998) — Sun, Moon, sidereal time, precession (`planner.py`).
+- Meeus, J., *Astronomical Algorithms*, 2nd ed. (1998); *The Astronomical Almanac* (U.S. Naval Observatory / HM Nautical Almanac Office), section C (low-precision Sun) — Sun, Moon, sidereal time, precession (`planner.py`).
 - Bessell, M. S., Castelli, F. & Plez, B. 1998, A&A 333, 231 — zero-magnitude fluxes for the exposure estimates (`nina_export.py`).
 - More in the Cluster CMD handbook.
+
+## Values without a published source
+
+These are Calibra's own choices or fits; they are marked as such in the code.
+
+- The B polynomial of `calibration.gaia_to_vb` (no source recorded; the V polynomial is Riello et al. 2021, Table C2). Check it against standard stars before relying on Gaia-derived B.
+- The factor 1.06 = √(9/8) in the spectrum noise estimate (residuals from a 9-point running mean; derived in the comment).
+- `period_analysis.times_of_maximum` (Calibra's own procedure: the fitted light-curve template or a local fit per cycle, see its docstring).
+- The faint-target upper limit: measured flux + 3σ at the fixed position.
 
 ## Software
 

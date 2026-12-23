@@ -26,9 +26,19 @@ def path_for(target):
     return os.path.join(paths.AAVSO_SEQUENCES_DIR, f"{k}.json")
 
 
+def _old_path(target):
+    """v5.29: file name before 5.29 (name_key kept the zero padding: 'v0533cas.json')."""
+    s = re.sub(r'[\s_]+', '', str(target or '')).lower()
+    s = s[4:] if s.startswith('gcvs') and len(s) > 4 else s
+    k = re.sub(r'[^a-z0-9+\-.]+', '_', s) or 'unnamed'
+    return os.path.join(paths.AAVSO_SEQUENCES_DIR, f"{k}.json")
+
+
 def load(target):
     """Stored sequence {'target', 'fetched', 'fov_arcmin', 'catalog', 'stars', ...} or None."""
     p = path_for(target)
+    if not os.path.exists(p) and os.path.exists(_old_path(target)):
+        p = _old_path(target)
     try:
         with open(p, encoding='utf-8') as f:
             d = json.load(f)
@@ -70,10 +80,7 @@ def save(target, stars, fov_arcmin, catalog=None):
     p = path_for(target)
     d = {'target': target, 'fetched': time.strftime('%Y-%m-%d %H:%M:%S'), 'format': _FORMAT,
          'fov_arcmin': float(fov_arcmin), 'catalog': catalog or '', 'n': len(stars), 'stars': stars}
-    tmp = p + ".tmp"
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(d, f, indent=1, default=float)
-    os.replace(tmp, p)
+    paths.write_json_atomic(p, d, indent=1, default=float)    # v5.29: unique temporary name (was a fixed '.tmp')
     return p
 
 

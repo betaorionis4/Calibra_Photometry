@@ -12,7 +12,7 @@ import time
 
 PAUSE = 600.0          # s a failed service is skipped (first failure)
 PAUSE_MAX = 3600.0     # s, longest pause after repeated failures (v4.46)
-TIMEOUT = 20           # s, astropy/astroquery remote timeout (was 60)
+TIMEOUT = 20           # s, VizieR timeout (astroquery default 60); astropy's (Sesame, 10 s) is only lowered to it
 
 _DOWN = {}
 _FAILS = {}            # consecutive failures per service (v4.46)
@@ -53,16 +53,18 @@ def ok(service):
         _FAILS.pop(service, None)
 
 
-def status():
-    """{service: (since, message)} of the services currently skipped."""
-    with _LOCK:
-        return {k: v for k, v in _DOWN.items() if time.time() - v[0] <= pause(k)}
-
-
 def set_timeout():
-    """Shorter remote timeout for astropy/astroquery requests."""
+    """Shorter remote timeout for astropy/astroquery requests. v5.29: VizieR has its own setting
+    (astroquery.vizier.conf.timeout, 60 s) which this did not change; the astropy timeout (Sesame name
+    look-ups, default 10 s) is no longer raised to TIMEOUT, only lowered."""
     try:
         from astropy.utils.data import Conf
-        Conf.remote_timeout.set(TIMEOUT)
+        if Conf.remote_timeout() > TIMEOUT:
+            Conf.remote_timeout.set(TIMEOUT)
+    except Exception:
+        pass
+    try:
+        from astroquery.vizier import conf as _vconf
+        _vconf.timeout = TIMEOUT
     except Exception:
         pass

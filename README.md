@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.28 — 2026-12-22  
+**Version:** 5.29 — 2026-12-23  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -25,6 +25,19 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Grating spectra**: slitless spectra (e.g. Star Analyser) in the FITS viewer - extraction, wavelength scale, line identification, deblending in crowded fields and spectral classification with the Pickles library.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.29 (2026-12-23)
+
+- Second code review, sections 2–6:
+  - **GUI:** settings that did nothing are gone; Period Analysis, FITS viewer and Cluster CMD handle invalid input and stale results; the observer name goes into the light-curve CSV.
+  - **Threads:** all worker threads get their settings from the main thread; a second calibration batch can't start while one runs; session and priority list are written atomically; cloud-only OneDrive files are not opened by accident.
+  - **Speed** (same results): local catalogue conversion 10× faster, aperture sums 50× faster, Cluster CMD fit in the background, AAVSO Data redraws without recomputing HJD, faster Data Mining, spectra batch, two-band partner search and polar catalogue fields.
+  - **New option:** "fast PSF" for the neighbour correction in Light Curves (about 3× faster per frame, slightly different fluxes; off by default).
+  - **Clean-up and references:** unused code removed; `docs/references.md` checked against the code and extended.
+- Third code review, also in 5.29:
+  - **Results:** FITS cubes in Light Curves; GCVS amplitudes read as magnitudes; the Gaia DR2 zero point for Cantat-Gaudin member files; both fixed parameters kept in the globular-cluster fit; NINA exposure for every filter; standards matched one-to-one; a cached rerun keeps HJD.
+  - **GUI and files:** cloud-only OneDrive files skipped in more places; caches, masters and calibrated frames written atomically; Data Mining, Period Analysis, plate solving and Field Variables fixes.
+  - **Speed and clean-up:** an unchanged Light Curves rerun reads no frame again; one File Manager refresh per batch; faster viewer markers; more unused code removed and references added.
 
 ## What's new in v5.28 (2026-12-22)
 

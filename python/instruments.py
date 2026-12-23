@@ -105,10 +105,7 @@ def load(name):
 def save(setup):
     os.makedirs(paths.INSTRUMENTS_DIR, exist_ok=True)
     p = path_for(setup['name'])
-    tmp = p + ".tmp"
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(setup, f, indent=2, default=str)
-    os.replace(tmp, p)
+    paths.write_json_atomic(p, setup, indent=2, default=str)  # v5.29: unique temporary name (was a fixed '.tmp')
     return p
 
 

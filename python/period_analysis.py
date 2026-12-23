@@ -187,10 +187,12 @@ def frequency_grid(t, fmin=None, fmax=None, oversample=10, max_points=2_000_000)
     return fmin + df * np.arange(n)
 
 
-def amplitude_spectrum(t, y, freq, e=None, nterms=1):
-    """Lomb-Scargle as an amplitude spectrum [unit of y]: semi-amplitude of the
-    best-fitting sinusoid at each frequency (for nterms > 1: of the fundamental
-    is not separated - the 'power' is converted with the single-sine relation)."""
+def amplitude_spectrum(t, y, freq, nterms=1):
+    """Lomb-Scargle as an amplitude spectrum [unit of y]: the semi-amplitude of the best-fitting
+    sinusoid at each frequency, A = sqrt(4 P / N) with the 'psd' power P (exact for nterms = 1).
+    For nterms > 1 the multi-harmonic power is converted with the same single-sine relation, so the
+    value is the amplitude of an equivalent single sinusoid, not that of the fundamental.
+    (v5.29: docstring was garbled.)"""
     from astropy.timeseries import LombScargle
     ls = LombScargle(t, y, dy=None, nterms=nterms, normalization='psd', center_data=True, fit_mean=True)
     p = ls.power(freq, method='fast' if nterms == 1 else 'auto')
@@ -574,7 +576,8 @@ def harmonic_family(fit, i, resolution=None):
     """Indices of frequency i and of fitted frequencies that are its harmonics (2f, 3f ...)."""
     f = fit['freqs'][i]
     if resolution is None:
-        resolution = 0.5 * min(abs(a - b) for a in fit['freqs'] for b in fit['freqs'] if a != b) if len(fit['freqs']) > 1 else 1.0
+        # v5.29: default 1.0 also when all fitted frequencies are equal (min() of nothing raised ValueError)
+        resolution = 0.5 * min((abs(a - b) for a in fit['freqs'] for b in fit['freqs'] if a != b), default=2.0)
         resolution = min(resolution, 0.05 * f)
     out = [i]
     for j, fj in enumerate(fit['freqs']):

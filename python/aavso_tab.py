@@ -8,6 +8,7 @@ build(parent, root, vars_dict, hooks) with hooks:
   'resolve'(name) -> SkyCoord                - star name -> position (local GCVS list, SIMBAD, VSX)
 """
 import os
+import threading
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
@@ -137,7 +138,7 @@ def build(parent, root, vars_dict, hooks):
         except Exception:
             return None, None
 
-    def on_resolve(quiet=False):
+    def on_resolve(quiet=False, draw=True):
         k = current_key()
         if not k:
             return
@@ -152,7 +153,8 @@ def build(parent, root, vars_dict, hooks):
             return
         ra_var.set(c.ra.to_string(unit='hour', sep=':', precision=1, pad=True))
         dec_var.set(c.dec.to_string(unit='deg', sep=':', precision=0, alwayssign=True, pad=True))
-        redraw()
+        if draw:
+            redraw()
 
     ttk.Button(r1, text="Look up", command=on_resolve).pack(side=tk.LEFT, padx=2)
     ttk.Checkbutton(r1, text="HJD", variable=hjd_var, command=lambda: redraw()).pack(side=tk.LEFT, padx=4)
@@ -208,7 +210,8 @@ def build(parent, root, vars_dict, hooks):
         refresh_lists()
         if not (ra_var.get().strip() and dec_var.get().strip()) or getattr(on_target, 'last', None) != k:
             ra_var.set(""); dec_var.set("")
-            on_resolve(quiet=True)
+            if not st.get('restoring'):             # v5.29: restore() resolves in the background if needed
+                on_resolve(quiet=True, draw=False)      # v5.29: drawn once below
         on_target.last = k
         redraw()
 
@@ -363,6 +366,8 @@ def build(parent, root, vars_dict, hooks):
         return np.mod((t - E) / P, 1.0)
 
     def redraw():
+        if st.get('hold'):              # v5.29: restore() draws once at the end (was three times)
+            return
         ax.clear()
         rows = selection()
         st['sel'] = rows
@@ -499,18 +504,53 @@ def build(parent, root, vars_dict, hooks):
 
     # ------------------------------------------------------------------ restore last files
     def restore():
-        fs = [p for p in files_var.get().split(";") if p and os.path.exists(p)]
-        if fs:
-            ra_s, dec_s, tgt = ra_var.get(), dec_var.get(), target_var.get()
-            load(fs, add=False)
-            if ad.target_key(tgt) == current_key() and ra_s and dec_s:
-                ra_var.set(ra_s); dec_var.set(dec_s)
-                redraw()
-        own = [p for p in own_var.get().split(";") if p and os.path.exists(p)]
-        if own:
-            load_own(own)
-        if not fs and not own:
-            redraw()
+        # v5.29: cloud-only OneDrive files are not opened at start (that downloaded them on the GUI thread);
+        # they stay in the session and are loaded with the next restore once they are on this disk
+        saved_files, saved_own = files_var.get(), own_var.get()
+        all_fs = [p for p in saved_files.split(";") if p and os.path.exists(p)]
+        all_own = [p for p in saved_own.split(";") if p and os.path.exists(p)]
+        fs = [p for p in all_fs if not paths.is_cloud_only(p)]
+        own = [p for p in all_own if not paths.is_cloud_only(p)]
+        skipped = (len(all_fs) - len(fs)) + (len(all_own) - len(own))
+        st['hold'] = True
+        st['restoring'] = True
+        try:
+            if fs:
+                ra_s, dec_s, tgt = ra_var.get(), dec_var.get(), target_var.get()
+                load(fs, add=False)
+                if ad.target_key(tgt) == current_key() and ra_s and dec_s:
+                    ra_var.set(ra_s); dec_var.set(dec_s)
+            if own:
+                load_own(own)
+        finally:
+            st['hold'] = False
+            st['restoring'] = False
+        redraw()
+        if skipped:
+            files_var.set(saved_files); own_var.set(saved_own)
+            status_var.set(f"{skipped} file(s) of the last session not loaded: OneDrive, not on this disk "
+                           f"(open them with 'Open AAVSO File(s)...' / 'Add Own Light Curve(s)...' when needed).")
+        k = current_key()
+        if k and not (ra_var.get().strip() and dec_var.get().strip()):
+            # v5.29: the position is looked up in a worker (possibly online); before on the GUI thread at start
+            name = st['summary'][k]['name']
+
+            def work():
+                try:
+                    c = hooks['resolve'](name)
+                except Exception:
+                    return
+
+                def apply():
+                    if current_key() == k and not (ra_var.get().strip() and dec_var.get().strip()):
+                        ra_var.set(c.ra.to_string(unit='hour', sep=':', precision=1, pad=True))
+                        dec_var.set(c.dec.to_string(unit='deg', sep=':', precision=0, alwayssign=True, pad=True))
+                        redraw()
+                try:
+                    root.after(0, apply)
+                except Exception:
+                    pass
+            threading.Thread(target=work, daemon=True).start()
 
     vars_dict['aid_restore'] = restore
     vars_dict['aid_load'] = load

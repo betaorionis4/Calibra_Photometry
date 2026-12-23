@@ -18,10 +18,11 @@ log.setLevel('WARNING')
 from python.star_detection import detect_stars
 from python.psf_fitting import refine_coordinates_psf
 from python.aperture_phot import perform_aperture_photometry
-from python.calibration import match_and_calibrate
+from python.calibration import match_and_calibrate, last_ref_stars
 from python.shift_analysis import generate_shift_report
 from python.filters import classify_band
 from python import paths
+from python.time_series import _header_airmass
 import csv
 import sys
 
@@ -52,17 +53,19 @@ def process_file(fits_filename, config):
     try:
         print(f"Reading {fits_filename}...")
         with fits.open(fits_filename) as hdul:
-            image_data = hdul[0].data
-            header = hdul[0].header
+            # v5.29: the first HDU with image data (compressed frames keep it in an extension) and the
+            # first plane of a cube; before, only hdul[0].data was read
+            hdu_ = next((h for h in hdul if getattr(h, 'data', None) is not None
+                         and getattr(h.data, 'ndim', 0) >= 2), hdul[0])
+            image_data = hdu_.data
+            header = hdu_.header
+            if image_data is not None and image_data.ndim == 3:
+                image_data = image_data[0]
 
         # Check CCD Settings
         exptime = header.get('EXPTIME', 1.0)
         hdr_gain = header.get('GAIN', 'Unknown')
-        try:                                            # v5.7.1: setup gain vs camera EGAIN
-            from python.noise import check_header_gain
-            check_header_gain(config.get('ccd_gain'), header)
-        except Exception:
-            pass
+        # v5.7.1 setup gain vs camera EGAIN: checked in perform_aperture_photometry (effective_gain)
         hdr_offset = header.get('OFFSET', header.get('BLKLEVEL', 'Unknown'))
         
         # Extract RA/Dec for online catalog query
@@ -135,7 +138,6 @@ def process_file(fits_filename, config):
     median_fwhm = refine_coordinates_psf(
         image_data, results, config['box_size'], config['aperture_radius'], 
         config['saturation_limit'], config['max_plots_to_show_per_file'],
-        display_plots=config['display_plots'],
         plot_output_dir=paths.PLOTS_DIR,
         base_filename=base_name,
         print_psf_fitting=config['print_psf_fitting']
@@ -166,7 +168,7 @@ def process_file(fits_filename, config):
     perform_aperture_photometry(
         image_data, results, ap_radius, ann_inner, ann_outer,
         print_table=config['print_star_detection_table'],
-        gain=config['ccd_gain'], read_noise=config['ccd_read_noise'], dark_current=config['ccd_dark_current'], exptime=exptime,
+        gain=config['ccd_gain'],
         header=header, stack_mode=config.get('stack_mode', 'average'),
         sky_noise_factor=config.get('sky_noise_factor', 1.0)
     )
@@ -277,7 +279,10 @@ def process_file(fits_filename, config):
         ]
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
-        
+        # v5.29: a string AIRMASS ('1.234') crashed the ':.4f' format; a missing one was written as 1.0000.
+        # Now empty if missing (readers use 1.0 for an empty airmass in the extinction term, as before)
+        _am_ = _header_airmass(header)
+        _airmass_txt = f"{_am_:.4f}" if np.isfinite(_am_) else ""
         for rs in results:
             writer.writerow({
                 'id': rs.get('id', ''),
@@ -298,7 +303,7 @@ def process_file(fits_filename, config):
                 'mag_inst_err': f"{rs.get('mag_inst_err', 0):.3f}" if 'mag_inst_err' in rs and not np.isnan(rs['mag_inst_err']) else "",
                 'mag_calibrated': f"{rs.get('mag_calibrated', 0):.3f}" if 'mag_calibrated' in rs and not np.isnan(rs['mag_calibrated']) else "",
                 'mag_calibrated_err': f"{rs.get('mag_calibrated_err', 0):.3f}" if 'mag_calibrated_err' in rs and not np.isnan(rs['mag_calibrated_err']) else "",
-                'airmass': f"{header.get('AIRMASS', 1.0):.4f}",
+                'airmass': _airmass_txt,         # v5.29: string AIRMASS parsed, missing -> 'na' (was 1.0000)
                 'is_variable': 'Yes' if rs.get('is_variable', False) else 'No',
                 'peak_raw': f"{rs['peak_raw']:.1f}" if np.isfinite(rs.get('peak_raw', np.nan)) else "",
                 'saturated': 'Yes' if rs.get('saturated', False) else 'No',
@@ -315,7 +320,9 @@ def process_file(fits_filename, config):
         print(f"Generating shift analysis report at {output_md}...")
         shift_stats = generate_shift_report(results, config['reference_catalog'], header, config['match_tolerance_arcsec'], output_md,
                                             center_ra=center_ra, center_dec=center_dec,
-                                            radius_arcmin=catalog_radius)
+                                            radius_arcmin=catalog_radius,
+                                            ref_stars=last_ref_stars(config['reference_catalog'], center_ra,
+                                                                     center_dec, catalog_radius))
         
         if shift_stats:
             print("\n--- Positional Shift Summary (Detected - Reference) ---")
@@ -386,7 +393,7 @@ def _band_for_calibration(filter_name, cfg):
 def combine_processed(processed_results, cfg):
     """v5.3 (step B): combine the results of frames with the same filter and pointing
     (python/multiframe.py) - weighted mean per star instead of stacking. Returns pipeline-style
-    result tuples (csv, filter, zp, None, None) of the combined lists (groups of >= 2 frames)."""
+    result tuples (csv, filter, zp, None, None, None, n_frames) of the combined lists (groups of >= 2 frames)."""
     from python import multiframe as mfr
     from python.calibration import match_and_calibrate
     frames = []
@@ -404,7 +411,7 @@ def combine_processed(processed_results, cfg):
         frames.append({'csv': csv_path, 'fits': src, 'band_filter': filt, 'ra': ra_c, 'dec': dec_c,
                        'object': str(hdr.get('OBJECT', '') or '').strip(), 'header': hdr,
                        'name': os.path.splitext(os.path.basename(src or csv_path))[0],
-                       'airmass': float(hdr.get('AIRMASS', np.nan) or np.nan) if hdr else np.nan,
+                       'airmass': _header_airmass(hdr) if hdr else np.nan,     # v5.29: string AIRMASS
                        'exptime': float(hdr.get('EXPTIME', hdr.get('EXPOSURE', np.nan)) or np.nan) if hdr else np.nan})
     groups = mfr.group_frames(frames, lambda f: _band_for_calibration(f, cfg))
     out = []

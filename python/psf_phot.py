@@ -13,6 +13,7 @@ PSF photometry for crowded fields (v5.13) - globular clusters, dense open cluste
    residual image are added. (photutils' grouped PSFPhotometry merges a cluster core into one giant group
    and needs hours.)
 Positions are 0-based pixels of `data`. Saturated pixels are masked (fit on the wings).
+References: DAOPHOT / ALLSTAR - Stetson, P. B. 1987, PASP 99, 191 (v5.29); ePSF - Anderson & King 2000.
 """
 import time
 import warnings
@@ -123,7 +124,7 @@ def select_psf_stars(xs, ys, peaks, bkg_at, fwhm, saturation, shape, n_max=60, r
     return np.array(cand, dtype=int)
 
 
-def build_epsf(data_sub, xs, ys, fwhm, oversampling=None, log=print):
+def build_epsf(data_sub, xs, ys, fwhm, oversampling=None):         # v5.29: unused log parameter removed
     """Empirical PSF from the stars at (xs, ys) in the background-subtracted image."""
     from astropy.nddata import NDData
     from astropy.table import Table
@@ -229,7 +230,7 @@ def psf_photometry(data, xs, ys, peaks, fwhm, gain=1.0, saturation=np.inf, detec
     if epsf is None:
         rms_at = rms[np.clip(np.round(ys).astype(int), 0, ny - 1), np.clip(np.round(xs).astype(int), 0, nx - 1)]
         sel = select_psf_stars(xs, ys, peaks, bkg_at, fwhm, saturation, data.shape, rms_at=rms_at)
-        epsf, n_psf, ov, _ = build_epsf(sub, xs[sel], ys[sel], fwhm, log=log)
+        epsf, n_psf, ov, _ = build_epsf(sub, xs[sel], ys[sel], fwhm)
     st = _Stamp(epsf)
     var = rms ** 2 + np.clip(sub, 0, None) / max(gain, 1e-6)
     good = np.isfinite(data) & (data < saturation)

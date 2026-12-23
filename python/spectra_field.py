@@ -304,9 +304,6 @@ class FieldModel:
             self._pcache[key] = np.tensordot(w, self.P[nn], axes=1)
         return self._pcache[key]
 
-    def profile(self, x, y, s):
-        return self._prof_from(self._prof_table(x, y), s)
-
     def _prof_from(self, tab, s):
         """profile() with the interpolation table of the star already looked up (v5.26)."""
         sb = min(max((s - self.sc[0]) / self.sbin, 0.0), len(self.sc) - 1.001)   # = np.clip, scalar
@@ -443,17 +440,23 @@ class FieldModel:
         return {'s': s, 'flux': flux, 'blend': blend, 'contam': contam, 'masked': maskf, 'tc': tc,
                 'neighbours': sorted(used)}
 
-    def analyse_star(self, i, use_balmer=True, gate=sp.DEFAULT_GATE_PX):
+    def analyse_star(self, i, use_balmer=True, gate=sp.DEFAULT_GATE_PX, full=True):
         """Result dict in the format of spectra.analyse (for the spectrum window and the CSV export): the main
-        first order deblended, the other order and the projection from spectra.analyse at the field tilt."""
+        first order deblended, the other order and the projection from spectra.analyse at the field tilt.
+        full=False (v5.29, 'All stars' batch): only the main first order - the other order and the projection
+        (a complete spectra.analyse per star) are not computed; the batch does not use them."""
         k = self.k
-        res = sp.analyse(self.data, self.x[i], self.y[i], px_per_nm=k, tilt_guess=self.tilt, gate=gate,
-                         auto_tilt=False, use_balmer=False, saturation=self.saturation)
+        if full:
+            res = sp.analyse(self.data, self.x[i], self.y[i], px_per_nm=k, tilt_guess=self.tilt, gate=gate,
+                             auto_tilt=False, use_balmer=False, saturation=self.saturation)
+        else:
+            res = {'orders': {}}
         e = self.extract(i)
         side = self.side
         dist, flux = e['s'], e['flux']
         good = np.isfinite(flux)
         hp = flux[good] - np.convolve(flux[good], np.ones(9) / 9, mode='same') if good.sum() > 30 else np.array([])
+        # 1.06 = sqrt(9/8): a residual from a 9-point running mean has the variance sigma^2 (1 - 1/9)
         noise = 1.4826 * np.median(np.abs(hp - np.median(hp))) * 1.06 if hp.size else np.nan
         strong = (dist >= k * 420) & (dist <= k * 700) & good
         level = float(np.nanmedian(flux[strong])) if strong.any() else np.nan

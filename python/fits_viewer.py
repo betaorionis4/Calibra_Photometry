@@ -1,7 +1,13 @@
 """
-FITS Viewer Module for StarID/Calibra Photometry Pipeline.
-Provides an interactive GUI for inspecting FITS files, performing real-time 
-photometry, and selecting variable/reference stars.
+FITS Viewer of Calibra.
+Interactive window for inspecting FITS files: real-time aperture photometry and profile fits of
+clicked stars, selection of variable / comparison / check stars, markers of catalogue and VSX stars.
+
+Methods: aperture photometry with a sky annulus and the CCD equation (Merline & Howell 1995, Exp.
+Astron. 6, 163; Howell, Handbook of CCD Astronomy, 2nd ed., sec. 4.4); profile fit with a 2-D
+Gaussian (astropy.modeling), FWHM = 2.355 sigma; zero point = sigma-clipped median of
+(catalogue - instrumental) of the marked reference stars; positions from the FITS WCS (Greisen &
+Calabretta 2002, A&A 395, 1061).
 """
 
 import numpy as np
@@ -104,9 +110,8 @@ class FITSViewer:
         self.variable_star = None # {'x', 'y', 'id', 'markers', ...}
         self.check_star = None
         self.on_the_spot_refs = [] # List of {'x', 'y', 'id', 'markers', ...}
-        self.on_the_spot_zp = None
 
-        # In-memory catalog cache to avoid repeated HTTP queries
+        # In-memory catalogue cache (local copy or online query, see _query_catalog), keyed by position
         self._catalog_cache = {}  # keyed on rounded (ra, dec)
 
         # Attempt to load results from a previous automated pipeline run
@@ -365,7 +370,6 @@ class FITSViewer:
         self.profile_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
 
         self.marker = None
-        self.ref_markers = []
 
         # Event bindings
         self.canvas.mpl_connect('motion_notify_event', self.on_hover)
@@ -420,11 +424,20 @@ class FITSViewer:
         # Determine filter from header to show relevant magnitude
         mag_key = f"{self._band()}_mag"            # v5.8: R/I/U too (chart Rc/Ic), V if missing
 
-        for star in self.aavso_stars:
+        # v5.29: all positions in one call (one SkyCoord per star took ~0.3 ms each, on the GUI thread)
+        try:
+            _pxa, _pya = self.wcs.world_to_pixel(SkyCoord(ra=[float(s_['ra']) for s_ in self.aavso_stars] * u.deg,
+                                                          dec=[float(s_['dec']) for s_ in self.aavso_stars] * u.deg))
+            _pxa, _pya = np.atleast_1d(_pxa), np.atleast_1d(_pya)
+        except Exception:
+            _pxa = _pya = None
+        for k_, star in enumerate(self.aavso_stars):
             try:
                 # Project RA/Dec to pixel coordinates
-                sky = SkyCoord(ra=star['ra']*u.deg, dec=star['dec']*u.deg)
-                px, py = self.wcs.world_to_pixel(sky)
+                if _pxa is not None:
+                    px, py = float(_pxa[k_]), float(_pya[k_])
+                else:
+                    px, py = self.wcs.world_to_pixel(SkyCoord(ra=star['ra']*u.deg, dec=star['dec']*u.deg))
 
                 # Verify if the star is within the visible image bounds
                 ny, nx = self.data.shape
@@ -451,8 +464,9 @@ class FITSViewer:
 
     def _load_vsx_variables(self, vsx_list_given=None):
         """
-        Query AAVSO VSX catalog for variables in the FITS frame,
-        and cross-match them with detected stars in self.results_data.
+        Variable stars of the FITS frame (VSX: local copy, VSX cache or online via calibration.get_vsx_stars,
+        or the list given by the background thread), cross-matched with the detected stars in
+        self.results_data. (v5.29: docstring - it said 'query AAVSO VSX'.)
         """
         if not self.has_wcs:
             print("FITS Viewer: WCS celestial coordinates not found in this image. VSX variable star markers (red squares) will not be shown.")
@@ -477,15 +491,24 @@ class FITSViewer:
             print(f"FITS Viewer: Retrieved {len(vsx_list)} VSX stars in this region (radius {radius_arcmin:.1f} arcmin).")
             self.matched_vsx_stars = []
 
-            for v_star in vsx_list:
+            # v5.29: all positions in one call (1 s for 3000 variables one by one, on the GUI thread)
+            try:
+                _pxa, _pya = self.wcs.world_to_pixel(SkyCoord(ra=[float(v_['ra_deg']) for v_ in vsx_list] * u.deg,
+                                                              dec=[float(v_['dec_deg']) for v_ in vsx_list] * u.deg))
+                _pxa, _pya = np.atleast_1d(_pxa), np.atleast_1d(_pya)
+            except Exception:
+                _pxa = _pya = None
+            for k_, v_star in enumerate(vsx_list):
                 # Exclude constant stars (CST)
                 star_type = str(v_star.get('Type', '')).upper().strip()
                 if 'CST' in star_type:
                     continue
                 try:
                     # Project VSX coordinate to 0-based pixel coordinate
-                    v_sky = SkyCoord(ra=v_star['ra_deg']*u.deg, dec=v_star['dec_deg']*u.deg)
-                    px, py = self.wcs.world_to_pixel(v_sky)
+                    if _pxa is not None:
+                        px, py = float(_pxa[k_]), float(_pya[k_])
+                    else:
+                        px, py = self.wcs.world_to_pixel(SkyCoord(ra=v_star['ra_deg']*u.deg, dec=v_star['dec_deg']*u.deg))
 
                     # Verify if the star falls within the image bounds
                     if 0 <= px < nx and 0 <= py < ny:
@@ -567,6 +590,9 @@ class FITSViewer:
                 print("FITS Viewer: no WCS - initial stars cannot be marked automatically.")
             return
         self.status_var.set("Loading catalogue data in the background - the image can already be used ...")
+        # v5.29: the frame circle is computed here (main thread); the worker threads no longer use the
+        # WCS object (not thread-safe) or Tk (winfo_exists) - they check self._closed instead
+        self._circle = self._frame_circle()
         threading.Thread(target=self._bg_vsx, daemon=True).start()
         threading.Thread(target=self._bg_field, daemon=True).start()
 
@@ -576,7 +602,7 @@ class FITSViewer:
         lst = []
         try:
             from python import local_catalogs as _lc
-            ra, dec, rad = self._frame_circle()
+            ra, dec, rad = self._circle
             try:
                 lst = get_vsx_stars(ra, dec, radius_arcmin=rad, verbose=False) or []
             except Exception as e:
@@ -590,19 +616,25 @@ class FITSViewer:
                                      have[:, 1] - t['dec']) * 3600            # v5.28: RA wrap
                         if d.min() < 5.0:
                             continue
+                    have = np.vstack([have, [[t['ra'], t['dec']]]])     # v5.29: no duplicate GCVS markers
                     lst.append({'id': t.get('name', ''), 'ra_deg': t['ra'], 'dec_deg': t['dec'],
                                 'Type': t.get('type') or '', 'max': t.get('max', np.nan) if t.get('max') not in (None, '') else np.nan,
                                 'min': t.get('min', np.nan) if t.get('min') not in (None, '') else np.nan,
                                 'Period': t.get('period', np.nan) if t.get('period') not in (None, '') else np.nan})
             self._vsx_list = lst
-            if self._alive():
-                self._load_vsx_variables(vsx_list_given=lst)
         except Exception as e:
             print(f"FITS Viewer: variable stars could not be loaded: {e}")
             self._vsx_list = self._vsx_list or []
-        finally:
-            self._vsx_done.set()
-        self._ui(self._draw_vsx_markers)
+
+        def _apply():                   # v5.29: cross-match (WCS) and markers in the main thread
+            try:
+                if self._vsx_list:
+                    self._load_vsx_variables(vsx_list_given=self._vsx_list)
+            except Exception as e_:
+                print(f"FITS Viewer: variable stars could not be matched: {e_}")
+            self._draw_vsx_markers()
+        self._ui(_apply)
+        self._vsx_done.set()            # after _apply is queued, so _field_ready runs after it
 
     def _bg_field(self):
         """Resolve names of the initial stars (local GCVS list first) and load the reference
@@ -624,7 +656,7 @@ class FITSViewer:
             if any(k in cat for k in ("ATLAS", "APASS", "GAIA", "LANDOLT", "STETSON")):
                 from python import local_catalogs as _lc
                 from python.calibration import stars_from_local_rows
-                ra, dec, rad = self._frame_circle()
+                ra, dec, rad = self._circle
                 t0 = time.time()
                 # v4.46: chosen catalogue's local copy, else the local RefCat2 copy (offline first)
                 rows, used = _lc.query_best(self.ref_catalog, ra, dec, rad, verbose=True,
@@ -650,7 +682,7 @@ class FITSViewer:
             # no local copy: identify the initial stars online here (background), cached for marking
             for it in [self.initial_stars.get('variable'), self.initial_stars.get('check')] + \
                     list(self.initial_stars.get('refs', [])):
-                if it and it.get('ra') is not None and self._alive():
+                if it and it.get('ra') is not None and not self._closed:
                     try:
                         self._query_catalog(it['ra'], it['dec'])
                     except Exception:
@@ -926,7 +958,6 @@ class FITSViewer:
 
         self._closed = True                     # v4.34: background threads stop updating
         self.fig.clear()
-        self.ref_markers = []
         self.parent.destroy()
 
     def _load_results(self):
@@ -1223,8 +1254,9 @@ class FITSViewer:
 
     def _query_catalog(self, ra, dec):
         """
-        Query online catalogs (ATLAS, APASS, GAIA, VSX) to identify a star.
-        Prioritizes the AAVSO sequence stars if available.
+        Identify a clicked star: the AAVSO sequence stars first, then the reference catalogue
+        (calibration.get_ref_stars: local copy first if "Prefer local catalogue copies" is on, VizieR
+        only if needed; kept in self._catalog_cache) and the variable-star list. (v5.29: docstring.)
         """
         # 1. Check AAVSO Sequence stars first (High Priority)
         if self.aavso_stars:
@@ -1624,22 +1656,12 @@ class FITSViewer:
         # 2. Reference Ensemble Calculation
         if self.on_the_spot_refs:
             text += "--- REFERENCES (Green) ---\n"
-            # Calculate Zero Point from ensemble (use sigma-clipped stats)
-            zps = [r['cat_mag'] - r['inst_mag'] for r in self.on_the_spot_refs
-                   if r['cat_mag'] is not None and not np.isnan(r['cat_mag'])
-                   and r.get('inst_mag') is not None and np.isfinite(r['inst_mag'])]
-            if len(zps) >= 3:
-                _, median_zp, _ = sigma_clipped_stats(zps, sigma=3.0, maxiters=5)
-                self.on_the_spot_zp = median_zp
-            elif zps:
-                self.on_the_spot_zp = np.median(zps)
-            else:
-                self.on_the_spot_zp = None      # v5.23: no stale ZP when no reference has a catalogue value
-            if self.on_the_spot_zp is not None:
+            # v5.29: one zero-point computation (_zp_sets: sigma-clipped median of the marked references)
+            (zc_, nc_), (zl_, nl_, src_) = self._zp_sets()
+            if zc_ is not None:
                 cat_ = str(self.ref_catalog or 'catalogue')
                 cat_ = os.path.basename(cat_) if os.path.isfile(cat_) else cat_
-                text += f"Ensemble ZP: {self.on_the_spot_zp:.3f}  (from {cat_} values)\n"
-            (zc_, nc_), (zl_, nl_, src_) = self._zp_sets()      # v5.6.1: also the Light Curves values
+                text += f"Ensemble ZP: {zc_:.3f}  (from {cat_} values)\n"
             if zl_ is not None:
                 text += (f"Ensemble ZP: {zl_:.3f}  (from Light Curves values [{src_}], {nl_} star(s)"
                          + (f"; {zl_ - zc_:+.3f} vs catalogue" if zc_ is not None else "") + ")\n")
@@ -1676,7 +1698,6 @@ class FITSViewer:
         for r in self.on_the_spot_refs:
             for m in r['markers']: m.remove()
         self.on_the_spot_refs = []
-        self.on_the_spot_zp = None
 
         self._update_var_panel()
         self._update_ref_panel()
@@ -1710,15 +1731,19 @@ class FITSViewer:
             d_weighted = d_fit_sub * window
 
             # Find the peak in the weighted data to use as our initial guess
-            y_init, x_init = np.unravel_index(np.argmax(d_weighted), d_weighted.shape)
+            # v5.29: nanargmax / finite pixels only - near the image edge the partial cut-out holds NaN, and
+            # argmax returned a NaN corner ("Fit failed" within ~12 px of the edge)
+            if not np.isfinite(d_weighted).any():
+                return None
+            y_init, x_init = np.unravel_index(np.nanargmax(d_weighted), d_weighted.shape)
             x_init, y_init = float(x_init), float(y_init)
 
             # Estimate amplitude at the guessed location (with a fallback)
             try:
                 amp_guess = d_fit_sub[int(round(y_init)), int(round(x_init))]
-                if amp_guess <= 0: amp_guess = np.max(d_fit_sub)
+                if not amp_guess > 0: amp_guess = np.nanmax(d_fit_sub)
             except Exception:
-                amp_guess = np.max(d_fit_sub)
+                amp_guess = np.nanmax(d_fit_sub)
 
             # Bound the centroid to stay within ±3 pixels of the click.
             # This forces the fitter to fit the exact object the user clicked on.
@@ -1733,7 +1758,8 @@ class FITSViewer:
             )
             fitter = fitting.TRFLSQFitter() if hasattr(fitting, 'TRFLSQFitter') else fitting.LevMarLSQFitter()
             yy, xx = np.mgrid[:size, :size]
-            g_fit = fitter(g_init, xx, yy, d_fit_sub)
+            ok_ = np.isfinite(d_fit_sub)
+            g_fit = fitter(g_init, xx[ok_], yy[ok_], d_fit_sub[ok_])
 
             # Convert back to original image coordinates
             x_orig, y_orig = cutout.to_original_position((g_fit.x_mean.value, g_fit.y_mean.value))

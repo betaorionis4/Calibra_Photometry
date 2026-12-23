@@ -13,8 +13,11 @@ from the evolved stars:
    alpha-enhanced clusters) are shifted to the HB distance; with E(B-V) fixed the colour gives [M/H]
    (interpolated between the grid values), with [Fe/H] fixed it gives E(B-V); with both free the slope of the
    RGB (residual trend with magnitude) picks the metallicity - weaker, the two are nearly degenerate.
+   (Simultaneous reddening and metallicity from the RGB: Sarajedini 1994, AJ 107, 618 - v5.29, reference
+   to be checked against the paper.)
 3. Age: only if the main-sequence turn-off (about 3.5 mag below the HB) is measured. 'Vertical method':
-   dV = V(TO) - V(HB) compared with the isochrones of the fitted metallicity. Otherwise the turn-off
+   dV = V(TO) - V(HB) compared with the isochrones of the fitted metallicity (e.g. Buonanno et al. 1998,
+   A&A 333, 505 - v5.29, reference to be checked against the paper). Otherwise the turn-off
    magnitude expected for 12.6 Gyr is given, with the exposure needed to reach it.
 Only B-V with V as magnitude axis.
 """
@@ -73,13 +76,13 @@ def rgb_ridge(V, C, step=0.3):
     return poly, pts
 
 
-def find_hb(V, C, poly, v_bright=None):
+def find_hb(V, C, poly):
     """HB level: the brightest significant peak of the magnitude distribution of the stars bluer than the RGB
     ridge (by > 0.12 mag), at least 1 mag below the brightest star; then the median of the stars within
     +-0.35 mag of it and 0.12 ... 1.0 mag bluer than the ridge. Returns (V_HB, error, mask) or None."""
     ok = np.isfinite(V) & np.isfinite(C)
     ridge = np.polyval(poly, V)
-    vb = np.nanmin(V[ok]) if v_bright is None else v_bright
+    vb = np.nanmin(V[ok])
     cand = ok & (C < ridge - 0.12) & (C > ridge - 1.3) & (V > vb + 1.0)
     if cand.sum() < 8:
         return None
@@ -116,7 +119,7 @@ def _rgb_curve(isos, logage):
     return c[g][o], m[g][o]
 
 
-def _rgb_offsets(V, C, rgb0, dm, curve, E_start=None, it=4):
+def _rgb_offsets(V, C, rgb0, dm, curve):
     """Colour offsets of the RGB stars from the isochrone at apparent modulus dm: (median offset, slope of
     the residual with magnitude, scatter, used mask)."""
     ci, mi = curve
@@ -127,9 +130,9 @@ def _rgb_offsets(V, C, rgb0, dm, curve, E_start=None, it=4):
     cpred = np.full(len(V), np.nan)
     cpred[inside] = np.interp(Mv[inside], mi[::-1], ci[::-1])
     off = C - cpred
-    E = float(np.nanmedian(off[inside])) if E_start is None else E_start
+    E = float(np.nanmedian(off[inside]))
     m = inside & (np.abs(off - E) < 0.3)
-    for _ in range(it):
+    for _ in range(4):
         if m.sum() < 8:
             return None
         E = float(np.median(off[m]))
@@ -198,7 +201,7 @@ def fit_globular(stars, mask, band1='B', band2='V', mag_band='V', E_fixed=None, 
         raise ValueError("metal-poor isochrones missing (python/data/isochrones)")
     grid = np.array(sorted(curves))
 
-    def at(mh_, E_=None):
+    def at(mh_):                        # v5.29: unused E_ parameter removed
         feh_ = mh_ - ALPHA_MH
         dm_ = V_HB - mv_hb(feh_)
         # isochrone of the nearest grid value(s): interpolate the offsets linearly in [M/H]
@@ -239,6 +242,11 @@ def fit_globular(stars, mask, band1='B', band2='V', mag_band='V', E_fixed=None, 
         if r is None:
             raise ValueError("the giant branch does not overlap the isochrone of this metallicity")
         E = r[0]
+        if E_fixed is not None:     # v5.29: both fixed - E(B-V) as given (was silently replaced by the RGB colour)
+            mode = 'both'
+            notes.append(f"E(B-V) and [Fe/H] both fixed: E(B-V) = {float(E_fixed):.3f} used; the giant-branch "
+                         f"colour at this [Fe/H] alone would give {E:.3f} (check)")
+            E = float(E_fixed)
     elif mode == 'E':
         E = float(E_fixed)
         # offset(mh) - E = 0: the offset falls with rising [M/H] (redder RGB)
@@ -272,7 +280,7 @@ def fit_globular(stars, mask, band1='B', band2='V', mag_band='V', E_fixed=None, 
                      "of them (literature [Fe/H], or E(B-V) from a dust map) for a reliable result.")
     E_rgb, slope, scat, used, dm_app = r
     feh = mh - ALPHA_MH
-    if mode != 'E':
+    if mode not in ('E', 'both'):
         E = E_rgb
     # v5.23: A_V = 3.1 E(B-V) as in the Harris (1996, AJ 112, 1487; 2010 ed.) catalogue whose
     # M_V(HB) calibration and distances this fit is compared with (was 3.315, the Schlegel et al. 1998
@@ -280,7 +288,7 @@ def fit_globular(stars, mask, band1='B', band2='V', mag_band='V', E_fixed=None, 
     A_V = R_V_HARRIS * E
     dm0 = dm_app - A_V
     # errors: HB level (statistical), M_V(HB) relation (0.1 mag systematic), E(B-V) error from the RGB
-    eE = 0.0 if mode == 'E' else float(1.2533 * max(scat, 0.02) / np.sqrt(max(used.sum(), 1)))
+    eE = 0.0 if mode in ('E', 'both') else float(1.2533 * max(scat, 0.02) / np.sqrt(max(used.sum(), 1)))
     edm_stat = float(np.hypot(eV_HB, R_V_HARRIS * eE))      # v5.28: the same R_V as A_V above (was 3.315)
     edm_sys = 0.10
     dist = 10 ** (dm0 / 5 + 1)
@@ -317,15 +325,15 @@ def fit_globular(stars, mask, band1='B', band2='V', mag_band='V', E_fixed=None, 
     k = int(np.clip(np.searchsorted(Tm[o], mh), 1, len(o) - 1))
     dcol = To[o][k] - To[o][k - 1]
     dmh_dc = abs((Tm[o][k] - Tm[o][k - 1]) / dcol) if abs(dcol) > 1e-4 else np.nan
-    efeh_sys = float(dmh_dc * 0.03) if mode != 'feh' else 0.0
+    efeh_sys = float(dmh_dc * 0.03) if mode not in ('feh', 'both') else 0.0
     efeh_stat = float(dmh_dc * (eE if mode == 'slope' else 1.2533 * max(scat, 0.02) / np.sqrt(max(used.sum(), 1)))) \
-        if mode != 'feh' else 0.0
+        if mode not in ('feh', 'both') else 0.0
     out = {'kind': 'gc', 'mag_band': 'V', 'colour': 'B-V', 'mode': mode, 'V_HB': V_HB, 'eV_HB': eV_HB,
             'n_hb': n_hb, 'hb_auto': hb_auto, 'MV_HB': mv_hb(feh), 'mh': mh, 'feh': feh,
-            'E_BV': float(E), 'eE_BV': eE, 'E_fixed': mode == 'E', 'feh_fixed': mode == 'feh', 'A_V': A_V,
+            'E_BV': float(E), 'eE_BV': eE, 'E_fixed': mode in ('E', 'both'), 'feh_fixed': mode in ('feh', 'both'), 'A_V': A_V,
             'A_band': A_V, 'E_colour': float(E), 'dm_app': dm_app, 'dm0': dm0, 'edm0_stat': edm_stat,
-            'edm0_sys': edm_sys, 'dist_pc': dist, 'edist_pc': edist, 'dist_ly': dist * 3.26156,
-            'edist_ly': edist * 3.26156, 'n_rgb': int(used.sum()), 'rgb_slope': slope, 'rgb_scatter': scat,
+            'edm0_sys': edm_sys, 'dist_pc': dist, 'edist_pc': edist, 'dist_ly': dist * cc.LY_PER_PC,
+            'edist_ly': edist * cc.LY_PER_PC, 'n_rgb': int(used.sum()), 'rgb_slope': slope, 'rgb_scatter': scat,
             'table': table, 'ridge': poly.tolist(), 'curve': curve, 'age': age, 'n_sel': int(sel.sum()),
             'notes': notes, 'efeh_stat': efeh_stat, 'efeh_sys': efeh_sys}
     # HB level from its horizontal part only ((B-V)0 >= 0): the blue tail of very blue HBs drops in V
@@ -342,7 +350,7 @@ def fit_globular(stars, mask, band1='B', band2='V', mag_band='V', E_fixed=None, 
                 o2['notes'].append(f"HB level from its horizontal part ((B-V)0 >= 0, {int(hz.sum())} stars): "
                                    f"V = {vh:.2f} (all HB stars: {V_HB:.2f})")
                 return o2
-        elif hz.sum() < 8:
+        else:                                   # hz.sum() < 8
             notes.append("few HB stars with (B-V)0 >= 0: the level of a very blue HB lies up to 0.2 mag below "
                          "the RR Lyrae level - distance too long")
     return out
@@ -424,7 +432,7 @@ def gc_lines(fit, cluster=''):
     L.append(f"HB level V(HB) = {g['V_HB']:.2f} +- {g['eV_HB']:.2f}" + (" (automatic)" if g['hb_auto'] else " (by hand)")
              + f"; M_V(HB) = 0.16 [Fe/H] + 0.84 = {g['MV_HB']:+.2f} (Harris 2010)")
     how = {'E': "from the giant-branch colour with E(B-V) fixed",
-           'feh': "fixed", 'slope': "from the slope of the giant branch (E(B-V) free)"}[g['mode']]
+           'feh': "fixed", 'both': "fixed (E(B-V) fixed too)", 'slope': "from the slope of the giant branch (E(B-V) free)"}[g['mode']]
     ef = (f" +- {g['efeh_stat']:.2f} (stat.) +- {g['efeh_sys']:.2f} (B-V calibration +-0.03)"
           if g.get('efeh_sys') else "")
     L.append(f"Metallicity [Fe/H] = {g['feh']:+.2f}{ef} ({how}); isochrones [M/H] = {g['mh']:+.2f} (scaled-solar, "
@@ -456,7 +464,7 @@ def gc_lines(fit, cluster=''):
     return L
 
 
-def plot_gc(ax, stars, mask, fit, meta):
+def plot_gc(ax, stars, mask, fit):          # v5.29: unused meta parameter removed
     """Lower panel: annotated CMD - HB stars, giants used, isochrone, HB level, (expected) turn-off,
     depth limit, absolute-magnitude scale."""
     mask = np.asarray(mask, bool)

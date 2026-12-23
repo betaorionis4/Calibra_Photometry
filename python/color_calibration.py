@@ -3,7 +3,6 @@ import numpy as np
 import matplotlib.pyplot as plt
 from astropy.coordinates import SkyCoord
 import astropy.units as u
-import json
 
 class FitResult:
     """Minimal linregress-like result (slope, intercept, stderr, intercept_stderr, rvalue, chi2_red, n)."""
@@ -14,7 +13,10 @@ class FitResult:
 
 
 def _wls(x, y, sig):
-    """Weighted least squares straight line y = a + b x. Returns FitResult."""
+    """Weighted least squares straight line y = a + b x. Returns FitResult.
+    Normal equations and parameter errors: Bevington & Robinson, Data Reduction and Error Analysis (3rd ed.,
+    2003), ch. 6; Press et al., Numerical Recipes (3rd ed., 2007), sec. 15.2. The errors are scaled by
+    sqrt(chi2_red) when chi2_red > 1 (Birge ratio)."""
     w = 1.0 / np.maximum(sig, 1e-4) ** 2
     S, Sx, Sy = w.sum(), (w * x).sum(), (w * y).sum()
     Sxx, Sxy = (w * x * x).sum(), (w * x * y).sum()
@@ -344,8 +346,8 @@ def derive_color_terms(results_b, results_v, catalog_stars, output_dir, airmass_
                       "max_v_mag": max_v_mag, "exclude_blended": bool(exclude_blended)}
     }
     try:
-        with open(json_path, "w") as jf:
-            json.dump(coeffs, jf, indent=4)
+        from python import paths as _paths
+        _paths.write_json_atomic(json_path, coeffs, indent=4)      # v5.29: atomic (read by Load Last Coefficients)
     except Exception as e:
         print(f"Warning: Could not save coefficients JSON: {e}")
 

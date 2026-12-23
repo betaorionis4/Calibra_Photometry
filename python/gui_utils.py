@@ -56,7 +56,7 @@ class SelectableLabel(tk.Entry):
     A widget that looks and behaves like a tk.Label but allows the user 
     to highlight text with the mouse and copy it.
     """
-    def __init__(self, parent, textvariable=None, text="", font=("Arial", 9), justify=tk.LEFT, fg=None, bg=None, padx=0, pady=0, **kwargs):
+    def __init__(self, parent, textvariable=None, text="", font=("Arial", 9), justify=tk.LEFT, fg=None, bg=None, **kwargs):
         if textvariable is None:
             self._internal_var = tk.StringVar(value=text)
             textvariable = self._internal_var
@@ -75,10 +75,6 @@ class SelectableLabel(tk.Entry):
         super().__init__(parent, textvariable=textvariable, state="readonly", 
                          readonlybackground=bg, fg=fg, relief="flat", borderwidth=0, 
                          highlightthickness=0, font=font, justify=justify, **kwargs)
-        
-        # Handle padding for pack/grid if passed
-        self.padx = padx
-        self.pady = pady
         
         # Add the context menu automatically
         add_copy_context_menu(self)
