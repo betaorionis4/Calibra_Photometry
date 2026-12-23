@@ -1,0 +1,42 @@
+# Calibra literature model
+# name: AE UMa - Niu et al. 2017 (Table 4, 2010)
+# star: AE UMa
+# source: Niu J.-S. et al. 2017, MNRAS 467, 3122, Table 4 (V band, 2010)
+# band: V (differential: AE UMa minus comparison star)
+# convention: sin_cycles
+# note: phases not published - compare with 'free' (amplitudes and phases fitted). Amplitudes converted from mmag to mag. Terms No. 16 and 31 relabelled 3f0-f1 and 5f0-f1 (printed 2f1-f0 and 3f1; the printed frequencies are these combinations). Several printed frequencies are 1 c/d aliases of their combination.
+# base: f0=11.62944, f1=15.01105
+# ephemeris: Niu et al. 2017 eq. 3 (linear): T0=2442062.5818, P=0.086017078
+# ephemeris: Niu et al. 2017 eq. 4 (quadratic): T0=2442062.5822, P=0.086017060, Q=5.45e-14
+# ephemeris: Hintz et al. 1997 eq. 4 (quadratic): T0=2442062.5812, P=0.08601580, Q=-4.941e-12
+term,n_f0,n_f1,frequency,amplitude,phase,sn
+f0,1,0,11.62944,0.21636,,2343.67
+2f0,2,0,23.25888,0.07325,,727.33
+f1,0,1,15.01105,0.04395,,464.85
+3f0,3,0,34.88832,0.02966,,299.18
+f0+f1,1,1,26.64049,0.02876,,294.84
+f1-f0,-1,1,3.42285,0.02736,,282.12
+2f0+f1,2,1,39.34215,0.01507,,150.52
+4f0,4,0,46.55900,0.01302,,126.33
+3f0+f1,3,1,49.94062,0.01026,,97.83
+5f0,5,0,57.15747,0.00419,,37.35
+2f0-f1,2,-1,9.15509,0.00612,,66.30
+4f0+f1,4,1,60.33288,0.00585,,50.38
+f0+2f1,1,2,41.77526,0.00315,,31.22
+2f1,0,2,30.06334,0.00503,,50.90
+6f0,6,0,69.85913,0.00351,,28.13
+3f0-f1,3,-1,18.22771,0.00346,,36.34
+5f0+f1,5,1,74.23048,0.00331,,25.21
+6f0+f1,6,1,84.77368,0.00283,,19.70
+2f0+2f1,2,2,53.69338,0.00182,,16.55
+7f0,7,0,80.56729,0.00180,,12.95
+7f0+f1,7,1,96.36188,0.00151,,9.96
+3f0+2f1,3,2,63.83821,0.00322,,26.65
+4f0-f1,4,-1,31.54795,0.00118,,11.96
+2f1-2f0,-2,2,7.79420,0.00397,,42.67
+2f1-f0,-1,2,18.22771,0.00346,,36.34
+8f0+f1,8,1,109.10478,0.00126,,7.68
+9f0+f1,9,1,118.71350,0.00097,,5.63
+6f0+2f1,6,2,100.77447,0.00099,,6.34
+7f0+2f1,7,2,110.99541,0.00078,,7.68
+9f0,9,0,104.89839,0.00090,,5.74

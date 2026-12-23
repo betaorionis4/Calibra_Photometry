@@ -68,6 +68,8 @@ This page lists the methods, catalogues and formulas that Calibra uses, with the
 - Press, W. H. & Rybicki, G. B. 1989, ApJ 338, 277 — fast Lomb-Scargle (extirpolation).
 - Baluev, R. V. 2008, MNRAS 385, 1279 — false-alarm probability of the periodogram peak.
 - Breger, M. et al. 1993, A&A 271, 482 — S/N ≥ 4 criterion.
+- Hintz, E. G., Hintz, M. L. & Joner, M. D. 1997, PASP 109, 1073 — AE UMa Fourier solution (Table 2) and ephemeris (eq. 4); example model `examples/literature_models/AE_UMa_Hintz1997_Table2.csv` (`literature_model`, v5.31). The phase convention is not printed; it was inferred from the 2026 data (period_analysis_guide.md, section 7.5).
+- Niu, J.-S. et al. 2017, MNRAS 467, 3122 — AE UMa frequencies 2009–2012 (Table 4) and ephemerides (eqs. 3, 4); example models `AE_UMa_Niu2017_Table4_<year>.csv` (v5.31).
 - More in [period_analysis_guide.md](period_analysis_guide.md).
 
 ## Clusters, spectra, planner

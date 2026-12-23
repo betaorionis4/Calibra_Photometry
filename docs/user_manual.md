@@ -1,6 +1,6 @@
 # Photometry with Calibra: Comprehensive User Manual
 
-*Calibra version 5.30 (2026-12-23) — developed by Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)*
+*Calibra version 5.31 (2026-12-23) — developed by Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)*
 
 Welcome to **Calibra**: an automated photometric analysis & calibration toolkit.
 
@@ -21,7 +21,7 @@ Make sure that the code uses the right filter. I use Johnson V and B filters, th
 | 5.0 – 5.9 | Repository layout; AAVSO Data tab; U, R, I and transformation coefficients from standard fields (Landolt, Stetson); combining frames; grating spectra; two-band transformation; Multiband Analysis |
 | 5.10 – 5.19 | Cluster CMD: open and globular clusters, PSF photometry, main-sequence fit and distance, isochrones and age, HB distance and metallicity ([handbook](CMD_handbook.html)); spectra in crowded fields and classification |
 | 5.20 – 5.22 | Light Curves auto-fill, neighbour subtraction / PSF photometry for blended targets, setup checks, master library chosen by date |
-| 5.23 – 5.30 | Three code reviews: bug fixes, thread safety, speed, clean-up, duplicated code merged, references ([references.md](references.md)) |
+| 5.23 – 5.31 | Period Analysis: given ephemeris and literature models (5.31); three code reviews: bug fixes, thread safety, speed, clean-up, duplicated code merged, references ([references.md](references.md)) |
 
 Useful background information is provided by the AAVSO Guide to CCD/CMOS Photometry (available for free via aavso.org).
 
@@ -826,6 +826,8 @@ The table in the tab shows the same statistics. *Use Selected in Light Curves Ta
 ---
 
 ## 7b. Period Analysis (v4.21)
+
+**Given ephemeris and literature models (section 5, v5.31).** *Phase Plot with this Ephemeris* folds the data with a given T₀, P (and quadratic term Q). The observed maximum gives O − C directly. *Compare Model with Data* compares a published Fourier solution (CSV model file; examples for AE UMa from Hintz et al. 1997 and Niu et al. 2017 in `examples/literature_models/`) with your light curve, in three modes: amplitudes and phases fitted; published shape with fitted phase shifts; as published. *keep frequencies fixed* (section 3) fits given frequencies without refinement. Details: guide, section 7.5.
 
 > **A detailed practical guide** – planning observations, a worked example (HADS, AE UMa-like), how to judge whether one period is enough, how to identify additional periods, times of maximum and O–C, notes for other types of variables – is in **`docs/period_analysis_guide.md`**. A simulated practice light curve, `examples/example_HADS_simulated.csv`, comes with Calibra.
 

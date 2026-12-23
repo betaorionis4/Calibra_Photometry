@@ -1,6 +1,6 @@
 # Measuring Periods with Calibra – A Practical Guide
 
-*Calibra v4.25 – Period Analysis tab. This guide explains how to determine the period(s) of a pulsating variable star from your light curves, how to judge whether one period describes the star, how to find and identify additional periods, and how to use times of maximum and the O–C diagram. The high-amplitude δ Scuti star (HADS) AE UMa is the running example, but the procedure applies to any periodic variable: δ Scuti and γ Doradus stars, RR Lyrae stars, Cepheids, Miras and semiregulars, and (with BLS/PDM) eclipsing binaries.*
+*Calibra v4.25 (section 7.5: v5.31) – Period Analysis tab. This guide explains how to determine the period(s) of a pulsating variable star from your light curves, how to judge whether one period describes the star, how to find and identify additional periods, and how to use times of maximum and the O–C diagram. The high-amplitude δ Scuti star (HADS) AE UMa is the running example, but the procedure applies to any periodic variable: δ Scuti and γ Doradus stars, RR Lyrae stars, Cepheids, Miras and semiregulars, and (with BLS/PDM) eclipsing binaries.*
 
 ---
 
@@ -244,6 +244,51 @@ O–C = observed time of maximum − calculated time, with the calculated time f
 
 To combine your maxima with published ones, save them (*Save Maxima (CSV)…*), add the literature maxima to the file (same columns), and fit the O–C in a spreadsheet, or enter the literature ephemeris as *given* in Calibra.
 
+### 7.5 Given ephemeris and literature models (section 5 of the tab, v5.31)
+
+**Phase plot with a given ephemeris.** Enter T₀ (HJD of a maximum), P and optionally Q (quadratic term: T(E) = T₀ + P·E + Q·E², with Q = ½·P·dP/dE), or pick one of the ephemerides stored in the chosen literature model. *Phase Plot with this Ephemeris* folds the data (phase 0 = predicted maximum, no frequencies subtracted). A Fourier fit of the folded points locates the observed maximum, and the window reports O − C = phase × P directly. *Use for O-C (section 4)* copies T₀ and P to the *given* ephemeris of section 4 (Q is not used there).
+
+**Literature model.** A published multi-frequency solution, stored as a small CSV file (format below), is compared with your data:
+
+- *Amplitudes and phases fitted*: the frequencies of the table are kept and amplitudes and phases are fitted (linear least squares). This is the mode for tables without phases (e.g. Niu et al. 2017). Only the terms your data can separate are fitted, taken in order of the published amplitude. A term is left out if it lies within 1/T of a stronger term, or of that term's ±1 and ±2 c/d aliases when the spectral window there exceeds 0.5 (single-site data). At most (N − 1)/12 terms are fitted, i.e. at least 6 points per parameter. The left-out terms are listed. Compare the fitted amplitudes with the published ones in the table of the window.
+- *Published shape, phases fitted*: the published amplitude ratios and phase relations are kept. Fitted are one phase shift per base frequency (applied to each combination term as Σ n_k·shift_k, which is what a small frequency change does), one common amplitude factor and the zero point. This tests whether the star still has the published light-curve shape.
+- *As published (zero point only)*: needs data close to the epoch t₀ of the table. A frequency error δf shifts the phases by δf·(t − t₀), so 30 years later an error of 10⁻⁴ c/d is already one cycle.
+
+The base frequencies are taken from the table, or from f1, f2 … of section 3 (e.g. your own values, or values entered with *Add Frequency…* and *keep frequencies fixed*). The window shows the data and the model against time, the residuals, and a phase plot folded on one base frequency with the terms of the other mode subtracted. The terms and the data/model/residual points can be saved as CSV.
+
+**Model file format** (CSV, `#` header lines; examples in `examples/literature_models/`; own files there or in `output/period_analysis/models/`, or via *Load Model File…*):
+
+```
+# Calibra literature model
+# name: AE UMa - Hintz, Hintz & Joner 1997 (Table 2)
+# source: Hintz E.G., Hintz M.L. & Joner M.D. 1997, PASP 109, 1073, Table 2
+# convention: sin_minus_rad      (sin_rad, sin_minus_rad, cos_rad or sin_cycles)
+# t0: 2450458.8459               (epoch of the phases)
+# a0: -0.480                     (published zero point; for information)
+# base: f1=11.6270, f2=15.0369
+# ephemeris: Hintz et al. 1997 eq. 4 (quadratic): T0=2442062.5812, P=0.08601580, Q=-4.941e-12
+term,n_f1,n_f2,frequency,amplitude,phase
+f1,1,0,11.6270,0.248,0.20
+2f1,2,0,,0.075,4.29
+...
+```
+
+Each term's frequency is Σ n_k·f_k (the combination). A printed frequency that differs by more than 0.02 c/d is reported, because it is often a 1 c/d alias in single-site data. Amplitudes are in magnitudes. Leave the phase empty if the paper gives none. The *convention* says how the published phase is defined (the formulas are in `python/literature_model.py`); papers often do not print it.
+
+**Example: AE UMa, 2026 April 11–13** (176 points, 3 nights, V; `light_curve_AE_UMa_2026-04-11_to_2026-04-13.csv`):
+
+| Comparison | rms (mag) | Result |
+|---|---|---|
+| Niu et al. 2017, Table 4 (2012), amplitudes and phases fitted | 0.010 | 14 of 35 terms fitted; amplitudes f0 0.210 (2012: 0.218), 2f0 0.073 (0.074), f1 0.048 (0.045), f0+f1 0.027 (0.030) |
+| Hintz et al. 1997, Table 2, amplitudes and phases fitted | 0.011 | all 13 terms |
+| Hintz et al. 1997, published shape, phases fitted | 0.033 | amplitudes × 0.86; the 1996/97 shape describes 2026 only roughly |
+| Hintz et al. 1997, as published | 0.33 | 30 years after t₀: phases meaningless, as expected |
+| Ephemeris Niu et al. 2017 eq. 4 (quadratic) | – | observed maximum at phase +0.002: O − C = +0.2 min |
+| Ephemeris Niu et al. 2017 eq. 3 (linear) | – | O − C = −1.1 min |
+| Ephemeris Hintz et al. 1997 eq. 4 (period decreasing) | – | O − C = +15 min: the period decrease found in 1997 did not continue |
+
+Hintz et al. do not print their phase convention. Compared with the 2026 data, the epoch-free phase differences φ₂₁, φ₃₁, φ₄₁ (3.89, 1.22, 5.42 rad published; 3.76, 1.29, 5.09 rad from the 2026 fit) agree only for m = a₀ + Σ aᵢ sin(2π fᵢ (t − t₀) − φᵢ), which is stored in the example file as `sin_minus_rad`. The other conventions differ by 1–3 rad.
+
 ---
 
 ## 8. Notes for other types of variables
@@ -293,6 +338,7 @@ For times of maximum give HJD, error, method and filter. Collections of times of
 - **Above the plots**: *Phase plot / Residuals vs time / O-C diagram* buttons; *Phase Plot Window (edit / save)…* (frequency, curve, bins, title, labels, phase and y range, point/font size, error bars, colour per file, inverted y, grid, legend, phase 0 = maximum light; save PNG/PDF/SVG and CSV). Selecting a frequency in the table returns to the phase plot.
 - **Frequencies**: *Prewhiten: Add Highest Peak*, *Add Preview Frequency*, *Add Frequency…* (value in c/d, or period with `d`, e.g. `0.0860164d`), *Remove Selected/Last*, *Reset*, *Harmonics for a new frequency* / *Apply to Selected*; quality line.
 - **Times of maximum and O–C**: method (Template / Parabola), min. points, window, ephemeris (from the fit / given T₀, P), parabola fit (period change); *Save Maxima (CSV)…*.
+- **Given ephemeris and literature models** (v5.31, section 7.5): ephemeris (T₀, P, Q or from the model file), *Phase Plot with this Ephemeris*, *Use for O-C*; literature model, *Load Model File…*, comparison mode, base frequencies, *Compare Model with Data*. *keep frequencies fixed* in section 3 fits given frequencies without refining them; *Add Frequency…* accepts several values.
 
 ### 11.2 Output files (default folder `output/period_analysis/` in the Calibra user folder)
 - `periods_<name>.csv`: frequency table; header lines with data and settings; columns id, harmonic, frequency, error, period, error, amplitude, error, phase, error, S/N, note.
@@ -300,6 +346,8 @@ For times of maximum give HJD, error, method and filter. Collections of times of
 - `periods_<name>_periodogram.csv`, `periods_<name>_residuals.csv` (HJD, value, model, residual, file).
 - `maxima_<name>.csv`: E, HJD of maximum, error, O–C, number of points, method; header with ephemeris, corrected ephemeris and period change.
 - `phase_<name>.png/.pdf/.svg` and `phase_<name>.csv` (Phase Plot Window): figure; HJD, phase, value, error, file, model.
+- `phase_ephemeris_<name>.png/.csv` (given ephemeris): figure; HJD, cycle E, phase, value, file.
+- `model_<name>.png`, `model_<name>.csv` (terms: frequency, published and fitted amplitude, phase) and `model_<name>_points.csv` (HJD, value, model, residual, file).
 
 ### 11.3 Formulas
 - Model: y(t) = c + Σ_k Σ_h A_kh sin(2π (h f_k (t − t₀) + φ_kh)), fitted by non-linear least squares (frequencies, amplitudes, phases), weighted with the photometric errors.
@@ -323,4 +371,6 @@ For times of maximum give HJD, error, method and filter. Collections of times of
 - Baluev, R. V. 2008, MNRAS 385, 1279 – false-alarm probability.
 - Lenz, P., Breger, M. 2005, Comm. Asteroseismology 146, 53 – Period04 (the reference program for prewhitening; Calibra's light-curve and `_residuals.csv` files can be imported there via their time and value columns).
 - Sterken, C. (ed.) 2005, ASP Conf. Ser. 335 – "The Light-Time Effect in Astrophysics"; includes a tutorial on the O–C diagram.
+- Hintz, E. G., Hintz, M. L., Joner, M. D. 1997, PASP 109, 1073 – AE UMa: period decrease, Fourier solution (Table 2; example model).
+- Niu, J.-S., et al. 2017, MNRAS 467, 3122 – AE UMa: 37 frequencies 2009–2012 (Table 4; example models), O–C and ephemerides.
 - AAVSO: *Guide to CCD/CMOS Photometry* and the *VSTAR* tutorials (free at aavso.org).

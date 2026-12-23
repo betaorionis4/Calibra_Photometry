@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.30 — 2026-12-23  
+**Version:** 5.31 — 2026-12-23  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -25,6 +25,14 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Grating spectra**: slitless spectra (e.g. Star Analyser) in the FITS viewer - extraction, wavelength scale, line identification, deblending in crowded fields and spectral classification with the Pickles library.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.31 (2026-12-23)
+
+- **Period Analysis, new section 5 "Given ephemeris and literature models":**
+  - Phase plot with a published (or your own) ephemeris of maximum light, with O − C of the observed maximum.
+  - Comparison of your light curve with a published multi-frequency solution: amplitudes and phases fitted, or the published shape with fitted phase shifts, or as published.
+  - Example models for AE UMa from Hintz et al. 1997 and Niu et al. 2017 in `examples/literature_models/`.
+- Given frequencies can be kept fixed in the frequency fit, and *Add Frequency…* accepts several values at once.
 
 ## What's new in v5.30 (2026-12-23)
 

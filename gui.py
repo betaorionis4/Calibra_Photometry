@@ -13,6 +13,7 @@ from matplotlib.figure import Figure as _MplFigure
 import threading
 import csv
 import shutil
+import re
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from astropy.coordinates import SkyCoord
@@ -9646,6 +9647,7 @@ def run_config_gui(pipeline_callback=None):
     lf_pa_fr.pack(fill="x", pady=5)
     row_f = tk.Frame(lf_pa_fr, bg="white"); row_f.pack(fill="x", padx=8, pady=6)
     pa_newharm_var = _pa_var("pa_new_harmonics", 1, int)
+    pa_fixfreq_var = _pa_var("pa_fixed_frequencies", False, bool)     # v5.31: given frequencies are not refined
     pa_cols = ("id", "freq", "ferr", "period", "perr", "amp", "aerr", "harm", "snr", "note")
     pa_heads = {"id": "", "freq": "Freq (c/d)", "ferr": "+/-", "period": "Period (d)", "perr": "+/-",
                 "amp": "Amplitude", "aerr": "+/-", "harm": "Harm.", "snr": "S/N", "note": "Note"}
@@ -10306,6 +10308,7 @@ def run_config_gui(pipeline_callback=None):
         from python import period_analysis as pam
         t, y, e = pa['t'], pa['y'], pa['e']
         method, nterms = pa_method_var.get(), _pa_int(pa_terms_var)
+        fixed = bool(pa_fixfreq_var.get())
         try:
             freq = pa['freq'] if pa['freq'] is not None else _pa_grid()
         except ValueError as e_:                         # v5.29: was uncaught
@@ -10313,7 +10316,7 @@ def run_config_gui(pipeline_callback=None):
             return
 
         def job():                  # freqs is never empty (on_pa_remove handles the last one itself)
-            fit = pam.fit_frequencies(t, y, freqs, nharm, e, refine=True)
+            fit = pam.fit_frequencies(t, y, freqs, nharm, e, refine=not fixed)   # v5.31: option 'keep fixed'
             fit['snr'], _ = pam.snr_all(t, fit, freq)
             res_ = pam.data_summary(t)['resolution']
             fit['notes'] = [pam.identify(f, fit['freqs'][:i], res_) for i, f in enumerate(fit['freqs'])]
@@ -10356,19 +10359,28 @@ def run_config_gui(pipeline_callback=None):
         if pa['t'] is None:
             return
         from tkinter import simpledialog
-        txt = simpledialog.askstring("Add frequency", "Frequency in c/d, or period in days followed by 'd' (e.g. 0.0860169d):",
+        txt = simpledialog.askstring("Add frequency", "Frequency in c/d, or period in days followed by 'd' (e.g. 0.0860169d).\n"
+                                     "Several values separated by commas or spaces (e.g. 11.62558, 15.03117):",
                                      parent=root)
         if not txt:
             return
-        try:
-            txt = txt.strip().lower()
-            f = 1.0 / float(txt[:-1]) if txt.endswith('d') else float(txt)
-            if f <= 0:
-                raise ValueError
-        except ValueError:
-            messagebox.showerror("Add frequency", f"'{txt}' is not a valid frequency/period."); return
+        fs = []
+        for tok in re.split(r'[,;\s]+', txt.strip().lower()):     # v5.31: several values
+            if not tok:
+                continue
+            try:
+                f = 1.0 / float(tok[:-1]) if tok.endswith('d') else float(tok)
+                if not f > 0:
+                    raise ValueError
+            except (ValueError, ZeroDivisionError):
+                messagebox.showerror("Add frequency", f"'{tok}' is not a valid frequency/period."); return
+            fs.append(f)
+        if not fs:
+            return
         nh = _pa_int(pa_newharm_var)
-        _pa_refit(pa['freqs'] + [f], pa['nharm'] + [nh], f"Added f = {f:.6f} c/d.")
+        _pa_refit(pa['freqs'] + fs, pa['nharm'] + [nh] * len(fs),
+                  "Added f = " + ", ".join(f"{f:.6f}" for f in fs) + " c/d"
+                  + (" (kept fixed)." if pa_fixfreq_var.get() else "."))
 
     def on_pa_remove():
         i = pa_selected_freq()
@@ -10451,6 +10463,10 @@ def run_config_gui(pipeline_callback=None):
     tk.Label(row_f2, text="Harmonics for a new frequency:", bg="white").pack(side=tk.LEFT)
     ttk.Spinbox(row_f2, from_=1, to=10, textvariable=pa_newharm_var, width=3).pack(side=tk.LEFT, padx=(2, 6))
     ttk.Button(row_f2, text="Apply to Selected", command=on_pa_set_harm).pack(side=tk.LEFT, padx=2)
+    ttk.Checkbutton(row_f2, text="keep frequencies fixed (no refinement)", variable=pa_fixfreq_var,
+                    command=lambda: (_pa_refit(list(pa['freqs']), list(pa['nharm']),
+                                               "Frequencies kept fixed." if pa_fixfreq_var.get() else "Frequencies refined.")
+                                     if pa['freqs'] and pa['t'] is not None else None)).pack(side=tk.LEFT, padx=(10, 2))
     ttk.Button(row_f2, text="Save Results...", command=on_pa_save).pack(side=tk.LEFT, padx=(14, 2))
     ttk.Button(row_f2, text="Open Output Folder",
                command=lambda: open_path(paths.PERIOD_ANALYSIS_DIR)).pack(side=tk.LEFT, padx=2)
@@ -10594,6 +10610,394 @@ def run_config_gui(pipeline_callback=None):
                   "brightest point. O-C = observed - calculated time; a straight line gives a corrected period, "
                   "a parabola a period change. For a given ephemeris (e.g. GCVS epoch and period) choose 'given'. "
                   "See docs/period_analysis_guide.md for details.").pack(anchor="w", padx=8, pady=(0, 6))
+
+    # ---- 5. Given ephemeris and literature models (v5.31) --------------------------
+    lf_pa_lit = tk.LabelFrame(pa_container, text="5. Given ephemeris and literature models", bg="white",
+                              font=("Segoe UI", 10, "bold"), fg="#1a3a5f")
+    lf_pa_lit.pack(fill="x", pady=5)
+    pa_lit_t0_var = _pa_var("pa_lit_t0", "")
+    pa_lit_p_var = _pa_var("pa_lit_p", "")
+    pa_lit_q_var = _pa_var("pa_lit_q", "")
+    pa_lit_eph_var = tk.StringVar(value="")
+    pa_lit_model_var = _pa_var("pa_lit_model", "")
+    pa_lit_mode_var = _pa_var("pa_lit_mode", "Amplitudes and phases fitted")
+    pa_lit_base_var = _pa_var("pa_lit_base", "from the table")
+    pa_lit_info_var = tk.StringVar(value="")
+    _PA_LIT_MODES = {"Amplitudes and phases fitted": 'free', "Published shape, phases fitted": 'shape',
+                     "As published (zero point only)": 'published'}
+    pa_lit = {'models': [], 'model': None, 'ephs': []}
+
+    def _pa_model_folders():
+        return [os.path.join(os.path.dirname(os.path.abspath(__file__)), "examples", "literature_models"),
+                os.path.join(paths.PERIOD_ANALYSIS_DIR, "models")]
+
+    row_l1 = tk.Frame(lf_pa_lit, bg="white"); row_l1.pack(fill="x", padx=8, pady=(6, 2))
+    tk.Label(row_l1, text="Ephemeris of maximum light:", bg="white").pack(side=tk.LEFT)
+    pa_lit_eph_cb = ttk.Combobox(row_l1, textvariable=pa_lit_eph_var, width=34, state="readonly", values=["manual"])
+    pa_lit_eph_cb.pack(side=tk.LEFT, padx=(2, 8))
+    for lbl, var, w_ in (("T0 (HJD):", pa_lit_t0_var, 15), ("P (d):", pa_lit_p_var, 13), ("Q (d):", pa_lit_q_var, 10)):
+        tk.Label(row_l1, text=lbl, bg="white").pack(side=tk.LEFT)
+        ttk.Entry(row_l1, textvariable=var, width=w_).pack(side=tk.LEFT, padx=(2, 6))
+    row_l1b = tk.Frame(lf_pa_lit, bg="white"); row_l1b.pack(fill="x", padx=8, pady=2)
+
+    def _pa_lit_eph_pick(*_):
+        lab = pa_lit_eph_var.get()
+        for l_, e_ in pa_lit['ephs']:
+            if l_ == lab:
+                pa_lit_t0_var.set(f"{e_['T0']}"); pa_lit_p_var.set(f"{e_['P']}")
+                pa_lit_q_var.set(f"{e_['Q']:g}" if e_['Q'] else "")
+    pa_lit_eph_var.trace_add("write", _pa_lit_eph_pick)
+
+    def _pa_lit_ephemeris():
+        """(T0, P, Q, note) from the entries; T0 short forms as in section 4. ValueError with a message."""
+        try:
+            T0 = float(pa_lit_t0_var.get().strip()); P = float(pa_lit_p_var.get().strip())
+            q_ = pa_lit_q_var.get().strip(); Q = float(q_) if q_ else 0.0
+        except ValueError:
+            raise ValueError("Enter T0 (HJD of a maximum), P (d) and optionally Q (d, quadratic term T = T0 + P E + Q E^2).")
+        if not P > 0:
+            raise ValueError("P must be > 0.")
+        note = ""
+        if T0 < 10000:
+            T0 += 2450000.0; note = " (T0 read as HJD - 2450000)"
+        elif T0 < 2400000:
+            T0 += 2400000.0; note = " (T0 read as HJD - 2400000)"
+        return T0, P, Q, note
+
+    def on_pa_eph_phase():
+        if pa['t'] is None:
+            messagebox.showinfo("Phase plot", "Load a light curve first."); return
+        try:
+            T0, P, Q, note = _pa_lit_ephemeris()
+        except ValueError as ex:
+            messagebox.showerror("Phase plot", str(ex)); return
+        from python import literature_model as lm
+        t, y = pa['t'], pa['y']
+        mag = 'mag' in pa['unit'].lower()
+        ph, E = lm.ephemeris_phase(t, T0, P, Q)
+        mx = lm.phase_of_maximum(ph, y, mag)
+        star = pa['sets'][0]['name'] if pa['sets'] else ""
+        win = tk.Toplevel(root); win.title("Phase plot - given ephemeris"); win.geometry("980x700")
+        fig = _PA_Figure(figsize=(8, 5), dpi=90)
+        cv = FigureCanvasTkAgg(fig, master=win)
+        ax = fig.add_subplot(111)
+        cols = ['#1f4e8c', '#c45c00', '#2e7d32', '#7b1fa2', '#00838f', '#6d4c41']
+        for k in np.unique(pa['idx']):
+            m = pa['idx'] == k
+            ax.plot(np.concatenate([ph[m] - 1, ph[m], ph[m] + 1]), np.concatenate([y[m]] * 3), 'o', ms=3,
+                    color=cols[int(k) % len(cols)], label=pa['sets'][int(k)]['name'] if len(pa['sets']) > 1 else "data")
+        lab = pa_lit_eph_var.get() if pa_lit_eph_var.get() not in ("", "manual") else "given ephemeris"
+        txt = (f"{lab}: T0 = HJD {T0:.5f}{note}, P = {P:.9f} d" + (f", Q = {Q:.4g} d" if Q else "")
+               + f";  cycles E = {int(E.min())} - {int(E.max())}")
+        if mx is not None:
+            pm, xx, yy = mx
+            ax.plot(np.concatenate([xx - 1, xx[1:], xx[1:] + 1]), np.concatenate([yy, yy[1:], yy[1:]]), '-',
+                    color='red', lw=1.2, label="Fourier fit of the folded data")
+            ax.axvline(pm, color='red', ls=':', lw=1)
+            ax.axvline(0, color='#888', ls='--', lw=0.8)
+            txt += (f"\nObserved maximum at phase {pm:+.3f}  ->  O - C = {pm * P:+.5f} d = {pm * P * 1440:+.1f} min "
+                    f"(phase 0 = predicted maximum). A double-mode star (e.g. AE UMa) beats: the second mode adds "
+                    f"scatter, the mean maximum is still well defined over several cycles.")
+        ax.set_xlim(-0.5, 1.5)
+        if mag:
+            ax.invert_yaxis()
+        ax.set_title(f"{star}   {lab}", fontsize=10)
+        ax.set_xlabel("Phase (0 = predicted maximum)", fontsize=9); ax.set_ylabel(pa['unit'], fontsize=9)
+        ax.grid(alpha=0.3); ax.legend(fontsize=8, loc='best')
+        fig.tight_layout()
+        info = tk.Label(win, text=txt, justify="left", anchor="w", font=("Segoe UI", 9), wraplength=940)
+        info.pack(side=tk.TOP, fill="x", padx=8, pady=4)
+        pa_status_var.set(txt.split("\n")[-1] if mx is not None else txt)
+
+        def save_fig():
+            outdir = paths.PERIOD_ANALYSIS_DIR; os.makedirs(outdir, exist_ok=True)
+            p_ = _pa_fd.asksaveasfilename(parent=win, title="Save phase plot", initialdir=os.path.abspath(outdir),
+                                          initialfile=f"phase_ephemeris_{star}.png", defaultextension=".png",
+                                          filetypes=(("PNG", "*.png"), ("PDF", "*.pdf"), ("SVG", "*.svg")))
+            if p_:
+                fig.savefig(p_, dpi=150); pa_status_var.set(f"Saved: {p_}")
+
+        def save_csv():
+            outdir = paths.PERIOD_ANALYSIS_DIR; os.makedirs(outdir, exist_ok=True)
+            p_ = _pa_fd.asksaveasfilename(parent=win, title="Save phase data", initialdir=os.path.abspath(outdir),
+                                          initialfile=f"phase_ephemeris_{star}.csv", defaultextension=".csv",
+                                          filetypes=(("CSV", "*.csv"),))
+            if not p_:
+                return
+            with open(p_, 'w', newline='', encoding='utf-8') as fh:
+                fh.write("".join(f"# {l_}\n" for l_ in txt.split("\n")))
+                w_ = csv.writer(fh); w_.writerow(['hjd', 'cycle_E', 'phase', 'value', 'file'])
+                for k_ in np.argsort(ph):
+                    w_.writerow([f"{t[k_]:.6f}", int(E[k_]), f"{ph[k_]:.5f}", f"{y[k_]:.6f}", pa['sets'][int(pa['idx'][k_])]['name']])
+            pa_status_var.set(f"Saved: {p_}")
+        bb = tk.Frame(win); bb.pack(side=tk.TOP, fill="x", padx=6)
+        ttk.Button(bb, text="Save Figure...", command=save_fig).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bb, text="Save Phase Data (CSV)...", command=save_csv).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bb, text="Close", command=win.destroy).pack(side=tk.RIGHT, padx=2)
+        tb = NavigationToolbar2Tk(cv, win, pack_toolbar=False); tb.update(); tb.pack(side=tk.BOTTOM, fill="x")
+        cv.get_tk_widget().pack(side=tk.TOP, fill="both", expand=True)
+        cv.draw_idle()
+        win._pa_state = (fig, txt)          # (for tests)
+
+    def on_pa_eph_to_oc():
+        try:
+            T0, P, _Q, _ = _pa_lit_ephemeris()
+        except ValueError as ex:
+            messagebox.showerror("Ephemeris", str(ex)); return
+        pa_eph_t0_var.set(f"{T0:.5f}"); pa_eph_p_var.set(f"{P:.9f}"); pa_eph_mode_var.set("manual")
+        pa_status_var.set("Ephemeris copied to section 4 ('given'); the quadratic term Q is not used there.")
+
+    ttk.Button(row_l1b, text="Phase Plot with this Ephemeris", command=on_pa_eph_phase).pack(side=tk.LEFT, padx=2)
+    ttk.Button(row_l1b, text="Use for O-C (section 4)", command=on_pa_eph_to_oc).pack(side=tk.LEFT, padx=2)
+    tk.Label(row_l1b, text="T = T0 + P E + Q E^2 (Q empty = linear); T0 short forms HJD-2450000 / HJD-2400000",
+             bg="white", fg="#666", font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=8)
+
+    row_l2 = tk.Frame(lf_pa_lit, bg="white"); row_l2.pack(fill="x", padx=8, pady=(6, 2))
+    tk.Label(row_l2, text="Literature model:", bg="white").pack(side=tk.LEFT)
+    pa_lit_model_cb = ttk.Combobox(row_l2, textvariable=pa_lit_model_var, width=46, state="readonly")
+    pa_lit_model_cb.pack(side=tk.LEFT, padx=(2, 4))
+
+    def pa_lit_refresh_models(select_path=None):
+        from python import literature_model as lm
+        pa_lit['models'] = lm.list_models(_pa_model_folders())
+        extra = vars_dict.get('pa_lit_extra_path')
+        if extra and os.path.isfile(extra) and all(p_ != extra for _, p_ in pa_lit['models']):
+            pa_lit['models'].append((os.path.splitext(os.path.basename(extra))[0], extra))
+        labels = []
+        for lab, p_ in pa_lit['models']:
+            try:
+                labels.append(lm.load_model(p_)['name'])
+            except Exception:
+                labels.append(lab)
+        pa_lit['labels'] = labels
+        pa_lit_model_cb['values'] = labels
+        if select_path:
+            for l_, (_, p_) in zip(labels, pa_lit['models']):
+                if os.path.normcase(p_) == os.path.normcase(select_path):
+                    pa_lit_model_var.set(l_)
+        elif pa_lit_model_var.get() not in labels and labels:
+            pa_lit_model_var.set(labels[0])
+        _pa_lit_on_model()
+
+    def _pa_lit_on_model(*_):
+        from python import literature_model as lm
+        lab = pa_lit_model_var.get()
+        path = next((p_ for l_, (_, p_) in zip(pa_lit.get('labels', []), pa_lit['models']) if l_ == lab), None)
+        if not path:
+            pa_lit['model'] = None; pa_lit_info_var.set(""); return
+        try:
+            m = lm.load_model(path)
+        except Exception as ex:
+            pa_lit['model'] = None; pa_lit_info_var.set(f"Model not readable: {ex}"); return
+        pa_lit['model'] = m
+        pa_lit['ephs'] = m['ephemerides']
+        pa_lit_eph_cb['values'] = ["manual"] + [l_ for l_, _ in m['ephemerides']]
+        base = ", ".join(f"{b} = {f:g}" for b, f in m['base'])
+        al = lm.alias_notes(m)
+        pa_lit_info_var.set(
+            f"{m['meta'].get('source', m['name'])}\n{len(m['terms'])} terms, base {base} c/d; "
+            + ("phases published (" + lm.CONVENTIONS[m['convention']][0] + f", t0 = {m['t0']})" if m['has_phases']
+               else "no phases published: only 'Amplitudes and phases fitted'")
+            + (f"\n{len(al)} printed frequencies differ from their combination (e.g. {al[0]}); the combinations are used."
+               if al else "")
+            + (f"\nNote: {m['meta']['note']}" if m['meta'].get('note') else ""))
+    pa_lit_model_var.trace_add("write", _pa_lit_on_model)
+
+    def on_pa_lit_load():
+        p_ = _pa_fd.askopenfilename(title="Literature model (CSV)", initialdir=_pa_model_folders()[0],
+                                    filetypes=(("CSV", "*.csv"), ("all", "*.*")))
+        if not p_:
+            return
+        from python import literature_model as lm
+        try:
+            lm.load_model(p_)
+        except Exception as ex:
+            messagebox.showerror("Literature model", f"{os.path.basename(p_)}: {ex}"); return
+        vars_dict['pa_lit_extra_path'] = p_
+        pa_lit_refresh_models(select_path=p_)
+
+    ttk.Button(row_l2, text="Load Model File...", command=on_pa_lit_load).pack(side=tk.LEFT, padx=2)
+    ttk.Button(row_l2, text="Open Models Folder", command=lambda: open_path(_pa_model_folders()[0])).pack(side=tk.LEFT, padx=2)
+    row_l3 = tk.Frame(lf_pa_lit, bg="white"); row_l3.pack(fill="x", padx=8, pady=2)
+    tk.Label(row_l3, text="Comparison:", bg="white").pack(side=tk.LEFT)
+    ttk.Combobox(row_l3, textvariable=pa_lit_mode_var, values=list(_PA_LIT_MODES), width=30,
+                 state="readonly").pack(side=tk.LEFT, padx=(2, 8))
+    tk.Label(row_l3, text="base frequencies:", bg="white").pack(side=tk.LEFT)
+    ttk.Combobox(row_l3, textvariable=pa_lit_base_var, width=30, state="readonly",
+                 values=["from the table", "f1, f2 ... of section 3"]).pack(side=tk.LEFT, padx=(2, 8))
+
+    def on_pa_lit_compare():
+        from python import literature_model as lm
+        if pa['t'] is None:
+            messagebox.showinfo("Literature model", "Load a light curve first."); return
+        m = pa_lit['model']
+        if m is None:
+            messagebox.showinfo("Literature model", "Choose a literature model."); return
+        mode = _PA_LIT_MODES.get(pa_lit_mode_var.get(), 'free')
+        base = None
+        if pa_lit_base_var.get().startswith("f1"):
+            if not pa['fit'] or len(pa['fit']['freqs']) < len(m['base']):
+                messagebox.showinfo("Literature model", f"Section 3 needs at least {len(m['base'])} fitted frequencies "
+                                    f"(in the order of the base: {', '.join(b for b, _ in m['base'])})."); return
+            base = list(pa['fit']['freqs'][:len(m['base'])])
+        try:
+            r = lm.fit_model(m, pa['t'], pa['y'], pa['e'], mode, base_override=base)
+        except Exception as ex:
+            messagebox.showerror("Literature model", str(ex)); return
+        _pa_lit_window(m, r)
+
+    def _pa_lit_window(m, r):
+        from python import literature_model as lm
+        t, y = pa['t'], pa['y']
+        mag = 'mag' in pa['unit'].lower()
+        star = pa['sets'][0]['name'] if pa['sets'] else ""
+        win = tk.Toplevel(root); win.title(f"Literature model - {m['name']}"); win.geometry("1100x900")
+        top = tk.Frame(win); top.pack(side=tk.TOP, fill="x", padx=6, pady=4)
+        fold_var = tk.StringVar(value=m['base'][0][0])
+        tk.Label(top, text="Phase plot folded on:").pack(side=tk.LEFT)
+        ttk.Combobox(top, textvariable=fold_var, values=[b for b, _ in m['base']], width=6,
+                     state="readonly").pack(side=tk.LEFT, padx=(2, 10))
+        fig = _PA_Figure(figsize=(9, 7.5), dpi=90)
+        cv = FigureCanvasTkAgg(fig, master=win)
+        cols = ['#1f4e8c', '#c45c00', '#2e7d32', '#7b1fa2', '#00838f', '#6d4c41']
+        used = np.array([x['used'] for x in r['terms']])
+        N = np.array([x['n'] for x in m['terms']])
+        mod_all = lm.evaluate(r, t, used)            # at the tab's data (same order as pa['idx'])
+        res_all = y - mod_all
+        modes_lab = {'free': "amplitudes and phases fitted", 'shape': "published shape, phases fitted",
+                     'published': "as published (zero point fitted)"}[r['mode']]
+        summary = (f"{m['meta'].get('source', m['name'])}\nComparison: {modes_lab}; base "
+                   + ", ".join(f"{b} = {f:.6f}" for (b, _), f in zip(m['base'], r['base'])) + " c/d"
+                   + f";  {int(used.sum())} of {len(used)} terms fitted;  rms (data - model) = {r['rms']:.4f} {pa['unit']}"
+                   + f";  zero point {r['offset']:.4f}" + (f" (published a0 = {m['a0']})" if m['a0'] is not None else ""))
+        if r['shifts'] is not None:
+            summary += ("\nPhase shifts of the base modes since t0 (cycles): " + ", ".join(
+                f"{b}: {s_:+.3f}" for (b, _), s_ in zip(m['base'], [((s + 0.5) % 1.0) - 0.5 for s in r['shifts']]))
+                + f";  amplitudes x {r['scale']:.3f} (common factor)")
+        if r['mode'] == 'published':
+            span = (np.mean(t) - m['t0']) if m['t0'] else 0.0
+            summary += (f"\nThe data are {span:.0f} d after t0: a frequency error of only 1/{abs(span):.0f} c/d "
+                        "already shifts the phases by one cycle - use 'Published shape, phases fitted' for old tables."
+                        if abs(span) > 50 else "")
+        if r['left_out']:
+            summary += (f"\nLeft out ({len(r['left_out'])}): " + "; ".join(f"{a} ({b})" for a, b in r['left_out'][:4])
+                        + (" ..." if len(r['left_out']) > 4 else ""))
+
+        def draw(*_):
+            fig.clear()
+            ax1 = fig.add_subplot(3, 1, 1); ax2 = fig.add_subplot(3, 1, 2, sharex=ax1); ax3 = fig.add_subplot(3, 1, 3)
+            tz = int(t.min())
+            for k in np.unique(pa['idx']):
+                mk = pa['idx'] == k
+                ax1.plot(t[mk] - tz, y[mk], 'o', ms=2.5, color=cols[int(k) % len(cols)],
+                         label=pa['sets'][int(k)]['name'] if len(pa['sets']) > 1 else "data")
+                ax2.plot(t[mk] - tz, res_all[mk], 'o', ms=2.5, color=cols[int(k) % len(cols)])
+            starts = np.concatenate([[0], np.where(np.diff(t) > 0.3)[0] + 1]); ends = np.concatenate([starts[1:], [t.size]])
+            fmax = max(1.0, float(np.max(np.abs(r['freqs'][used])))) if used.any() else 1.0
+            for a, b in zip(starts, ends):
+                tt = np.linspace(t[a], t[b - 1], int(min(4000, max(100, (t[b - 1] - t[a]) * fmax * 30))))
+                ax1.plot(tt - tz, lm.evaluate(r, tt, used), '-', color='red', lw=0.8,
+                         label="model" if a == 0 else None)
+            ax2.axhline(0, color='red', lw=0.7)
+            for ax_ in (ax1, ax2):
+                if mag:
+                    ax_.invert_yaxis()
+                ax_.grid(alpha=0.3); ax_.tick_params(labelsize=7)
+            ax1.set_ylabel(pa['unit'], fontsize=8); ax2.set_ylabel("data - model", fontsize=8)
+            ax2.set_xlabel(f"HJD - {tz}", fontsize=8)
+            ax1.legend(fontsize=7, loc='best')
+            ax1.set_title(f"{star}   {m['name']}", fontsize=9)
+            # phase plot: data minus the terms that involve other base frequencies, folded on the chosen one
+            bi = [b for b, _ in m['base']].index(fold_var.get())
+            fam = used & np.all(np.delete(N, bi, axis=1) == 0, axis=1) & (N[:, bi] > 0)
+            other = used & ~fam
+            yv = y - (lm.evaluate(r, t, other) - r['offset'])
+            fb = r['base'][bi]
+            pp = np.linspace(0, 1, 1001)
+            curve = lm.evaluate(r, r['t0'] + pp / fb, fam)
+            # phase 0 = maximum light of the folded mode
+            i0 = int(np.argmin(curve) if mag else np.argmax(curve))
+            T0m = r['t0'] + pp[i0] / fb
+            ph = ((t - T0m) * fb) % 1.0
+            for k in np.unique(pa['idx']):
+                mk = pa['idx'] == k
+                ax3.plot(np.concatenate([ph[mk], ph[mk] + 1]), np.concatenate([yv[mk], yv[mk]]), 'o', ms=2.5,
+                         color=cols[int(k) % len(cols)])
+            ax3.plot(np.concatenate([pp, pp + 1]), np.concatenate([np.roll(curve, -i0), np.roll(curve, -i0)]), '-',
+                     color='red', lw=1.2, label=f"model: {fold_var.get()} and its harmonics")
+            if mag:
+                ax3.invert_yaxis()
+            ax3.set_xlabel(f"Phase of {fold_var.get()} = {fb:.6f} c/d (0 = maximum, T0 = HJD {T0m:.5f}); "
+                           "terms of the other modes subtracted", fontsize=8)
+            ax3.set_ylabel(pa['unit'], fontsize=8); ax3.grid(alpha=0.3); ax3.tick_params(labelsize=7)
+            ax3.legend(fontsize=7, loc='best')
+            fig.tight_layout(); cv.draw_idle()
+        fold_var.trace_add("write", draw)
+        tk.Label(win, text=summary, justify="left", anchor="w", font=("Segoe UI", 9), wraplength=1060).pack(
+            side=tk.TOP, fill="x", padx=8)
+        tbl = ttk.Treeview(win, columns=("term", "freq", "atab", "afit", "ph", "used"), show="headings", height=6)
+        for c_, h_, w_ in (("term", "Term", 90), ("freq", "Freq (c/d)", 100), ("atab", "Amp. table", 90),
+                           ("afit", "Amp. now", 90), ("ph", "Phase (cycles)", 100), ("used", "Fitted", 70)):
+            tbl.heading(c_, text=h_); tbl.column(c_, width=w_, anchor="center")
+        for x in r['terms']:
+            tbl.insert("", "end", values=(x['term'], f"{x['freq']:.5f}", f"{x['amp_table']:.4f}",
+                                          f"{x['amp']:.4f}" if x['used'] else "", f"{x['phase']:.4f}" if x['used'] else "",
+                                          "yes" if x['used'] else "no"))
+        tbl.pack(side=tk.TOP, fill="x", padx=8, pady=2)
+
+        def save_fig():
+            outdir = paths.PERIOD_ANALYSIS_DIR; os.makedirs(outdir, exist_ok=True)
+            p_ = _pa_fd.asksaveasfilename(parent=win, title="Save figure", initialdir=os.path.abspath(outdir),
+                                          initialfile=f"model_{star}.png", defaultextension=".png",
+                                          filetypes=(("PNG", "*.png"), ("PDF", "*.pdf"), ("SVG", "*.svg")))
+            if p_:
+                fig.savefig(p_, dpi=150); pa_status_var.set(f"Saved: {p_}")
+
+        def save_csv():
+            outdir = paths.PERIOD_ANALYSIS_DIR; os.makedirs(outdir, exist_ok=True)
+            p_ = _pa_fd.asksaveasfilename(parent=win, title="Save model comparison", initialdir=os.path.abspath(outdir),
+                                          initialfile=f"model_{star}.csv", defaultextension=".csv",
+                                          filetypes=(("CSV", "*.csv"),))
+            if not p_:
+                return
+            with open(p_, 'w', newline='', encoding='utf-8') as fh:
+                fh.write("".join(f"# {l_}\n" for l_ in summary.split("\n")))
+                fh.write(f"# model: {m['path']}\n# phases in cycles for y = A sin(2 pi (f (t - t0) + phase)), t0 = {r['t0']}\n")
+                w_ = csv.writer(fh)
+                w_.writerow(['term', 'frequency', 'amp_table', 'amp_fitted', 'phase_cycles', 'fitted'])
+                for x in r['terms']:
+                    w_.writerow([x['term'], f"{x['freq']:.6f}", f"{x['amp_table']:.5f}", f"{x['amp']:.5f}",
+                                 f"{x['phase']:.5f}", int(x['used'])])
+            with open(os.path.splitext(p_)[0] + "_points.csv", 'w', newline='', encoding='utf-8') as fh:
+                w_ = csv.writer(fh); w_.writerow(['hjd', 'value', 'model', 'residual', 'file'])
+                for k_ in range(t.size):
+                    w_.writerow([f"{t[k_]:.6f}", f"{y[k_]:.6f}", f"{mod_all[k_]:.6f}", f"{res_all[k_]:.6f}",
+                                 pa['sets'][int(pa['idx'][k_])]['name']])
+            pa_status_var.set(f"Saved: {p_} (+ _points.csv)")
+        bb = tk.Frame(win); bb.pack(side=tk.TOP, fill="x", padx=6)
+        ttk.Button(bb, text="Save Figure...", command=save_fig).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bb, text="Save Terms and Points (CSV)...", command=save_csv).pack(side=tk.LEFT, padx=2)
+        ttk.Button(bb, text="Close", command=win.destroy).pack(side=tk.RIGHT, padx=2)
+        tb = NavigationToolbar2Tk(cv, win, pack_toolbar=False); tb.update(); tb.pack(side=tk.BOTTOM, fill="x")
+        cv.get_tk_widget().pack(side=tk.TOP, fill="both", expand=True)
+        draw()
+        pa_status_var.set(f"Literature model {m['name']}: rms (data - model) = {r['rms']:.4f} {pa['unit']}")
+        win._pa_state = (fig, r, summary, draw, fold_var)     # (for tests)
+
+    ttk.Button(row_l3, text="Compare Model with Data", command=on_pa_lit_compare).pack(side=tk.LEFT, padx=2)
+    tk.Label(lf_pa_lit, textvariable=pa_lit_info_var, bg="white", fg="#1a3a5f", font=("Segoe UI", 9),
+             wraplength=820, justify="left").pack(anchor="w", padx=8, pady=(2, 4))
+    tk.Label(lf_pa_lit, bg="white", fg="#666", font=("Segoe UI", 8), wraplength=820, justify="left",
+             text="Ephemeris: phase plot of the data with a published (or your own) ephemeris of maximum light; "
+                  "the observed maximum gives O - C directly. Literature model: a published Fourier solution "
+                  "(frequencies, amplitudes, phases; examples for AE UMa from Hintz et al. 1997 and Niu et al. 2017 "
+                  "in examples/literature_models; own tables as CSV in the same format, also in "
+                  "output/period_analysis/models). 'Amplitudes and phases fitted' keeps the frequencies and fits only "
+                  "the terms the data can separate (resolution 1/T, 1 c/d aliases, >= 6 points per parameter); "
+                  "'Published shape' keeps the published amplitude ratios and phase relations and fits one phase "
+                  "shift per base frequency and one common amplitude factor; 'As published' needs data close to the epoch t0 of the table. See "
+                  "docs/period_analysis_guide.md, section 7.5.").pack(anchor="w", padx=8, pady=(0, 6))
+    pa_lit_refresh_models()
 
     tk.Label(pa_container, textvariable=pa_status_var, fg="#d32f2f", bg="white", font=("Arial", 10, "bold"),
              wraplength=820, justify="left").pack(anchor="w", pady=4)

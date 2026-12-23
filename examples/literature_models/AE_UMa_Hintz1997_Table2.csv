@@ -1,0 +1,28 @@
+# Calibra literature model
+# name: AE UMa - Hintz, Hintz & Joner 1997 (Table 2)
+# star: AE UMa
+# source: Hintz E.G., Hintz M.L. & Joner M.D. 1997, PASP 109, 1073, Table 2 ("Synthetic Light Curve for AE Ursae Majoris")
+# band: V (differential: AE UMa minus comparison star)
+# convention: sin_minus_rad
+# note: the formula is not printed in the paper; sin(2 pi f (t - t0) - phi) gives the epoch-free phase differences of the 2026 Calibra data (see Calibra_dev/literature_tables)
+# t0: 2450458.8459
+# a0: -0.480
+# rms: 0.013
+# base: f1=11.6270, f2=15.0369
+# ephemeris: Hintz et al. 1997 eq. 4 (quadratic): T0=2442062.5812, P=0.08601580, Q=-4.941e-12
+# ephemeris: Niu et al. 2017 eq. 3 (linear): T0=2442062.5818, P=0.086017078
+# ephemeris: Niu et al. 2017 eq. 4 (quadratic): T0=2442062.5822, P=0.086017060, Q=5.45e-14
+term,n_f1,n_f2,frequency,amplitude,phase
+f1,1,0,11.6270,0.248,0.20
+2f1,2,0,,0.075,4.29
+f2,0,1,15.0369,0.043,4.92
+3f1,3,0,,0.036,1.82
+f1+f2,1,1,,0.020,2.37
+4f1,4,0,,0.018,6.22
+f2-f1,-1,1,,0.015,1.55
+2f2+f1,1,2,,0.012,5.34
+2f2,0,2,,0.010,1.04
+2f1-f2,2,-1,,0.008,2.81
+5f1,5,0,,0.007,4.32
+3f1+f2,3,1,,0.006,4.95
+2f1+f2,2,1,,0.005,1.58

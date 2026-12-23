@@ -4,6 +4,32 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.31] — 2026-12-23 — Period Analysis: given ephemeris, literature models, fixed frequencies
+
+Changed files: `gui.py`, `python/literature_model.py` (new), `python/version.py`, `tests/test_v531.py` (new; 161 tests pass), `examples/literature_models/` (new: AE UMa, Hintz et al. 1997 Table 2; Niu et al. 2017 Table 4, 2009–2012), `docs/period_analysis_guide.md` (section 7.5), `docs/user_manual.md`, `docs/references.md`, `README.md`.
+
+- **Phase plot with a given ephemeris** (Period Analysis, new section 5):
+  - T₀, P and an optional quadratic term Q (T = T₀ + P·E + Q·E²), entered by hand or taken from the ephemerides stored in a literature model.
+  - The data are folded with phase 0 = the predicted maximum. A Fourier fit of the folded points gives the observed maximum and O − C.
+  - Saves the figure and a CSV. *Use for O-C* copies T₀ and P to section 4.
+- **Literature models:** a published multi-frequency solution in a small CSV file (terms as combinations of base frequencies, amplitudes, phases with their convention, epoch, ephemerides) is compared with the data in one of three modes:
+  - *amplitudes and phases fitted*: the frequencies are kept; only the terms the data can separate are fitted (resolution 1/T, ±1/±2 c/d aliases for single-site data, ≥ 6 points per parameter), and the left-out terms are listed;
+  - *published shape, phases fitted*: one phase shift per base frequency plus one common amplitude factor;
+  - *as published*: zero point only.
+  - Base frequencies come from the table or from f1, f2 … of section 3. The window shows the data with the model, the residuals and a phase plot per mode, with a table of the published and fitted amplitudes; it saves PNG and CSV.
+- **Example models for AE UMa:**
+  - Hintz et al. 1997, Table 2 (typed from the page image; the phase convention m = a₀ + Σ aᵢ sin(2πfᵢ(t − t₀) − φᵢ) was inferred from the 2026 data, because the paper does not print it).
+  - Niu et al. 2017, Table 4, 2009–2012 (no phases published; two mislabelled terms corrected: No. 16 = 3f0 − f1, No. 31 = 5f0 − f1). Several printed frequencies are 1 c/d aliases of their combinations, so the combinations are used.
+  - The raw tables are in Calibra_dev/literature_tables.
+- **Frequencies (section 3):**
+  - *keep frequencies fixed (no refinement)* fits given frequencies without changing them.
+  - *Add Frequency…* accepts several values (e.g. `11.62558, 15.03117`).
+- **AE UMa, 2026 April 11–13:**
+  - Niu 2012 model with fitted amplitudes and phases: rms 0.010 mag; f0 amplitude 0.210 mag (2012: 0.218).
+  - Niu quadratic ephemeris: O − C = +0.2 min. Hintz quadratic ephemeris: O − C = +15 min (the period decrease of 1997 did not continue).
+
+---
+
 ## [5.30] — 2026-12-23 — five open cases of the third code review
 
 Changed files: `python/aavso_tab.py`, `python/faint_target.py`, `python/local_catalogs.py`, `python/neighbours.py`, `python/time_series.py`, `python/version.py` (156 tests pass), `README.md`, `docs/user_manual.md`.
