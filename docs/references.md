@@ -70,6 +70,8 @@ This page lists the methods, catalogues and formulas that Calibra uses, with the
 - Breger, M. et al. 1993, A&A 271, 482 — S/N ≥ 4 criterion.
 - Hintz, E. G., Hintz, M. L. & Joner, M. D. 1997, PASP 109, 1073 — AE UMa Fourier solution (Table 2) and ephemeris (eq. 4); example model `examples/literature_models/AE_UMa_Hintz1997_Table2.csv` (`literature_model`, v5.31). The phase convention is not printed; it was inferred from the 2026 data (period_analysis_guide.md, section 7.5).
 - Niu, J.-S. et al. 2017, MNRAS 467, 3122 — AE UMa frequencies 2009–2012 (Table 4) and ephemerides (eqs. 3, 4); example models `AE_UMa_Niu2017_Table4_<year>.csv` (v5.31).
+- Kwee, K. K. & van Woerden, H. 1956, BAN 12, 327 — times of minimum of eclipsing binaries; Deeg, H. J. 2021, Galaxies 9, 1 — KvW errors too small, hence the additional bootstrap error — `period_analysis.kwee_van_woerden`, `times_of_minimum` (v5.33).
+- Hardie, R. H. 1962, in *Astronomical Techniques* (ed. W. A. Hiltner), ch. 8, p. 178 — airmass polynomial — `time_series.computed_airmass` (v5.32).
 - More in [period_analysis_guide.md](period_analysis_guide.md).
 
 ## Clusters, spectra, planner

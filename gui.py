@@ -668,6 +668,14 @@ def run_config_gui(pipeline_callback=None):
                              kw("filter_l_keyword", "L"), kw("filter_u_keyword", "U"),
                              kw("filter_r_keyword", "R"), kw("filter_i_keyword", "I"))
 
+    def lc_code_of(filt):
+        """v5.32: filter code for Light Curves / Field Variables: the AAVSO tri-colour codes TG, TB, TR of
+        colour cameras stay as they are (reported so; comparison magnitudes V, B, R), otherwise the band of
+        lband_of or the filter name."""
+        from python.filters import TRICOLOUR
+        f = str(filt or '').upper().strip()
+        return f if f in TRICOLOUR else (lband_of(f) or f)
+
     def lband_snapshot():
         '''v5.29: lband_of for worker threads - the filter keywords are read now (main thread); the returned
         function reads no Tk variables.'''
@@ -1290,7 +1298,7 @@ def run_config_gui(pipeline_callback=None):
                     
                     tidy_numbers()
                     try:
-                        ts_refs_band_var.set(ts_filter_var.get().upper())      # v5.8
+                        ts_refs_band_var.set(ts_band())      # v5.8
                     except NameError:
                         pass
                     # Autosave session to disk (Fix)
@@ -2325,8 +2333,7 @@ def run_config_gui(pipeline_callback=None):
         for f in loaded_files:
             filt_str = str(f.get('filter', '')).upper().strip()
             if filt_str:
-                band = lband_of(filt_str)
-                unique_translated.add(band if band else filt_str)
+                unique_translated.add(lc_code_of(filt_str))        # v5.32: TG/TB/TR kept
         
         unique_filters = sorted(list(unique_translated))
         if 'filter_cb' in ts_widgets:
@@ -4074,12 +4081,15 @@ def run_config_gui(pipeline_callback=None):
     lf_osc_settings = tk.LabelFrame(tab_pre_osc, text="Splitter Settings")
     lf_osc_settings.pack(fill="x", padx=10, pady=10)
     
-    add_dropdown(lf_osc_settings, "Bayer Pattern:", "osc_pattern", ["RGGB", "BGGR", "GRBG", "GBRG"], "RGGB", 0, col_offset=0)
+    add_dropdown(lf_osc_settings, "Bayer Pattern:", "osc_pattern", ["auto (header)", "RGGB", "BGGR", "GRBG", "GBRG"],
+                 "auto (header)", 0, col_offset=0)      # v5.32: auto = BAYERPAT of the file
     add_dropdown(lf_osc_settings, "Extraction Method:", "osc_method", ["Superpixel (2x2 -> 1px)", "Bilinear (Interpolated)"], "Superpixel (2x2 -> 1px)", 0, col_offset=1)
     
     add_check(lf_osc_settings, "Extract Red Channel", "osc_chan_r", True, 1, col_offset=0)
     add_check(lf_osc_settings, "Extract Green Channel", "osc_chan_g", True, 1, col_offset=1)
     add_check(lf_osc_settings, "Extract Blue Channel", "osc_chan_b", True, 2, col_offset=0)
+    add_dropdown(lf_osc_settings, "FILTER keyword:", "osc_band_names", ["AAVSO TR / TG / TB", "R / G / B"],
+                 "AAVSO TR / TG / TB", 2, col_offset=1, width=18)    # v5.32
 
     osc_status_var = tk.StringVar(value="Ready")
     osc_status_label = SelectableLabel(tab_pre_osc, textvariable=osc_status_var, font=("Arial", 9, "italic"), justify=tk.CENTER)
@@ -4098,10 +4108,15 @@ def run_config_gui(pipeline_callback=None):
             "2. Bilinear (Interpolated):\n"
             "   Estimates missing color data at every pixel using standard bilinear interpolation. "
             "   Keeps the original image resolution, but correlates noise and causes color bleeding near high-contrast stars.\n\n"
-            "Settings Alignment:\n"
-            "Once split, you will see new files in your File Manager (e.g. ending in _SP_G.fits). "
-            "Go to the 'Settings' tab and map the B-Filter and V-Filter keywords to 'B' and 'G' respectively "
-            "to run calibration on them."
+            "Bayer pattern 'auto (header)': taken from BAYERPAT of each file (e.g. GBRG for the Vespera II).\n\n"
+            "Filter names (v5.32):\n"
+            "With 'AAVSO TR / TG / TB' the split files get FILTER = TG (green), TB (blue), TR (red) and names "
+            "ending in _SP_TG.fits etc. Calibra then calibrates TG against catalogue V, TB against B and TR against "
+            "R, and Light Curves reports TG / TB / TR to the AAVSO (choose TG in its filter list) - the AAVSO "
+            "convention for colour cameras (DSLR Observing Manual). Missing EXPTIME, FOCALLEN and XPIXSZ are "
+            "added from EXPOSURE, FOCAL and PIXSZ (Vespera II); 12-bit cameras (Vespera II) get SATURATE = 4095, "
+            "and SIP distortion terms are rescaled and kept. With 'R / G / B' map the filter keywords "
+            "in Settings yourself as before."
         )
         messagebox.showinfo("About OSC Channel Splitter", info_text)
 
@@ -4112,6 +4127,7 @@ def run_config_gui(pipeline_callback=None):
             return
             
         bayer_pat = vars_dict["osc_pattern"][0].get()
+        band_names_ = 'aavso' if vars_dict["osc_band_names"][0].get().startswith("AAVSO") else 'rgb'
         method_str = vars_dict["osc_method"][0].get()
         method = "superpixel" if "Superpixel" in method_str else "bilinear"
         
@@ -4155,7 +4171,8 @@ def run_config_gui(pipeline_callback=None):
                     
                     try:
                         out_dir = os.path.dirname(orig_path)
-                        split_paths = split_osc_fits(orig_path, output_dir=out_dir, pattern=bayer_pat, method=method, channels=chans)
+                        split_paths = split_osc_fits(orig_path, output_dir=out_dir, pattern=bayer_pat, method=method,
+                                                     channels=chans, band_names=band_names_)
                         
                         new_files_added += _in_main(_osc_add, [scan_fits_header(sp) for sp in split_paths])
                         success_count += 1
@@ -4773,17 +4790,28 @@ def run_config_gui(pipeline_callback=None):
     tk.Label(filter_frame, text="Light Curve Filter:").pack(side=tk.LEFT, padx=5)
     ts_filter_var = tk.StringVar(value="V")
     vars_dict["ts_filter"] = (ts_filter_var, str)
-    ts_filter_cb = ttk.Combobox(filter_frame, textvariable=ts_filter_var, values=["V", "B", "L"], state="readonly", width=5)
+    ts_filter_cb = ttk.Combobox(filter_frame, textvariable=ts_filter_var, values=["V", "B", "L", "TG", "TB", "TR"],
+                                state="readonly", width=5)
     ts_filter_cb.pack(side=tk.LEFT, padx=5)
     ts_widgets['filter_cb'] = ts_filter_cb
+
+    def ts_band():
+        """v5.32: band of the comparison magnitudes for the Light Curves filter (TG -> V, TB -> B, TR -> R);
+        ts_filter_var itself keeps the code that is reported (TG ...)."""
+        from python.filters import photometric_band
+        return photometric_band(ts_filter_var.get())
     ts_filter_note = tk.Label(filter_frame, text="", fg="#555", font=("Arial", 8, "italic"), justify=tk.LEFT)
     ts_filter_note.pack(side=tk.LEFT, padx=8)
 
     def _ts_filter_changed(*_):
-        if ts_filter_var.get().upper() == "L":
+        if ts_band() == "L":
             ts_filter_note.config(text="L (luminance): calibrated magnitudes use the V magnitudes of the comparison stars "
                                        "(AAVSO filter code CV).\nUse comparison stars of similar colour as the target; "
                                        "relative flux / raw ADU work as usual.")
+        elif ts_band() in ("TG", "TB", "TR"):
+            ts_filter_note.config(text=f"{ts_band()} (colour camera, channel split with AAVSO codes): "
+                                       f"comparison magnitudes in {ts_band()}, reported as {ts_band()}.\n"
+                                       "A colour transformation to the standard band needs coefficients for this setup.")
         else:
             ts_filter_note.config(text="")
     ts_filter_var.trace_add("write", _ts_filter_changed)
@@ -4791,7 +4819,7 @@ def run_config_gui(pipeline_callback=None):
     def _ts_colour_labels(*_):
         """v5.5: colour index shown in the comparison-star rows and for the target follows the band."""
         from python.transforms import COLOUR_NAME
-        cn = COLOUR_NAME.get(ts_filter_var.get().upper(), 'B-V')
+        cn = COLOUR_NAME.get(ts_band(), 'B-V')
         for lbl in ts_colour_labels:
             try:
                 lbl.config(text=f"{cn}:")
@@ -4901,7 +4929,7 @@ def run_config_gui(pipeline_callback=None):
                                float(s_['dec']) - dec0) * 60.0
                       for s_ in stars if s_ and s_.get('ra') is not None] or [0.0]) + 1.5
             cat_ = snap['catalog'] if snap else vars_dict["reference_catalog"][0].get()
-            band_ = snap['band'] if snap else ts_filter_var.get().upper()
+            band_ = snap['band'] if snap else ts_band()
             k_ = (round(ra0, 4), round(dec0, 4), round(r_, 1), cat_, band_)
             if k_ not in _ts_nb_field_cache:
                 from python.calibration import fetch_online_catalog
@@ -5129,7 +5157,7 @@ def run_config_gui(pipeline_callback=None):
                     return
                     
                 star = stars[match_idx]
-                filt = ts_filter_var.get().upper()
+                filt = ts_band()
                 from python.calibration import band_mag
                 mag = band_mag(star, filt)           # v5.3: U/B/V/R/I; L and others -> V
                 from python.transforms import colour_index
@@ -5729,7 +5757,7 @@ def run_config_gui(pipeline_callback=None):
         return ""
 
     def _on_ts_band_change(*_):
-        new_band = ts_filter_var.get().upper()
+        new_band = ts_band()
         old_band = ts_refs_band_var.get().upper()
         if not new_band or new_band == old_band:
             return
@@ -5775,7 +5803,7 @@ def run_config_gui(pipeline_callback=None):
         if stored and float(stored.get('fov_arcmin', 0)) < 0.95 * radius:
             stored = None                    # stored for a smaller field - fetch the larger one
         stored_old = None
-        if stored and ts_filter_var.get().upper() in ('R', 'I') and \
+        if stored and ts_band() in ('R', 'I') and \
                 not any('R_mag' in s_ for s_ in stored.get('stars', [])):
             stored_old, stored = stored, None   # v5.7.2: stored before Rc/Ic were read - fetch again
             
@@ -5851,7 +5879,7 @@ def run_config_gui(pipeline_callback=None):
             ttk.Button(_hdr, text="Refresh from AAVSO", command=_refresh).pack(side=tk.RIGHT)
         
             # Table of stars
-            flag_band = ts_filter_var.get().upper()
+            flag_band = ts_band()
             flag_band = 'V' if flag_band in ('L', '') else flag_band
             cols = ("AUID", "Name", "V (AAVSO)", "B (AAVSO)", "B-V (AAVSO)", "Rc (AAVSO)", "Ic (AAVSO)",
                     f"V ({cat_name})", f"B ({cat_name})", f"R ({cat_name})",
@@ -5929,7 +5957,7 @@ def run_config_gui(pipeline_callback=None):
                 
                 
                     # v5.7.2 / v5.8: magnitude and colour of the light-curve band (helper aavso_band_values)
-                    lc_band = ts_filter_var.get().upper()
+                    lc_band = ts_band()
                     bv_ = aavso_band_values(star_data, lc_band, use_catalog, cat_name)
                     if bv_ is None:
                         no_band.append(star_data['auid'])
@@ -5958,7 +5986,7 @@ def run_config_gui(pipeline_callback=None):
             
                 ts_ref_show_at_least(count)
                 tidy_numbers()
-                ts_refs_band_var.set(ts_filter_var.get().upper())     # v5.8: band the rows' values belong to
+                ts_refs_band_var.set(ts_band())     # v5.8: band the rows' values belong to
                 left_out = len(selected_items) - count
                 ts_status_var.set(f"Imported {count} stars to ensemble ("
                                   + ("AAVSO chart values" if not use_catalog else f"catalogue values: {cat_lbl}") + ")."
@@ -6105,7 +6133,7 @@ def run_config_gui(pipeline_callback=None):
             ts_status_var.set(msg)
             print("Light Curves: " + msg)
             return
-        band = ts_filter_var.get().upper()
+        band = ts_band()
         ens, chk = la.comparison_stars(sub, band)
         when_ = _time.strftime('%Y-%m-%d', _time.localtime(sub['mtime']))
         if not stored:
@@ -6231,7 +6259,7 @@ def run_config_gui(pipeline_callback=None):
         try:
             from python.transforms import setup_coeff
             setup_ = setup_ or (vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else "")
-            val_, _c = setup_coeff(setup_, ts_filter_var.get().upper())
+            val_, _c = setup_coeff(setup_, ts_band())
             if val_ is not None:
                 ts_coeff_var.set(round(val_, 4))
             return val_
@@ -6245,7 +6273,7 @@ def run_config_gui(pipeline_callback=None):
         # v5.5: coefficient of the light-curve band from the active instrument setup (step C), e.g.
         # Tv_bv, Tr_vr, Tl_bv (L -> V scale); otherwise the last B/V colour fit as before
         from python.transforms import setup_coeff, BAND_COEFF
-        filt_ = ts_filter_var.get().upper()
+        filt_ = ts_band()
         setup_ = vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else ""
         val_, colour_ = setup_coeff(setup_, filt_)
         if val_ is not None:
@@ -6359,7 +6387,7 @@ def run_config_gui(pipeline_callback=None):
             except (tk.TclError, ValueError):
                 return default
         return {'nb_mode': ts_nb_mode_var.get(), 'nb_fast': bool(ts_nb_fast_var.get()), 'catalog': vars_dict["reference_catalog"][0].get(),
-                'band': ts_filter_var.get().upper(), 'faint': _faint_params(),
+                'band': ts_band(), 'faint': _faint_params(),
                 'forced': dict(aperture_radius=fv("aperture_radius", 5.0), annulus_inner=fv("annulus_inner", 8.0),
                                annulus_outer=fv("annulus_outer", 13.0),
                                annulus_inner_gap=fv("annulus_inner_gap", 2.0), annulus_width=fv("annulus_width", 5.0),
@@ -6681,6 +6709,8 @@ def run_config_gui(pipeline_callback=None):
             import datetime as _dt
             cat_name_ = meta['catalog']
             band_ = meta['filter'].upper()
+            from python.filters import photometric_band as _pb_
+            band_ = _pb_(band_)                                     # v5.32: TG -> V ...
             recs_ = comparison_star_records(resolved_ensemble, check_star_data, cat_name_, 'V' if band_ == 'L' else band_)
             off_, n_off_ = catalogue_offset(recs_)
             vars_dict['ts_cat_used'] = {str(r_.get('cat_source', '')) for r_ in recs_ if r_.get('cat_source')}   # v5.22.2
@@ -6699,6 +6729,9 @@ def run_config_gui(pipeline_callback=None):
                      'coefficient': meta['coeff'],
                      'chart': meta['chart'], 'reference_catalogue': cat_name_,
                      'observer': meta.get('observer', ''), 'obscode': meta['obs']}
+            code_ = str(meta['filter']).strip().upper()        # the run's filter code, not the current GUI value
+            if code_ and code_ != band_:
+                meta_['filter_code'] = code_        # v5.32: e.g. TG (AAVSO tricolour) calibrated as V
             header_lines = lc_header_lines(meta_, recs_)
             try:                                              # v5.22: masters used
                 from python import master_frames as _mf3
@@ -6949,7 +6982,7 @@ def run_config_gui(pipeline_callback=None):
             messagebox.showwarning("No Selection", "Please check at least one FITS file in the File Manager.")
             return
         
-        selected_filter = ts_filter_var.get().upper()
+        selected_filter = ts_filter_var.get().upper()      # v5.32: the code (TG ...), compared with lc_code_of
         
         files = []
         for iid in selected_iids:
@@ -6957,7 +6990,7 @@ def run_config_gui(pipeline_callback=None):
             filt_str = str(file_data['filter']).upper()
             
             # Determine translated filter of this file
-            trans_filt = lband_of(filt_str) or filt_str.strip()
+            trans_filt = lc_code_of(filt_str)                   # v5.32: TG/TB/TR kept
             
             if selected_filter == trans_filt:
                 files.append(file_data['path'])
@@ -6978,12 +7011,12 @@ def run_config_gui(pipeline_callback=None):
             try:
                 from python.transforms import setup_coeff, BAND_COEFF
                 setup_ = vars_dict["active_instrument"][0].get() if "active_instrument" in vars_dict else ""
-                val_, _c = setup_coeff(setup_, ts_filter_var.get().upper())
+                val_, _c = setup_coeff(setup_, ts_band())
                 if val_ is not None and abs(float(ts_coeff_var.get()) - val_) > 5e-4:
                     ans_ = messagebox.askyesnocancel(
                         "Colour transformation",
                         f"The Color Term field is {float(ts_coeff_var.get()):+.4f}, but instrument setup '{setup_}' has "
-                        f"{BAND_COEFF.get(ts_filter_var.get().upper(), '?')} = {val_:+.4f}.\n\n"
+                        f"{BAND_COEFF.get(ts_band(), '?')} = {val_:+.4f}.\n\n"
                         f"Yes: use the setup value {val_:+.4f}\nNo: keep {float(ts_coeff_var.get()):+.4f}\nCancel: do not run")
                     if ans_ is None:
                         return
@@ -7036,7 +7069,7 @@ def run_config_gui(pipeline_callback=None):
         flux_per_second = bool(ts_per_second_var.get()) and lc_mode == "raw"
         lc_stack_mode = vars_dict["stack_mode"][0].get() if "stack_mode" in vars_dict else "average"
         try:
-            lc_k_coeff = extinction_k(ts_filter_var.get())
+            lc_k_coeff = extinction_k(ts_band())
         except (KeyError, tk.TclError, ValueError):
             lc_k_coeff = 0.2
         try:
@@ -7244,10 +7277,10 @@ def run_config_gui(pipeline_callback=None):
         counts = {}
         for iid in checked_iids():                       # v5.29: the shared helper
             f_ = str(loaded_files[int(iid)]['filter']).upper()
-            b_ = lband_of(f_)
+            b_ = lc_code_of(f_) if lband_of(f_) else None     # v5.32: TG/TB/TR as their own light curves
             if b_:
                 counts[b_] = counts.get(b_, 0) + 1
-        order = ['V', 'B', 'R', 'I', 'U', 'L']
+        order = ['V', 'B', 'R', 'I', 'U', 'L', 'TG', 'TB', 'TR']
         bands = [b for b in order if b in counts]
         if not bands:
             messagebox.showinfo("Multiband Analysis", "No checked frames with a recognised filter (U B V R I L).")
@@ -8808,7 +8841,8 @@ def run_config_gui(pipeline_callback=None):
 
     row_q = tk.Frame(lf_fv_tg, bg="white"); row_q.pack(fill="x", padx=8, pady=(6, 2))
     tk.Label(row_q, text="Filter:", bg="white").pack(side=tk.LEFT)
-    ttk.Combobox(row_q, textvariable=fv_filter_var, values=["V", "B", "L"], width=4, state="readonly").pack(side=tk.LEFT, padx=(2, 12))
+    ttk.Combobox(row_q, textvariable=fv_filter_var, values=["V", "B", "L", "TG", "TB", "TR"], width=4,
+                 state="readonly").pack(side=tk.LEFT, padx=(2, 12))
     for lbl, var, w in (("Brighter than (at max):", fv_faint_var, 6), ("Min. amplitude (mag):", fv_amp_var, 5),
                         ("Period from (d):", fv_pmin_var, 7), ("to (d):", fv_pmax_var, 7)):
         tk.Label(row_q, text=lbl, bg="white").pack(side=tk.LEFT)
@@ -8881,7 +8915,7 @@ def run_config_gui(pipeline_callback=None):
         for iid in checked_iids():                       # v5.29: the shared helper
             fd = loaded_files[int(iid)]
             filt = str(fd['filter']).upper()
-            if (lband_of(filt) or filt.strip()) == want:
+            if lc_code_of(filt) == want:                          # v5.32: TG/TB/TR kept
                 out.append(fd['path'])
         return out
 
@@ -9210,7 +9244,7 @@ def run_config_gui(pipeline_callback=None):
                 return float(val_)
         except Exception:
             pass
-        if filt == ts_filter_var.get().upper():
+        if filt == ts_band():
             return float(ts_coeff_var.get())
         print(f"Field Variables: no colour coefficient for band {filt} in the instrument setup - not transformed.")
         return 0.0
@@ -9235,6 +9269,8 @@ def run_config_gui(pipeline_callback=None):
             return
         mode = fv_mode_var.get()
         filt = fv_filter_var.get().upper()
+        from python.filters import photometric_band as _pb_
+        fband = _pb_(filt)                    # v5.32: comparison band (TG -> V); filt is reported
         try:
             n_comp = max(1, int(fv_ncomp_var.get()))
             comp_rad = float(fv_comp_rad_var.get())
@@ -9253,9 +9289,9 @@ def run_config_gui(pipeline_callback=None):
                 centroid_tracking_shift=float(vars_dict["centroid_tracking_shift"][0].get()) if "centroid_tracking_shift" in vars_dict else 4.0,
                 stack_mode=vars_dict["stack_mode"][0].get() if "stack_mode" in vars_dict else "average",
                 sky_noise_factor=float(vars_dict["sky_noise_factor"][0].get()) if "sky_noise_factor" in vars_dict else 1.0,
-                coeff_term=_fv_coeff(filt))
+                coeff_term=_fv_coeff(fband))
             try:
-                settings['k_coeff'] = extinction_k(filt)
+                settings['k_coeff'] = extinction_k(fband)
             except (KeyError, tk.TclError, ValueError):
                 settings['k_coeff'] = 0.2
         except (tk.TclError, ValueError) as e:
@@ -9298,7 +9334,7 @@ def run_config_gui(pipeline_callback=None):
                             status(f"Loading {cat_type} catalogue around {t['name']} ({k + 1}/{len(use)})...")
                             cat = get_ref_stars(cat_type, t['ra'], t['dec'], radius_arcmin=round(2 * comp_rad + 3, 1), verbose=False) or []
                         comps, chk, tmag, tbv = fvm.choose_catalog_comparisons(
-                            t, cat, known_vars, w0, shape0, band=filt, n_comp=n_comp,
+                            t, cat, known_vars, w0, shape0, band=fband, n_comp=n_comp,
                             radius_arcmin=comp_rad, mag_window=win, footprints=good_fp)
                         if not comps:
                             skipped.append(f"{t['name']}: no suitable comparison stars in the catalogue")
@@ -9504,7 +9540,8 @@ def run_config_gui(pipeline_callback=None):
         from python import period_analysis as pam
         # v5.23: every early return resets the fit too - 'Clear' kept the old fit/frequencies ('Save
         # Results' then crashed) and new data with < 5 points kept the old grid
-        _reset = dict(fit=None, freqs=[], nharm=[], spec=None, freq=None, window=None, preview=None, oc=None)
+        _reset = dict(fit=None, freqs=[], nharm=[], spec=None, freq=None, window=None, preview=None, oc=None,
+                      extrema=[], ext_last=None)
         pa['gen'] = pa.get('gen', 0) + 1      # v5.29: results of computations started on older data are dropped
         if not pa['sets']:
             pa.update(t=None, y=None, e=None, **_reset)
@@ -10007,12 +10044,23 @@ def run_config_gui(pipeline_callback=None):
     def _pa_draw_oc(ax):
         """v4.24: O-C diagram of the times of maximum."""
         oc = pa.get('oc')
+        if oc and oc.get('kind') == 'min' and (oc.get('n', 0) < 2 or len(oc.get('minima', [])) < 2):
+            _pa_draw_minima(ax, oc)                 # v5.32: one minimum or no ephemeris
+            return
         if not oc or oc.get('n', 0) == 0:
             ax.text(0.5, 0.5, "O-C: press 'Times of Maximum / O-C'", ha='center', va='center',
                     transform=ax.transAxes, color='#888')
             return
         E, o, s_ = oc['E'], oc['oc'], oc['err']
-        ax.errorbar(E, o, yerr=s_, fmt='o', ms=3, color='#1a3a5f', ecolor='#999', capsize=1, label="O-C of each maximum")
+        if oc.get('kind') == 'min':
+            prim = np.array([float(x).is_integer() for x in E])
+            ax.errorbar(E[prim], o[prim], yerr=s_[prim], fmt='o', ms=4, color='#1a3a5f', ecolor='#999', capsize=1,
+                        label="primary minima")
+            if (~prim).any():
+                ax.errorbar(E[~prim], o[~prim], yerr=s_[~prim], fmt='o', ms=4, mfc='white', color='#1a3a5f',
+                            ecolor='#999', capsize=1, label="secondary minima")
+        else:
+            ax.errorbar(E, o, yerr=s_, fmt='o', ms=3, color='#1a3a5f', ecolor='#999', capsize=1, label="O-C of each maximum")
         if 'coef' in oc:
             ee = np.linspace(E.min(), E.max(), 200)
             ax.plot(ee, np.polyval(oc['coef'][::-1], ee), 'r-', lw=1,
@@ -10021,6 +10069,58 @@ def run_config_gui(pipeline_callback=None):
         ax.legend(fontsize=7, loc='best')
         ax.set_xlabel(f"Cycle E   (ephemeris: T0 = HJD {oc['T0']:.5f}, P = {oc['P']:.7f} d)", fontsize=8)
         ax.set_ylabel("O - C (d)", fontsize=8)
+        ax.set_title(oc.get('title', ''), fontsize=8)
+
+    def _pa_draw_ext(ax):
+        """v5.33: the last extremum fit - data of the range, model, time with error band."""
+        r = pa.get('ext_last')
+        if not r:
+            ax.text(0.5, 0.5, "Extremum: select a range and press 'Fit Extremum' (section 4)", ha='center', va='center',
+                    transform=ax.transAxes, color='#888')
+            return
+        t, y = pa['t'], pa['y']
+        m = (t >= r['t_range'][0]) & (t <= r['t_range'][1])
+        x = (t[m] - r['t_ext']) * 1440.0
+        ax.errorbar(x, y[m], yerr=pa['e'][m] if pa['e'] is not None else None, fmt='o', ms=3, color='#1f4e8c',
+                    ecolor='#bbbbbb', elinewidth=0.6, label="data")
+        tt = np.linspace(r['t_range'][0], r['t_range'][1], 400)
+        ax.plot((tt - r['t_ext']) * 1440.0, r['model'](tt), 'r-', lw=1.2,
+                label={'poly': f"polynomial, degree {r['degree']}", 'sym': f"symmetric polynomial, degree {r['degree']}",
+                       'kvw': "Kwee-van Woerden (curve: symmetric polynomial)"}[r['method']])
+        ax.axvspan(-r['err'] * 1440.0, r['err'] * 1440.0, color='orange', alpha=0.3)
+        ax.axvline(0, color='orange', lw=1)
+        if 'mag' in pa['unit'].lower():
+            ax.invert_yaxis()
+        ax.set_xlabel(f"time from the {'minimum' if r['kind'] == 'min' else 'maximum'} (min)", fontsize=8)
+        ax.set_ylabel(pa['unit'], fontsize=8)
+        ax.set_title(f"{'Min' if r['kind'] == 'min' else 'Max'} HJD {r['t_ext']:.5f} +/- {r['err'] * 1440:.1f} min, "
+                     f"{r['value']:.3f} {pa['unit']}" + ("  (one branch only partly covered)" if r['edge'] else ""),
+                     fontsize=8, color='#c62828' if r['edge'] else 'black')
+        ax.legend(fontsize=7, loc='best')
+
+    def _pa_draw_minima(ax, oc):
+        """v5.32: the data around each minimum, centred on its KvW time and mirrored (open symbols):
+        the branches must coincide if the time is right."""
+        mins = oc.get('minima') or []
+        if not mins:
+            ax.text(0.5, 0.5, "No complete minimum found (see the text in section 4)", ha='center', va='center',
+                    transform=ax.transAxes, color='#888')
+            return
+        t, y = pa['t'], pa['y']
+        cols = ['#1f4e8c', '#c45c00', '#2e7d32', '#7b1fa2', '#00838f', '#6d4c41']
+        for k, m in enumerate(mins):
+            w = np.abs(t - m['tmin']) <= 1.5 * m['half_width']
+            x = (t[w] - m['tmin']) * 1440.0
+            c = cols[k % len(cols)]
+            ax.plot(x, y[w], 'o', ms=3, color=c,
+                    label=f"{('Min ' + m['type'] + ' ') if m['type'] else ''}HJD {m['tmin']:.5f} +/- {m['err'] * 1440:.1f} min")
+            ax.plot(-x, y[w], 'o', ms=3, mfc='none', color=c, alpha=0.5)
+        ax.axvline(0, color='#888', lw=0.6)
+        if 'mag' in pa['unit'].lower():
+            ax.invert_yaxis()
+        ax.set_xlabel("time from the minimum (min); open symbols: mirrored about the minimum", fontsize=8)
+        ax.set_ylabel(pa['unit'], fontsize=8)
+        ax.legend(fontsize=7, loc='best')
         ax.set_title(oc.get('title', ''), fontsize=8)
 
     def pa_draw():
@@ -10052,6 +10152,25 @@ def run_config_gui(pipeline_callback=None):
             yy = model_curve(fit, np.nan_to_num(tt, nan=t[0]))
             yy[np.isnan(tt)] = np.nan
             ax1.plot(tt - tz, yy, '-', color='red', lw=0.9, label="model")
+        pa['tz'] = tz
+        try:                                              # v5.33: selected range and fitted extrema
+            lo_ = _pa_hjd(pa_x_from_var.get()) if pa_x_from_var.get().strip() else None
+            hi_ = _pa_hjd(pa_x_to_var.get()) if pa_x_to_var.get().strip() else None
+            if lo_ is not None or hi_ is not None:
+                ax1.axvspan((lo_ if lo_ is not None else t.min()) - tz, (hi_ if hi_ is not None else t.max()) - tz,
+                            color='#2e7d32', alpha=0.08)
+        except (ValueError, NameError):
+            pass
+        for q_ in pa.get('extrema') or []:
+            ax1.axvline(q_['t_ext'] - tz, color='orange', lw=0.9, ls=':')
+        if pa.get('span_on'):
+            from matplotlib.widgets import SpanSelector
+            pa['span'] = SpanSelector(ax1, _pa_on_span, 'horizontal', useblit=True,
+                                      props=dict(alpha=0.25, facecolor='#2e7d32'))
+        _oc = pa.get('oc')
+        if _oc and _oc.get('kind') == 'min':
+            for m_ in _oc.get('minima') or []:          # v5.32: times of minimum
+                ax1.axvline(m_['tmin'] - tz, color='#2e7d32', lw=0.8, ls='--')
         if mag:
             ax1.invert_yaxis()
         ax1.set_xlabel(f"HJD - {tz}", fontsize=8); ax1.set_ylabel(pa['unit'], fontsize=8)
@@ -10093,6 +10212,8 @@ def run_config_gui(pipeline_callback=None):
             _pa_draw_residuals(ax3, t, y, fit, mag, tz, cols)
         elif bottom.startswith("O"):
             _pa_draw_oc(ax3)
+        elif bottom.startswith("Extremum"):
+            _pa_draw_ext(ax3)
         else:
             f_ph, label = None, ""
             sel = pa_selected_freq()
@@ -10484,7 +10605,7 @@ def run_config_gui(pipeline_callback=None):
                   "model-free 'Binned mean' curve.").pack(anchor="w", padx=8, pady=(0, 6))
 
     # ---- 4. Times of maximum and O-C (v4.24) ---------------------------------
-    lf_pa_oc = tk.LabelFrame(pa_container, text="4. Times of maximum and O-C", bg="white", font=("Segoe UI", 10, "bold"), fg="#1a3a5f")
+    lf_pa_oc = tk.LabelFrame(pa_container, text="4. Times of maximum / minimum and O-C", bg="white", font=("Segoe UI", 10, "bold"), fg="#1a3a5f")
     lf_pa_oc.pack(fill="x", pady=5)
     row_o = tk.Frame(lf_pa_oc, bg="white"); row_o.pack(fill="x", padx=8, pady=(6, 2))
     pa_tm_method_var = _pa_var("pa_tmax_method", "Template (fitted shape)")
@@ -10494,6 +10615,7 @@ def run_config_gui(pipeline_callback=None):
     pa_eph_mode_var = _pa_var("pa_ephemeris_mode", "fit")
     pa_eph_t0_var = _pa_var("pa_ephemeris_t0", "")
     pa_eph_p_var = _pa_var("pa_ephemeris_p", "")
+    pa_tmin_hw_var = _pa_var("pa_tmin_halfwidth", "")       # v5.32: KvW half-width (d), blank = auto
     tk.Label(row_o, text="Method:", bg="white").pack(side=tk.LEFT)
     ttk.Combobox(row_o, textvariable=pa_tm_method_var, width=22, state="readonly",
                  values=["Template (fitted shape)", "Parabola"]).pack(side=tk.LEFT, padx=(2, 8))
@@ -10504,13 +10626,92 @@ def run_config_gui(pipeline_callback=None):
     row_o2 = tk.Frame(lf_pa_oc, bg="white"); row_o2.pack(fill="x", padx=8, pady=2)
     tk.Label(row_o2, text="Ephemeris (C):", bg="white").pack(side=tk.LEFT)
     ttk.Radiobutton(row_o2, text="from the fit", variable=pa_eph_mode_var, value="fit").pack(side=tk.LEFT, padx=4)
-    ttk.Radiobutton(row_o2, text="given:  T0 (HJD of maximum; short: HJD-2450000 or HJD-2400000)", variable=pa_eph_mode_var, value="manual").pack(side=tk.LEFT, padx=(4, 2))
+    ttk.Radiobutton(row_o2, text="given:  T0 (HJD of maximum / primary minimum; short: HJD-2450000 or HJD-2400000)", variable=pa_eph_mode_var, value="manual").pack(side=tk.LEFT, padx=(4, 2))
     ttk.Entry(row_o2, textvariable=pa_eph_t0_var, width=15).pack(side=tk.LEFT, padx=2)
     tk.Label(row_o2, text="P (d)", bg="white").pack(side=tk.LEFT)
     ttk.Entry(row_o2, textvariable=pa_eph_p_var, width=13).pack(side=tk.LEFT, padx=2)
     ttk.Checkbutton(row_o2, text="fit a parabola (period change)", variable=pa_oc_quad_var).pack(side=tk.LEFT, padx=8)
     row_o3 = tk.Frame(lf_pa_oc, bg="white"); row_o3.pack(fill="x", padx=8, pady=(2, 4))
     pa_oc_text_var = tk.StringVar(value="")
+
+    def _pa_full_hjd(v):
+        """(full HJD, form) of a time typed in short form. v5.33: below 30000 = HJD - 2450000 (until
+        2068; before, the limit was 10000, so e.g. 11144.4 for 2026 was read as HJD - 2400000, 135 years
+        off), 30000 .. 2400000 = HJD - 2400000 (dates after 1941); an MJD needs the full value."""
+        v = float(v)
+        if v < 30000:
+            return v + 2450000.0, "HJD - 2450000"
+        if v < 2400000:
+            return v + 2400000.0, "HJD - 2400000"
+        return v, "HJD"
+
+    def _pa_given_ephemeris():
+        """(T0, P, form) of the given ephemeris; raises ValueError (short forms: _pa_full_hjd)."""
+        T0 = float(pa_eph_t0_var.get().replace(',', '.')); P = float(pa_eph_p_var.get().replace(',', '.'))
+        T0, t0_form = _pa_full_hjd(T0)
+        if not P > 0:                           # v5.23: P = 0 gave a ZeroDivisionError
+            raise ValueError
+        return T0, P, t0_form
+
+    def on_pa_tmin():
+        """v5.32: times of minimum of an eclipsing binary (Kwee & van Woerden 1956), no fit needed."""
+        if pa['t'] is None:
+            messagebox.showinfo("Times of minimum", "Load a light curve first (section 1)."); return
+        from python import period_analysis as pam
+        mag = 'mag' in pa['unit'].lower()
+        T0 = P = None
+        src = ""
+        if pa_eph_mode_var.get() == "manual":
+            try:
+                T0, P, t0_form = _pa_given_ephemeris()
+            except (ValueError, tk.TclError):
+                messagebox.showerror("Ephemeris", "Please give T0 (HJD of a primary minimum) and P (days, > 0) as numbers."); return
+            src = "given ephemeris" + (f" (T0 read as {t0_form})" if t0_form != "HJD" else "")
+        hw_txt = pa_tmin_hw_var.get().strip().replace(',', '.')
+        try:
+            hw = float(hw_txt) if hw_txt else None
+            if hw is not None and not hw > 0:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("Times of minimum", "The half-width must be a number of days > 0 (or empty = automatic)."); return
+        try:
+            minpts = int(pa_tm_minpts_var.get())
+        except (ValueError, tk.TclError):
+            minpts = 8
+        mins, rej = pam.times_of_minimum(pa['t'], pa['y'], magnitudes=mag, half_width=hw, T0=T0, P=P,
+                                         min_points=minpts, e=pa['e'])
+        hw_used = mins[0]['half_width'] if mins else (hw or (0.1 * P if P else 0.03))
+        lines = [f"{len(mins)} time(s) of minimum (Kwee-van Woerden, half-width {hw_used:.4f} d)"
+                 + (f", candidates from the {src}" if src else ", found in each night") + ":"]
+        for m in mins:
+            lines.append(f"  {('Min ' + m['type'] + '  ') if m['type'] else ''}HJD {m['tmin']:.5f} +/- {m['err']:.5f} d "
+                         f"({m['err'] * 1440:.1f} min; KvW {m['err_kvw'] * 1440:.1f}, bootstrap {m['err_boot'] * 1440:.1f} min), "
+                         f"{m['n']} points, depth {m['depth']:.3f} {pa['unit']}")
+        for tr, why in rej:
+            lines.append(f"  not used: HJD {tr:.4f} - {why}")
+        oc = {'kind': 'min', 'minima': mins, 'n': 0, 'half_width': hw_used}
+        if mins and T0 is None and pa['fit']:
+            i = pa_selected_freq()
+            i = 0 if i is None else i
+            P = 1.0 / pa['fit']['freqs'][i]
+            T0 = max(mins, key=lambda q: q['depth'] if np.isfinite(q['depth']) else -1)['tmin']
+            for m in mins:
+                E = np.round(2 * (m['tmin'] - T0) / P) / 2.0
+                m['E'] = float(E); m['type'] = 'I' if float(E).is_integer() else 'II'
+            src = f"P of f{i + 1} (for an eclipsing binary f1 is often 2 x the orbital frequency) and T0 = deepest minimum"
+        if mins and T0 is not None:
+            res = pam.oc_analysis(mins, T0, P, quadratic=bool(pa_oc_quad_var.get()))
+            oc.update(res)
+            oc['minima'] = mins
+            lines.append(f"O-C against the {src}: T0 = HJD {T0:.5f}, P = {P:.8f} d (E = .5: secondary minimum).")
+            if 'coef' in res:
+                lines.append(f"O-C rms = {res['rms'] * 1440:.2f} min, reduced chi2 = {res['chi2_red']:.2f}.  Corrected ephemeris: "
+                             f"T0 = HJD {res['T0_new']:.5f} +/- {res['T0_new_err']:.5f}, P = {res['P_new']:.8f} +/- {res['P_new_err']:.8f} d")
+        oc['title'] = f"{len(mins)} {'minimum' if len(mins) == 1 else 'minima'} (Kwee-van Woerden)"
+        pa['oc'] = oc
+        pa_oc_text_var.set("\n".join(lines))
+        pa_bottom_var.set("O-C diagram")
+        pa_draw()
 
     def on_pa_tmax():
         fit = pa['fit']
@@ -10535,16 +10736,7 @@ def run_config_gui(pipeline_callback=None):
             return
         if pa_eph_mode_var.get() == "manual":
             try:
-                T0 = float(pa_eph_t0_var.get().replace(',', '.')); P = float(pa_eph_p_var.get().replace(',', '.'))
-                # v5.29: short forms - below 10000 = HJD - 2450000 (e.g. 9512.3456; was used as it is),
-                # 10000 .. 2400000 = HJD - 2400000 (reduced HJD). An MJD (HJD - 2400000.5) needs the full value.
-                t0_form = "HJD"
-                if T0 < 10000:
-                    T0 += 2450000.0; t0_form = "HJD - 2450000"
-                elif T0 < 2400000:
-                    T0 += 2400000.0; t0_form = "HJD - 2400000"
-                if not P > 0:                           # v5.23: P = 0 gave a ZeroDivisionError
-                    raise ValueError
+                T0, P, t0_form = _pa_given_ephemeris()
             except (ValueError, tk.TclError):
                 messagebox.showerror("Ephemeris", "Please give T0 (HJD) and P (days, > 0) as numbers."); return
             for m in mx:          # renumber cycles for the given ephemeris
@@ -10577,6 +10769,8 @@ def run_config_gui(pipeline_callback=None):
 
     def on_pa_save_maxima():
         oc = pa.get('oc')
+        if oc and oc.get('kind') == 'min':
+            return _pa_save_minima(oc)
         if not oc or not oc.get('maxima'):
             messagebox.showinfo("Times of maximum", "Compute the times of maximum first."); return
         outdir = paths.PERIOD_ANALYSIS_DIR
@@ -10599,8 +10793,39 @@ def run_config_gui(pipeline_callback=None):
                 w_.writerow([m['E'], f"{m['tmax']:.6f}", f"{m['err']:.6f}", f"{o:.6f}", m['n'], m['method'], f"{m['rms']:.5f}"])
         pa_status_var.set(f"Times of maximum saved: {path}")
 
+    def _pa_save_minima(oc):
+        mins = oc.get('minima') or []
+        if not mins:
+            messagebox.showinfo("Times of minimum", "No minimum was found."); return
+        outdir = paths.PERIOD_ANALYSIS_DIR
+        os.makedirs(outdir, exist_ok=True)
+        base = pa['sets'][0]['name'] if pa['sets'] else "light_curve"
+        path = _pa_fd.asksaveasfilename(title="Save times of minimum", initialdir=os.path.abspath(outdir),
+                                        initialfile=f"minima_{base}.csv", defaultextension=".csv",
+                                        filetypes=(("CSV", "*.csv"),))
+        if not path:
+            return
+        ocv = list(oc['oc']) if 'oc' in oc else [np.nan] * len(mins)
+        with open(path, 'w', newline='') as fh:
+            fh.write("# times of minimum light (HJD), Kwee & van Woerden (1956); err = larger of the KvW and the "
+                     f"bootstrap error; half-width {oc.get('half_width', np.nan):.4f} d\n")
+            if 'T0' in oc:
+                fh.write(f"# ephemeris T0 = {oc['T0']:.6f}, P = {oc['P']:.9f} (E = .5: secondary minimum)\n")
+            if 'coef' in oc:
+                fh.write(f"# corrected: T0 = {oc['T0_new']:.6f} +/- {oc['T0_new_err']:.6f}, P = {oc['P_new']:.9f} +/- {oc['P_new_err']:.9f}\n")
+            w_ = csv.writer(fh)
+            w_.writerow(['E', 'type', 'hjd_min', 'err_d', 'err_kvw_d', 'err_boot_d', 'o_minus_c_d', 'n_points', 'depth', 'method'])
+            for m, o in zip(mins, ocv):
+                w_.writerow(['' if not np.isfinite(m['E']) else m['E'], m['type'], f"{m['tmin']:.6f}", f"{m['err']:.6f}",
+                             f"{m['err_kvw']:.6f}", f"{m['err_boot']:.6f}", '' if not np.isfinite(o) else f"{o:.6f}",
+                             m['n'], f"{m['depth']:.4f}", 'KvW'])
+        pa_status_var.set(f"Times of minimum saved: {path}")
+
     ttk.Button(row_o3, text="Times of Maximum / O-C", command=on_pa_tmax).pack(side=tk.LEFT, padx=2)
-    ttk.Button(row_o3, text="Save Maxima (CSV)...", command=on_pa_save_maxima).pack(side=tk.LEFT, padx=2)
+    ttk.Button(row_o3, text="Times of Minimum (KvW)", command=on_pa_tmin).pack(side=tk.LEFT, padx=2)
+    tk.Label(row_o3, text="half-width (d, empty = auto):", bg="white").pack(side=tk.LEFT, padx=(6, 0))
+    ttk.Entry(row_o3, textvariable=pa_tmin_hw_var, width=7).pack(side=tk.LEFT, padx=2)
+    ttk.Button(row_o3, text="Save Maxima / Minima (CSV)...", command=on_pa_save_maxima).pack(side=tk.LEFT, padx=2)
     tk.Label(lf_pa_oc, textvariable=pa_oc_text_var, bg="white", fg="#1a3a5f", font=("Segoe UI", 9),
              wraplength=820, justify="left").pack(anchor="w", padx=8, pady=(0, 4))
     tk.Label(lf_pa_oc, bg="white", fg="#666", font=("Segoe UI", 8), wraplength=820, justify="left",
@@ -10609,7 +10834,133 @@ def run_config_gui(pipeline_callback=None):
                   "shape (use enough harmonics) and works for any shape; 'Parabola' fits the points around the "
                   "brightest point. O-C = observed - calculated time; a straight line gives a corrected period, "
                   "a parabola a period change. For a given ephemeris (e.g. GCVS epoch and period) choose 'given'. "
+                  "Eclipsing binaries (v5.33): 'Times of Minimum (KvW)' finds every minimum with both branches observed "
+                  "(Kwee-van Woerden; no fit needed) - with a given ephemeris (T0 = primary minimum) it also gives "
+                  "Min I / II and O-C. Half-width: the part of the eclipse used on each side (auto: 0.1 P or 0.03 d). "
                   "See docs/period_analysis_guide.md for details.").pack(anchor="w", padx=8, pady=(0, 6))
+
+    # ---- 4b. Extremum of any light curve or part of it (v5.33) -----------------------
+    row_x = tk.Frame(lf_pa_oc, bg="white"); row_x.pack(fill="x", padx=8, pady=(6, 2))
+    pa_x_kind_var = _pa_var("pa_ext_kind", "Minimum")
+    pa_x_meth_var = _pa_var("pa_ext_method", "Polynomial")
+    pa_x_deg_var = _pa_var("pa_ext_degree", 4, int)
+    pa_x_from_var = tk.StringVar(value="")
+    pa_x_to_var = tk.StringVar(value="")
+    pa_x_text_var = tk.StringVar(value="")
+    pa['span_on'] = False
+    tk.Label(row_x, text="Extremum of any part:", bg="white", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+    ttk.Combobox(row_x, textvariable=pa_x_kind_var, width=9, state="readonly",
+                 values=["Minimum", "Maximum"]).pack(side=tk.LEFT, padx=(4, 6))
+    tk.Label(row_x, text="method:", bg="white").pack(side=tk.LEFT)
+    ttk.Combobox(row_x, textvariable=pa_x_meth_var, width=20, state="readonly",
+                 values=["Polynomial", "Symmetric polynomial", "Kwee-van Woerden"]).pack(side=tk.LEFT, padx=(2, 6))
+    tk.Label(row_x, text="degree:", bg="white").pack(side=tk.LEFT)
+    ttk.Spinbox(row_x, from_=2, to=8, textvariable=pa_x_deg_var, width=3).pack(side=tk.LEFT, padx=(2, 6))
+    row_x2 = tk.Frame(lf_pa_oc, bg="white"); row_x2.pack(fill="x", padx=8, pady=2)
+    tk.Label(row_x2, text="HJD from", bg="white").pack(side=tk.LEFT)
+    ttk.Entry(row_x2, textvariable=pa_x_from_var, width=15).pack(side=tk.LEFT, padx=2)
+    tk.Label(row_x2, text="to", bg="white").pack(side=tk.LEFT)
+    ttk.Entry(row_x2, textvariable=pa_x_to_var, width=15).pack(side=tk.LEFT, padx=2)
+    tk.Label(row_x2, text="(empty = all data)", bg="white", fg="#777", font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(2, 6))
+
+    def _pa_hjd(txt):
+        """HJD from an entry; short forms as for T0 (_pa_full_hjd)."""
+        return _pa_full_hjd(float(str(txt).strip().replace(',', '.')))[0]
+
+    def on_pa_span_toggle():
+        pa['span_on'] = not pa['span_on']
+        pa_span_btn.config(text="Stop Selecting" if pa['span_on'] else "Select Range on Plot")
+        if pa['span_on']:
+            pa_status_var.set("Drag over the light curve (top plot) to select the time range; zoom/pan of the "
+                              "toolbar must be off.")
+        pa_draw()
+
+    def _pa_on_span(x0, x1):
+        if pa.get('tz') is None or abs(x1 - x0) <= 0:
+            return
+        pa_x_from_var.set(f"{pa['tz'] + min(x0, x1):.5f}")
+        pa_x_to_var.set(f"{pa['tz'] + max(x0, x1):.5f}")
+        root.after_idle(pa_draw)
+
+    def on_pa_fit_ext():
+        if pa['t'] is None:
+            messagebox.showinfo("Extremum", "Load a light curve first (section 1)."); return
+        from python import period_analysis as pam
+        t_, y_, e_ = pa['t'], pa['y'], pa['e']
+        try:
+            lo = _pa_hjd(pa_x_from_var.get()) if pa_x_from_var.get().strip() else -np.inf
+            hi = _pa_hjd(pa_x_to_var.get()) if pa_x_to_var.get().strip() else np.inf
+            deg = int(pa_x_deg_var.get())
+        except (ValueError, tk.TclError):
+            messagebox.showerror("Extremum", "HJD from / to and the degree must be numbers."); return
+        m = (t_ >= lo) & (t_ <= hi)
+        kind = 'min' if pa_x_kind_var.get().startswith("Min") else 'max'
+        meth = {'Polynomial': 'poly', 'Symmetric polynomial': 'sym'}.get(pa_x_meth_var.get(), 'kvw')
+        mag = 'mag' in pa['unit'].lower()
+        r = pam.fit_extremum(t_[m], y_[m], kind, mag, meth, deg, e_[m] if e_ is not None else None)
+        if 'error' in r:
+            messagebox.showwarning("Extremum", r['error']); return
+        r['name'] = pa['sets'][0]['name'] if pa['sets'] else ''
+        r['unit'] = pa['unit']
+        pa['extrema'] = (pa.get('extrema') or []) + [r]
+        pa['ext_last'] = r
+        lines = []
+        for k, q in enumerate(pa['extrema']):
+            lines.append(f"{k + 1}. {'Min' if q['kind'] == 'min' else 'Max'} HJD {q['t_ext']:.5f} +/- {q['err']:.5f} d "
+                         f"({q['err'] * 1440:.1f} min; fit {q['err_fit'] * 1440:.1f}, bootstrap {q['err_boot'] * 1440:.1f}), "
+                         f"{q['value']:.3f} +/- {q['value_err']:.3f} {q['unit']}; {q['method']}"
+                         f"{'' if q['method'] == 'kvw' else ' deg ' + str(q['degree'])}, {q['n']} points, rms {q['rms']:.4f}"
+                         + ("  - ONE BRANCH ONLY PARTLY COVERED: the time depends on the model" if q['edge'] else ""))
+        pa_x_text_var.set("\n".join(lines))
+        pa_bottom_var.set("Extremum fit")
+        pa_draw()
+
+    def on_pa_save_ext():
+        ex = pa.get('extrema') or []
+        if not ex:
+            messagebox.showinfo("Extremum", "Fit an extremum first."); return
+        outdir = paths.PERIOD_ANALYSIS_DIR
+        os.makedirs(outdir, exist_ok=True)
+        base = pa['sets'][0]['name'] if pa['sets'] else "light_curve"
+        path = _pa_fd.asksaveasfilename(title="Save extrema", initialdir=os.path.abspath(outdir),
+                                        initialfile=f"extrema_{base}.csv", defaultextension=".csv",
+                                        filetypes=(("CSV", "*.csv"),))
+        if not path:
+            return
+        with open(path, 'w', newline='') as fh:
+            fh.write("# times of minimum / maximum light (HJD) from fits to selected parts of the light curve "
+                     "(Calibra Period Analysis); err = larger of fit and bootstrap error\n")
+            w_ = csv.writer(fh)
+            w_.writerow(['kind', 'hjd', 'err_d', 'err_fit_d', 'err_boot_d', 'value', 'value_err', 'unit', 'method',
+                         'degree', 'n_points', 'rms', 'chi2_red', 'hjd_from', 'hjd_to', 'one_branch_partial', 'light_curve'])
+            for q in ex:
+                w_.writerow([q['kind'], f"{q['t_ext']:.6f}", f"{q['err']:.6f}", f"{q['err_fit']:.6f}",
+                             f"{q['err_boot']:.6f}", f"{q['value']:.4f}", f"{q['value_err']:.4f}", q['unit'], q['method'],
+                             '' if q['method'] == 'kvw' else q['degree'], q['n'], f"{q['rms']:.5f}",
+                             f"{q['chi2_red']:.3f}", f"{q['t_range'][0]:.6f}", f"{q['t_range'][1]:.6f}",
+                             'yes' if q['edge'] else 'no', q['name']])
+        pa_status_var.set(f"Extrema saved: {path}")
+
+    def on_pa_clear_ext():
+        pa['extrema'] = []; pa['ext_last'] = None
+        pa_x_text_var.set("")
+        pa_draw()
+
+    pa_span_btn = ttk.Button(row_x2, text="Select Range on Plot", command=on_pa_span_toggle)
+    pa_span_btn.pack(side=tk.LEFT, padx=2)
+    ttk.Button(row_x2, text="Fit Extremum", command=on_pa_fit_ext).pack(side=tk.LEFT, padx=2)
+    ttk.Button(row_x2, text="Save Extrema (CSV)...", command=on_pa_save_ext).pack(side=tk.LEFT, padx=2)
+    ttk.Button(row_x2, text="Clear", command=on_pa_clear_ext).pack(side=tk.LEFT, padx=2)
+    tk.Label(lf_pa_oc, textvariable=pa_x_text_var, bg="white", fg="#1a3a5f", font=("Segoe UI", 9),
+             wraplength=820, justify="left").pack(anchor="w", padx=8, pady=(0, 4))
+    tk.Label(lf_pa_oc, bg="white", fg="#666", font=("Segoe UI", 8), wraplength=820, justify="left",
+             text="Time and brightness of a minimum or maximum in any part of the light curve - no period needed. "
+                  "Select the range by dragging over the light curve ('Select Range on Plot') or type HJD from/to. "
+                  "Polynomial: any shape (also asymmetric), the extremum must lie inside the range (degree 2 = parabola, "
+                  "4 is usually right). Symmetric polynomial: even powers about the extremum - eclipses, also with one "
+                  "branch partly covered. Kwee-van Woerden: both branches needed. Errors: fit and bootstrap, the larger "
+                  "is given. Results are listed and can be saved; the bottom plot 'Extremum fit' shows the last fit. "
+                  "See docs/period_analysis_guide.md, section 7.7.").pack(anchor="w", padx=8, pady=(0, 6))
 
     # ---- 5. Given ephemeris and literature models (v5.31) --------------------------
     lf_pa_lit = tk.LabelFrame(pa_container, text="5. Given ephemeris and literature models", bg="white",
@@ -10657,11 +11008,8 @@ def run_config_gui(pipeline_callback=None):
             raise ValueError("Enter T0 (HJD of a maximum), P (d) and optionally Q (d, quadratic term T = T0 + P E + Q E^2).")
         if not P > 0:
             raise ValueError("P must be > 0.")
-        note = ""
-        if T0 < 10000:
-            T0 += 2450000.0; note = " (T0 read as HJD - 2450000)"
-        elif T0 < 2400000:
-            T0 += 2400000.0; note = " (T0 read as HJD - 2400000)"
+        T0, form_ = _pa_full_hjd(T0)
+        note = "" if form_ == "HJD" else f" (T0 read as {form_})"
         return T0, P, Q, note
 
     def on_pa_eph_phase():
@@ -11005,7 +11353,7 @@ def run_config_gui(pipeline_callback=None):
     pa_plotbar = tk.Frame(pa_plot_frame, bg="#e8eef5", bd=1, relief="groove")
     pa_plotbar.pack(side=tk.TOP, fill="x")
     tk.Label(pa_plotbar, text="Bottom plot:", bg="#e8eef5", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT, padx=(6, 2))
-    for _txt in ("Phase plot", "Residuals vs time", "O-C diagram"):
+    for _txt in ("Phase plot", "Residuals vs time", "O-C diagram", "Extremum fit"):
         tk.Radiobutton(pa_plotbar, text=_txt, variable=pa_bottom_var, value=_txt, bg="#e8eef5",
                        activebackground="#e8eef5").pack(side=tk.LEFT, padx=4)
     ttk.Button(pa_plotbar, text="Phase Plot Window (edit / save)...",

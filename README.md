@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.31 — 2026-12-23  
+**Version:** 5.33 — 2026-12-23  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -25,6 +25,21 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Grating spectra**: slitless spectra (e.g. Star Analyser) in the FITS viewer - extraction, wavelength scale, line identification, deblending in crowded fields and spectral classification with the Pickles library.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.33 (2026-12-23)
+
+- **Times of minimum of eclipsing binaries** (Period Analysis, section 4): Kwee–van Woerden method with KvW and bootstrap errors. Minima are found in each night or predicted from a given ephemeris (primary and secondary); partly observed minima are rejected. Includes an O − C diagram and `minima_<name>.csv`.
+- **Minimum or maximum of any part of a light curve** (Period Analysis): drag over the light curve, then fit a polynomial, a symmetric polynomial or Kwee–van Woerden; time and brightness come with errors.
+- Fixed: short HJD forms (HJD − 2450000) for dates after 2023 were read as HJD − 2400000.
+- **Observation Planner** lists the predicted minima of eclipsing binaries (Min I / II) and the maxima of short-period pulsators from the GCVS ephemeris, in local time while the star is observable, with an option to show only stars that have one.
+
+## What's new in v5.32 (2026-12-23)
+
+- **Vespera II and other colour (OSC) cameras:**
+  - *OSC Channel Split* reads the Bayer pattern from the header and names the channels with the AAVSO codes TG / TB / TR.
+  - TG is calibrated against V (TB against B, TR against R) in Light Curves and Field Variables; the AAVSO report keeps FILT = TG.
+  - The split keeps the SIP distortion, adds exposure time, focal length and pixel size from the Vespera keywords, and sets the 12-bit saturation level (4095 ADU).
+- The airmass is computed from the site, the target and the time when the header has none.
 
 ## What's new in v5.31 (2026-12-23)
 

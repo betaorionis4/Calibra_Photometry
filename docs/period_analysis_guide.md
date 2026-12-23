@@ -289,6 +289,82 @@ Each term's frequency is Σ n_k·f_k (the combination). A printed frequency that
 
 Hintz et al. do not print their phase convention. Compared with the 2026 data, the epoch-free phase differences φ₂₁, φ₃₁, φ₄₁ (3.89, 1.22, 5.42 rad published; 3.76, 1.29, 5.09 rad from the 2026 fit) agree only for m = a₀ + Σ aᵢ sin(2π fᵢ (t − t₀) − φᵢ), which is stored in the example file as `sin_minus_rad`. The other conventions differ by 1–3 rad.
 
+### 7.6 Times of minimum of eclipsing binaries (Kwee–van Woerden, v5.33)
+
+*Times of Minimum (KvW)* in section 4 measures eclipse minima. It needs no frequency fit.
+
+**How a minimum is found.** Without an ephemeris, each night is searched for minima. A candidate is a point of the smoothed light curve (running median of 5) that is the faintest within ± half-width, has data on both sides, and is deeper than 3 × the typical error relative to both ends of that window. With a given ephemeris (*given*: T0 = a primary minimum, P), the predicted primary and secondary minima inside the data are used instead.
+
+**How its time is measured.** Kwee & van Woerden (1956) reflect the light curve about a trial time T. The sum S(T) of the squared differences between the two branches is smallest at the time of minimum. Calibra computes S(T) from the observed points and the interpolated light curve at the reflected times (2T − t). It fits a parabola S = A (T − T₀)² + S_min through the lowest part, which gives:
+
+- T₀ = the time of minimum;
+- the KvW error σ² = S_min / (A (Z − 1)), with Z = n/4 independent pairs.
+
+The KvW error is known to be optimistic when the noise is correlated (Deeg 2021). Calibra therefore also computes a **bootstrap error** (points drawn with replacement, 200 times) and uses the larger of the two.
+
+**When a minimum is not used.** Both branches must be observed over at least 60 % of the half-width. A minimum at the start or end of a night is listed as *minimum only partly observed* and is not used.
+
+**Half-width.** This is the part of the eclipse used on each side of the minimum. Automatic: 0.1 P with an ephemeris, otherwise 0.03 d (43 min). Use the descending and ascending branches, not the flat maxima. The result should hardly change with the half-width; if it does, the minimum is asymmetric or poorly covered.
+
+**Results.**
+
+- Without an ephemeris, the bottom plot shows the data around each minimum centred on its time (in minutes), together with the mirrored points (open symbols). If the time is right, the two branches lie on top of each other.
+- With an ephemeris, each minimum gets its cycle number E (E = n.5 is a secondary minimum) and the O − C diagram is drawn: filled symbols for primary minima, open symbols for secondary minima. The straight-line or parabola fit works as for maxima.
+- If only a frequency fit exists, P = 1/f of the selected frequency and T₀ = the deepest minimum are used. For an eclipsing binary the strongest frequency is often **twice** the orbital frequency: select or enter the orbital one.
+- *Save Maxima / Minima (CSV)* writes `minima_<name>.csv`.
+
+**Planning the next minimum.** The Observation Planner (column *Min / Max (GCVS)*, v5.33) lists the predicted minima from the GCVS ephemeris for a night. With a better ephemeris (e.g. from VSX or from your own O − C), compute T₀ + E·P directly.
+
+**Tests with Calibra's own data:**
+
+| Star | Data | Result |
+|---|---|---|
+| NSVS 4892894 (in the AE UMa field) | ED102, V, 2026-04-11 to 13, 172 points | one complete minimum, HJD 2461144.38616 ± 0.00034 (KvW 0.5 min, bootstrap 0.3 min), depth 0.65 mag; half-widths 0.02–0.04 d agree within 0.4 min. The minima at the start of night 1 and the end of night 2 are only partly observed and are rejected |
+| NSVS 4892894 with the VSX period P = 0.313326 d (T₀ = the minimum above) | same | Min I at E = 0, O − C = +0.03 min; the predicted minima at HJD 2461142.350 (secondary, egress only) and 2461143.446 (primary, ingress only) are rejected as partly observed, and those in the daytime gaps are skipped. The three nights fold into one curve. The egress of the 2026-04-11 secondary matches the 2026-04-13 primary egress at the same depth (difference 0.003 mag) when shifted by 2.9 min, so the minima are equally deep; the shift corresponds to a period change of 0.0003 d, within the precision of 3 nights (0.31326 ± 0.00012 d from the fit) |
+| W UMa | Vespera II, TG, 2026-04-04, 346 points | the minimum at HJD ≈ 2461135.58 falls at the end of the run (egress missing) and is rejected |
+| synthetic eclipses | 60 points, σ = 0.02 mag, 200 trials | no bias; KvW error 0.29 min and bootstrap error 0.28 min against a true scatter of 0.27 min |
+
+### 7.7 Minimum or maximum of any part of a light curve (v5.33)
+
+*Extremum of any part* in section 4 gives the time and brightness of one minimum or maximum. It needs no period and no fit of frequencies, and works for any variable: an eclipse, a pulsation maximum, or a single dip or peak.
+
+1. Choose **Minimum** or **Maximum**. Minimum means minimum light: the largest magnitude, or the smallest flux.
+2. Select the time range. Either press **Select Range on Plot** and drag over the light curve in the top plot (switch off zoom/pan in the toolbar first), or type *HJD from / to*. Short forms are accepted: below 30000 = HJD − 2450000 (e.g. 11144.355), 30000–2400000 = HJD − 2400000. Empty fields mean all data.
+3. Choose the method and press **Fit Extremum**:
+
+| Method | Model | Use for |
+|---|---|---|
+| Polynomial (degree 2–8, default 4) | ordinary polynomial; the extremum is where its derivative is zero inside the data | any shape, also asymmetric maxima (RR Lyr, Cepheids); the turning point must lie inside the selected range |
+| Symmetric polynomial (degree 2–8) | m = c₀ + Σ c_k (t − T)^(2k), T fitted | symmetric extrema (eclipses, broad EW maxima), also when one branch is only partly covered |
+| Kwee–van Woerden | section 7.6 | eclipses with both branches observed |
+
+**Errors.** Two estimates are computed and the larger is given.
+
+- From the fit: for the polynomial σ_T = σ(p′(T)) / |p″(T)|; for the symmetric polynomial from the curvature of χ²(T); both are scaled with the reduced χ² if it is above 1.
+- From a bootstrap: the points are drawn with replacement 200 times.
+
+The brightness at the extremum also gets an error.
+
+**Warning "one branch only partly covered".** This appears when the data on one side of the extremum span less than a quarter of the other side. The time then depends on the model. Example: W UMa, Vespera 2026-04-04, minimum at the end of the run: polynomial HJD 2461135.5816, symmetric polynomial 2461135.5850.
+
+**Results.**
+
+- Each fit is added to the list in section 4 and marked in the light curve (dotted line).
+- The bottom plot *Extremum fit* shows the last fit: data, model and the time with its error band.
+- *Save Extrema (CSV)…* writes `extrema_<name>.csv`.
+- *Clear* empties the list.
+
+**Choosing the degree.** Degree 2 (a parabola) only fits the innermost part of an extremum. Degree 4 suits most selections of about ±1 h around an eclipse or a pulsation maximum. Higher degrees follow the noise. Compare two degrees or two methods: if the times differ by more than the errors, the extremum is asymmetric or the range is badly chosen.
+
+**Tests:**
+
+| Star / data | Result |
+|---|---|
+| NSVS 4892894 minimum (2026-04-13, ±45 min) | polynomial 4: HJD 2461144.38558 ± 0.5 min; symmetric 4: .38612 ± 0.45 min; KvW: .38610 ± 0.4 min. The 0.8 min difference shows a slight asymmetry of the eclipse |
+| NSVS 4892894 maximum (2026-04-11) | symmetric 4: HJD 2461142.42665 ± 0.8 min, V = 13.393 ± 0.003; polynomial 4: .42712 ± 1.9 min |
+| W UMa maximum (Vespera, 2026-04-04) | polynomial: HJD 2461135.50333 ± 1.3 min; symmetric: .50166 ± 0.5 min; KvW: .50139 ± 0.6 min |
+| synthetic eclipses (40 per method, σ = 0.02 mag) | no bias; the errors agree with the true scatter within a factor of 2 |
+
 ---
 
 ## 8. Notes for other types of variables
@@ -304,7 +380,7 @@ Hintz et al. do not print their phase convention. Compared with the 2026 data, t
 | **RRd** | two modes, ratio ≈ 0.745 | identify both and the combinations |
 | **Cepheids** | 1–50+ d, 0.3–1 mag | one or a few points per night are enough; the time span must cover several cycles; double-mode Cepheids with ratio ≈ 0.70–0.71 (F/1O) or ≈ 0.80 (1O/2O); periods change slowly (O–C over decades) |
 | **Mira and semiregular (SR)** | 80–1000 d, up to several mag | one point every few days, span ≥ 2–3 cycles; use 1 harmonic first; periods and amplitudes vary from cycle to cycle → broad peaks; SR stars often show two periods (and a "long secondary period"); times of maximum from the binned/smoothed light curve, O–C with large scatter; **do not subtract per-file means** |
-| **Eclipsing binaries** (not pulsating, but periodic) | hours to days | use BLS or PDM; Lomb–Scargle often finds **P/2** (two similar minima per cycle) – check the phase plot at 2P; times of minimum instead of maximum (fit the inverted light curve, e.g. flux instead of magnitude) |
+| **Eclipsing binaries** (not pulsating, but periodic) | hours to days | use BLS or PDM; Lomb–Scargle often finds **P/2** (two similar minima per cycle) – check the phase plot at 2P; times of minimum with *Times of Minimum (KvW)* (section 7.6) |
 
 ---
 
@@ -345,6 +421,8 @@ For times of maximum give HJD, error, method and filter. Collections of times of
 - `periods_<name>.png`: the current figure.
 - `periods_<name>_periodogram.csv`, `periods_<name>_residuals.csv` (HJD, value, model, residual, file).
 - `maxima_<name>.csv`: E, HJD of maximum, error, O–C, number of points, method; header with ephemeris, corrected ephemeris and period change.
+- `extrema_<name>.csv` (v5.33): kind (min/max), HJD, error, fit and bootstrap error, value and error, unit, method, degree, number of points, rms, reduced χ², selected range, partly covered yes/no, light curve.
+- `minima_<name>.csv` (v5.33): E (.5 = secondary), type I/II, HJD of minimum, error, KvW and bootstrap error, O–C, number of points, depth.
 - `phase_<name>.png/.pdf/.svg` and `phase_<name>.csv` (Phase Plot Window): figure; HJD, phase, value, error, file, model.
 - `phase_ephemeris_<name>.png/.csv` (given ephemeris): figure; HJD, cycle E, phase, value, file.
 - `model_<name>.png`, `model_<name>.csv` (terms: frequency, published and fitted amplitude, phase) and `model_<name>_points.csv` (HJD, value, model, residual, file).
@@ -370,6 +448,8 @@ For times of maximum give HJD, error, method and filter. Collections of times of
 - Montgomery, M. H., O'Donoghue, D. 1999, Delta Scuti Star Newsletter 13, 28 – uncertainties of frequency, amplitude and phase.
 - Baluev, R. V. 2008, MNRAS 385, 1279 – false-alarm probability.
 - Lenz, P., Breger, M. 2005, Comm. Asteroseismology 146, 53 – Period04 (the reference program for prewhitening; Calibra's light-curve and `_residuals.csv` files can be imported there via their time and value columns).
+- Kwee, K. K., van Woerden, H. 1956, BAN 12, 327 – times of minimum of eclipsing binaries.
+- Deeg, H. J. 2021, Galaxies 9, 1 – a modified Kwee–van Woerden method with reliable error estimates (the classical KvW errors are often too small).
 - Sterken, C. (ed.) 2005, ASP Conf. Ser. 335 – "The Light-Time Effect in Astrophysics"; includes a tutorial on the O–C diagram.
 - Hintz, E. G., Hintz, M. L., Joner, M. D. 1997, PASP 109, 1073 – AE UMa: period decrease, Fourier solution (Table 2; example model).
 - Niu, J.-S., et al. 2017, MNRAS 467, 3122 – AE UMa: 37 frequencies 2009–2012 (Table 4; example models), O–C and ephemerides.

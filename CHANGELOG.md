@@ -4,6 +4,55 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.33] — 2026-12-23 — Times of minimum (Kwee–van Woerden), extremum fit for any light curve, predicted minima in the planner
+
+Changed files: `gui.py`, `python/period_analysis.py`, `python/planner.py`, `python/planner_tab.py`, `python/version.py`, `tests/test_v533.py` (new; 175 tests pass), `docs/period_analysis_guide.md` (section 7.6), `docs/references.md`, `docs/user_manual.md`, `README.md`.
+
+- **Period Analysis, section 4 "Times of maximum / minimum and O-C":** new button *Times of Minimum (KvW)* and field *half-width* (empty = 0.1 P or 0.03 d).
+  - `period_analysis.kwee_van_woerden`: method of Kwee & van Woerden (1956) with the light curve reflected about trial times, a parabola through S(T), and the KvW error. A bootstrap error is also computed, and the larger of the two is used (KvW errors are often too small, Deeg 2021).
+  - `period_analysis.times_of_minimum`: without an ephemeris, minima are searched in every night; with a given ephemeris (T0 = primary minimum), the predicted primary and secondary minima are used, with cycle numbers E (.5 = secondary). Only minima with both branches observed are used. A minimum at the start or end of a night is reported as "minimum only partly observed".
+  - O − C diagram for minima: filled symbols for primary, open for secondary minima; line or parabola fit as for maxima. Without an ephemeris the bottom plot shows each minimum centred on its time with the mirrored points; the times are also marked in the light curve.
+  - *Save Maxima / Minima (CSV)* writes `minima_<name>.csv`: E, type, HJD, error, KvW and bootstrap error, O − C, n, depth.
+  - The parsing of the given ephemeris is shared by maxima and minima (`_pa_given_ephemeris`).
+- **Extremum of any light curve or part of it** (Period Analysis, section 4; `period_analysis.fit_extremum`):
+  - Minimum or maximum light in a time range, selected by dragging over the light curve (SpanSelector) or typed as HJD from/to; no period needed.
+  - Methods: polynomial (degree 2–8; any shape, extremum = root of the derivative inside the data), symmetric polynomial (even powers about a fitted T; eclipses, also with one branch partly covered), Kwee–van Woerden.
+  - Errors from the fit (σ_T = σ(p′)/|p″| or the χ²(T) curvature, scaled with the reduced χ²) and from a bootstrap; the larger is given. The brightness at the extremum also gets an error. A warning is given when one branch covers less than a quarter of the other.
+  - Results are listed and marked in the light curve; a new bottom plot *Extremum fit*; *Save Extrema (CSV)…* writes `extrema_<name>.csv`.
+- **Fixed (since v5.29): short HJD forms for dates after 2023.** Times below 10000 were read as HJD − 2450000 and everything up to 2400000 as HJD − 2400000. A current short time such as 11144.4 (HJD 2461144.4) was therefore taken as HJD 2411144.4, 135 years off. The limit is now 30000 (HJD − 2450000 until 2068; HJD − 2400000 for dates after 1941). One helper `_pa_full_hjd` is used for the O − C ephemeris, the literature-model ephemeris and the extremum range.
+- **Observation Planner: predicted minima / maxima** (`planner.event_kind`, `predicted_events`, `jd_from_hjd`, `row_events`):
+  - New column *Min / Max (GCVS)* with the events while the star is observable, in local time: Min I and Min II (half a period later, circular orbit assumed) for eclipsing binaries; Max for short-period pulsators (P ≤ 5 d).
+  - The GCVS epoch (HJD) is converted to the geocentric JD (light time, up to 8.3 min).
+  - Option *only targets with a predicted minimum / maximum while observable*; the CSV list gets a column `events`.
+  - Check: for W UMa on 2026-04-04, Min II is predicted at 01:57 UT; the partly observed Vespera minimum was at 01:56 UT. With EW, V 6–11, 113 stars on that night have a minimum while observable.
+- Tests:
+  - NSVS 4892894 (ED102, V, 2026-04-11..13): one complete minimum at HJD 2461144.38616 ± 0.00034, depth 0.65 mag, stable within 0.4 min for half-widths 0.02–0.04 d; two partly observed minima rejected.
+  - NSVS 4892894 with the VSX period 0.313326 d as given ephemeris: Min I, O − C +0.03 min; the two partly observed minima are rejected. Predicted minima in the daytime gaps are now skipped without a message.
+  - W UMa (Vespera II, TG, 2026-04-04): the minimum at the end of the run is rejected as partly observed.
+  - Synthetic eclipses: no bias, and the errors agree with the true scatter.
+
+---
+
+## [5.32] — 2026-12-23 — Vespera II and other colour (OSC) cameras
+
+Changed files: `gui.py`, `python/osc_splitter.py`, `python/filters.py`, `python/time_series.py`, `python/instruments.py`, `python/version.py`, `tests/test_v532.py` (new; 167 tests pass), `docs/user_manual.md`, `README.md`. New instrument setup *Vespera II* in the user's `config/instruments` folder (not in the repository).
+
+- **OSC Channel Split** (Pre-processing):
+  - Bayer pattern *auto (header)* (default): from `BAYERPAT` / `COLORTYP`, `ROWORDER = BOTTOM-UP` taken into account (Vespera II: GBRG, checked on the W UMa frames: the two green sub-pixels agree to 0.5 %, blue is the faintest).
+  - Option *FILTER keyword*: AAVSO tricolour codes `TG` / `TB` / `TR` (default; files `…_SP_TG.fits`) or plain `G` / `B` / `R`.
+  - Missing `EXPTIME`, `FOCALLEN` and `XPIXSZ` are written from the Vespera keywords `EXPOSURE`, `FOCAL` and `PIXSZ` (superpixel: 2 × pixel size); `BAYERPAT` is removed from the split files; `OSCCHAN` and `OSCPAT` record the channel and pattern.
+  - 12-bit cameras (Vespera II, `INSTRUME = vespera…`): `SATURATE = 4095` is written, so saturated stars are flagged (the 63000 ADU default would never flag).
+  - SIP distortion is rescaled to the half-resolution grid and kept (A'pq = Apq·2^(p+q−1)); before it was dropped. For the Vespera II the distortion is up to 14″ (3 superpixels) at the corners; the split WCS now gives the same sky position as the original to < 0.001″.
+- **TG / TB / TR in the photometry** (`filters.photometric_band`):
+  - Light Curves and Field Variables offer TG, TB, TR. They are calibrated as V, B, R (comparison-star magnitudes, transformation coefficient, extinction), while the AAVSO report keeps `FILT = TG` etc. (AAVSO DSLR Observing Manual).
+  - The light-curve CSV records `filter=V, filter_code=TG`.
+  - The Light Curves file selection and the multiband counts keep TG / TB / TR apart from V / B / R.
+- **Airmass computed when the header has none** (`time_series.computed_airmass`): from the site (header, else the setup), the target position and the mid-exposure time (Hardie 1962 polynomial). Vespera frames have no `AIRMASS`; the AAVSO `AMASS` column was `na`.
+- `instruments.from_header` also reads `PIXSZ`.
+- Test: 354 Vespera II frames of W UMa (2026-04-04, 10 s), split + Light Curves in TG with the AAVSO sequence (2 comparison stars): 7.76–8.51 mag (GCVS 7.75–8.48), maximum at HJD ≈ 2461135.50 and a minimum near 2461135.58 at the end of the run, typical error 0.013 mag, airmass 1.09–1.45.
+
+---
+
 ## [5.31] — 2026-12-23 — Period Analysis: given ephemeris, literature models, fixed frequencies
 
 Changed files: `gui.py`, `python/literature_model.py` (new), `python/version.py`, `tests/test_v531.py` (new; 161 tests pass), `examples/literature_models/` (new: AE UMa, Hintz et al. 1997 Table 2; Niu et al. 2017 Table 4, 2009–2012), `docs/period_analysis_guide.md` (section 7.5), `docs/user_manual.md`, `docs/references.md`, `README.md`.

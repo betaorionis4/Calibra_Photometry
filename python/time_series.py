@@ -189,8 +189,31 @@ def _header_airmass(header):
     """v5.23: AIRMASS of the header as float, NaN if missing or not a number."""
     try:
         v = float(header.get('AIRMASS'))
-        return v if np.isfinite(v) and v >= 1.0 else np.nan
+        return v if np.isfinite(v) and v >= 1.0 else np.nan     # (v5.32: computed_airmass if missing)
     except (TypeError, ValueError):
+        return np.nan
+
+
+def computed_airmass(ra, dec, jd, header, site_lat=0.0, site_long=0.0):
+    """v5.32: airmass of (ra, dec) [deg] at the mid-exposure JD from the site (header keywords, else
+    the setup's site) for frames without an AIRMASS keyword (e.g. Vespera II). Hardie (1962) polynomial
+    in sec z (Hardie 1962, in Astronomical Techniques, ed. Hiltner, ch. 8, p. 178). NaN if the site is
+    unknown (0, 0) or the star is below 3 degrees altitude."""
+    try:
+        from astropy.coordinates import AltAz
+        lon = _site_deg(header, ('SITELONG', 'LONG-OBS', 'OBSLONG'), site_long)
+        lat = _site_deg(header, ('SITELAT', 'LAT-OBS', 'OBSLAT'), site_lat)
+        if not (np.isfinite(lat) and np.isfinite(lon)) or (lat == 0.0 and lon == 0.0):
+            return np.nan
+        height = _site_deg(header, ('SITEELEV', 'ALT-OBS', 'OBSALT'), 0.0, plain=True)
+        loc = EarthLocation(lon=lon * u.deg, lat=lat * u.deg, height=height * u.m)
+        alt = SkyCoord(ra=float(ra) * u.deg, dec=float(dec) * u.deg, frame='icrs').transform_to(
+            AltAz(obstime=Time(float(jd), format='jd', scale='utc'), location=loc)).alt.deg
+        if alt < 3.0:
+            return np.nan
+        x = 1.0 / np.sin(np.radians(alt)) - 1.0
+        return float(1.0 + x - 0.0018167 * x - 0.002875 * x ** 2 - 0.0008083 * x ** 3)
+    except Exception:
         return np.nan
 
 
@@ -566,6 +589,8 @@ def run_multi_target_photometry(fits_files, targets,
                     
                     # v5.23: no AIRMASS keyword -> NaN ('na' in the AAVSO file), not an invented 1.000
                     airmass = _header_airmass(header)
+                    if not np.isfinite(airmass) and active:
+                        airmass = computed_airmass(active[0]['ra'], active[0]['dec'], jd, header, site_lat, site_long)
                     hdr_for_hjd, hjd_lat, hjd_lon = header, lat, lon
                     
                     _SESSION_HEADER_CACHE[fpath] = {
@@ -1519,7 +1544,7 @@ def lc_header_lines(meta, records):
         except (TypeError, ValueError):
             return str(v or '')
     lines = [f"# Calibra {meta.get('version', '')} light curve - {meta.get('target', '')} - written {meta.get('written', '')}",
-             "# " + ", ".join(f"{k}={meta[k]}" for k in ('target', 'target_ra', 'target_dec', 'filter', 'mode',
+             "# " + ", ".join(f"{k}={meta[k]}" for k in ('target', 'target_ra', 'target_dec', 'filter', 'filter_code', 'mode',
                                                        'target_colour', 'transformation', 'coefficient', 'chart',
                                                        'reference_catalogue', 'observer', 'obscode') if k in meta)]
     off, n = catalogue_offset(records)

@@ -96,6 +96,11 @@ def build(parent, root, vars_dict, hooks):
     lab(l3, "Types:"); ent(l3, types_var, 16); lab(l3, "e.g. EA EW DSCT* M (empty = all)", small=True)
     lab(l3, "   Period (d) from"); ent(l3, pmin_var, 6); lab(l3, "to"); ent(l3, pmax_var, 6)
     lab(l3, "   Amplitude >="); ent(l3, amp_var, 5)
+    l4 = line()
+    ev_only_var = V("plan_events_only", False, bool)                # v5.33
+    ttk.Checkbutton(l4, text="only targets with a predicted minimum / maximum while observable", variable=ev_only_var).pack(side=tk.LEFT, padx=6)
+    lab(l4, f"(GCVS epoch and period; eclipsing binaries: Min I / Min II, pulsating stars with P <= {P.EVENT_MAX_PERIOD:g} d: Max; "
+            "old ephemerides can be off by minutes to hours)", small=True)
 
     f3 = tk.Frame(box, bg="white"); f3.pack(fill="x", pady=4)
     source_var = V("plan_source", "gcvs")
@@ -107,11 +112,11 @@ def build(parent, root, vars_dict, hooks):
     tk.Label(f3, textvariable=status, bg="white", fg="#1a3a5f", font=("Segoe UI", 9), wraplength=520, justify="left").pack(side=tk.LEFT)
 
     # ---------------------------------------------------------------- results
-    cols = ("name", "ra", "dec", "type", "mag", "period", "window", "best", "alt", "az", "transit", "hours", "moon", "note")
+    cols = ("name", "ra", "dec", "type", "mag", "period", "window", "events", "best", "alt", "az", "transit", "hours", "moon", "note")
     heads = {"name": "Name", "ra": "RA", "dec": "Dec", "type": "Type", "mag": "Mag range",
-             "period": "Period (d)", "window": "Observable", "best": "Best", "alt": "Alt (deg)",
+             "period": "Period (d)", "window": "Observable", "events": "Min / Max (GCVS)", "best": "Best", "alt": "Alt (deg)",
              "az": "Az (deg)", "transit": "Meridian", "hours": "Hours", "moon": "Moon (deg)", "note": "Note"}
-    widths = {"name": 110, "ra": 80, "dec": 60, "type": 65, "mag": 95, "period": 75, "window": 115, "best": 50,
+    widths = {"name": 110, "ra": 80, "dec": 60, "type": 65, "mag": 95, "period": 75, "window": 115, "events": 150, "best": 50,
               "alt": 75, "az": 70, "transit": 65, "hours": 50, "moon": 75, "note": 200}
     tf = tk.Frame(box, bg="white"); tf.pack(fill="both", expand=True)
     tree = ttk.Treeview(tf, columns=cols, show="headings", height=14, selectmode="extended")
@@ -215,7 +220,9 @@ def build(parent, root, vars_dict, hooks):
                     'transit': r['transit'].timestamp() if r.get('transit') else 0,
                     'type': str(t.get('type') or ''),
                     'mag': P._f(t.get('max')) or 99, 'period': P._f(t.get('period')) or 1e9,
-                    'window': r['first'].timestamp() if r.get('first') else 0, 'best': r['best'].timestamp() if r.get('best') else 0,
+                    'window': r['first'].timestamp() if r.get('first') else 0,
+                    'events': (r['events'][0][0].timestamp() if r.get('events') else 9e12),
+                    'best': r['best'].timestamp() if r.get('best') else 0,
                     'alt': r.get('best_alt', -99), 'hours': r.get('hours', 0), 'moon': r.get('moon_sep', 0),
                     'note': r.get('note', '')}[key]
         for r in sorted(state['rows'], key=sk, reverse=rev):
@@ -224,6 +231,7 @@ def build(parent, root, vars_dict, hooks):
             vals = (t.get('name', ''), ra_txt(t.get('ra')), dec_txt(t.get('dec')), t.get('type') or '', mag_text(t),
                     "" if p is None else f"{p:.5g}",
                     f"{fmt_t(r.get('first'))}-{fmt_t(r.get('last'))}" if r.get('hours') else "",
+                    ", ".join(f"{lab} {fmt_t(tt)}" for tt, lab, _o, _E in r.get('events') or []),
                     fmt_t(r.get('best')) if r.get('hours') else "",
                     f"{r['best_alt']:.0f}" if r.get('best_alt') is not None else "",
                     f"{r['best_az']:.0f}" if r.get('best_az') is not None else "",
@@ -317,6 +325,7 @@ def build(parent, root, vars_dict, hooks):
             types = [x for x in str(types_var.get()).replace(',', ' ').split() if x]
             pmin, pmax, amp = numv(pmin_var), numv(pmax_var), numv(amp_var)
             min_h = numv(minh_var) or 0.0
+            only_ev = bool(ev_only_var.get())
         except Exception as e:
             messagebox.showerror("Observation Planner", str(e)); return
         src = source_var.get()
@@ -381,6 +390,17 @@ def build(parent, root, vars_dict, hooks):
                             rows.append({'target': t, 'hours': 0.0, 'note': f"{t['_alias']} - not observable", 'alt': None})
                     note_extra = (f"{len(cl)} clusters (config/open_clusters.csv in the user folder); variables from the "
                                   "local GCVS list" + ("" if cat else " - no local GCVS list found"))
+                # v5.33: predicted minima (eclipsing binaries) / maxima (short-period pulsators) from the
+                # GCVS ephemeris, only those while the target is observable
+                n_ev = 0
+                for r in rows:
+                    if r.get('alt') is not None and src != "clusters":
+                        r['events'] = [e_ for e_ in P.row_events(r, times, jd) if e_[2]]
+                        n_ev += bool(r['events'])
+                if only_ev and src != "clusters":
+                    rows = [r for r in rows if r.get('events')]
+                if src != "clusters":
+                    note_extra += f"; {n_ev} with a predicted minimum/maximum while observable"
                 state.update(rows=rows, times=times, night=night, jd=jd)
 
                 def done():
@@ -474,7 +494,7 @@ def build(parent, root, vars_dict, hooks):
         with open(path, 'w', newline='', encoding='utf-8') as f:
             w = csv.writer(f)
             w.writerow(['name', 'ra', 'dec', 'type', 'period', 'max', 'min', 'first', 'last', 'best', 'best_alt',
-                        'best_az', 'hours', 'moon_sep', 'note'])
+                        'best_az', 'hours', 'moon_sep', 'events', 'note'])
             for r in state['rows']:
                 t = r['target']
                 w.writerow([t.get('name'), f"{float(t['ra']):.6f}", f"{float(t['dec']):.6f}", t.get('type') or '',
@@ -485,6 +505,7 @@ def build(parent, root, vars_dict, hooks):
                             f"{r['best_alt']:.1f}" if r.get('best_alt') is not None else '',
                             f"{r['best_az']:.1f}" if r.get('best_az') is not None else '',
                             f"{r.get('hours', 0):.2f}", f"{r['moon_sep']:.1f}" if r.get('moon_sep') is not None else '',
+                            "; ".join(f"{lab} {tt.isoformat(timespec='minutes')}" for tt, lab, _o, _E in r.get('events') or []),
                             r.get('note', '')])
         status.set(f"List saved: {path}")
 

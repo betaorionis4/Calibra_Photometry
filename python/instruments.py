@@ -242,7 +242,7 @@ def from_header(header):
         if v:
             ins[key] = str(v).strip()
     for key, hk in (('focal_length_mm', ('FOCALLEN', 'FOCAL')), ('aperture_mm', ('APTDIA', 'APERTURE')),
-                    ('pixel_um', ('XPIXSZ', 'PIXSIZE1', 'PIXSIZE')), ('binning', ('XBINNING', 'BINNING')),
+                    ('pixel_um', ('XPIXSZ', 'PIXSIZE1', 'PIXSIZE', 'PIXSZ')), ('binning', ('XBINNING', 'BINNING')),
                     ('gain', ('GAIN',)), ('offset', ('OFFSET', 'BLKLEVEL'))):
         v = _f(_hv(header, hk))
         if v is not None:

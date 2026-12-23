@@ -6,6 +6,7 @@ Methods for unevenly sampled data:
     VanderPlas 2018, ApJS 236, 16), optionally multi-harmonic (nterms > 1)
   * Phase Dispersion Minimisation (PDM, Stellingwerf 1978, ApJ 224, 953; 1 - theta is plotted)
   * Box Least Squares (BLS, astropy; Kovacs, Zucker & Mazeh 2002, A&A 391, 369) for eclipses / transits
+  * times of minimum of eclipsing binaries (v5.32; Kwee & van Woerden 1956, BAN 12, 327)
   * spectral window (periodogram of the sampling times alone): shows the aliases
     that the gaps in the data produce
   * prewhitening: fit the strongest frequency (with harmonics), subtract all
@@ -690,6 +691,340 @@ def times_of_maximum(t, y, fit, i, e=None, magnitudes=True, method='template', w
             out.append({'E': int(E), 'tmax': float(tc + dt), 'err': err, 'n': int(tt.size), 'method': 'template',
                         'rms': float(np.sqrt(np.mean(resid ** 2)))})
     return out
+
+
+def kwee_van_woerden(t, y, tc=None, half_width=None, ngrid=201, n_boot=200, seed=1):
+    """
+    v5.32: time of an extremum (eclipse minimum) by the method of Kwee & van Woerden (1956, BAN 12,
+    327): the light curve is reflected about a trial time T and the sum of squared differences of
+    the branches S(T) is minimised. Here S(T) uses all points within +/- half_width of T and the
+    linearly interpolated light curve at the reflected times (2T - t_i); S is scaled to a fixed
+    number of points so that points entering/leaving the window do not make it jump. A parabola
+    S = A (T - T0)^2 + S_min through the lowest part of S(T) gives T0 and the KvW error
+        sigma^2 = S_min / (A (Z - 1)),  Z = n / 4  (number of independent pairs, KvW 1956).
+    The KvW error is known to be optimistic for correlated noise (Deeg 2021, Galaxies 9, 1); a bootstrap error (points resampled with replacement) is given as well.
+    Works for minima and maxima alike (only symmetry is used).
+    Returns dict tmin, err_kvw, err_boot, err (the larger), n, n_left, n_right, s_min, half_width,
+    or None if the window is not covered on both sides.
+    """
+    t = np.asarray(t, float); y = np.asarray(y, float)
+    o = np.argsort(t); t, y = t[o], y[o]
+    if tc is None:
+        tc = t[int(np.argmax(y))]
+    if half_width is None:
+        half_width = 0.25 * np.ptp(t)
+    h = float(half_width)
+
+    def _S(T, tt, yy, n_ref):
+        m = (np.abs(tt - T) <= h)
+        tr = 2 * T - tt[m]
+        ok = (tr >= tt[0]) & (tr <= tt[-1])
+        if ok.sum() < 4:
+            return np.nan, 0
+        d = yy[m][ok] - np.interp(tr[ok], tt, yy)
+        return 0.5 * np.sum(d ** 2) * n_ref / ok.sum(), int(ok.sum())
+
+    def _solve(tt, yy, centre):
+        n_ref = max(int(np.sum(np.abs(tt - centre) <= h)), 4)
+        Tg = np.linspace(centre - 0.5 * h, centre + 0.5 * h, ngrid)
+        S = np.array([_S(T, tt, yy, n_ref)[0] for T in Tg])
+        if not np.any(np.isfinite(S)):
+            return None
+        k = int(np.nanargmin(S))
+        if k < 2 or k > ngrid - 3:
+            return None                          # minimum of S at the edge of the search range
+        sel = slice(max(k - 8, 0), min(k + 9, ngrid))
+        x, yS = Tg[sel], S[sel]
+        good = np.isfinite(yS)
+        if good.sum() < 5:
+            return None
+        a, b, c = np.polyfit(x[good] - Tg[k], yS[good], 2)
+        if a <= 0:
+            return None
+        T0 = Tg[k] - b / (2 * a)
+        s_min = c - b * b / (4 * a)
+        return float(T0), float(a), float(max(s_min, 0.0)), n_ref
+
+    m0 = np.abs(t - tc) <= 1.5 * h
+    tt, yy = t[m0], y[m0]
+    if tt.size < 8:
+        return None
+    sol = _solve(tt, yy, tc)
+    if sol is None:
+        return None
+    sol = _solve(tt, yy, sol[0]) or sol          # once more, centred on the first estimate
+    T0, A, s_min, n = sol
+    left = int(np.sum((tt >= T0 - h) & (tt < T0)))
+    right = int(np.sum((tt > T0) & (tt <= T0 + h)))
+    # both branches must be observed over most of the window
+    if left < 3 or right < 3 or tt[0] > T0 - 0.6 * h or tt[-1] < T0 + 0.6 * h:
+        return None
+    Z = n / 4.0
+    err_kvw = float(np.sqrt(s_min / (A * (Z - 1)))) if Z > 1 else np.nan
+    rng = np.random.default_rng(seed)
+    boots = []
+    for _ in range(int(n_boot)):
+        idx = np.sort(rng.integers(0, tt.size, tt.size))
+        tb, yb = tt[idx], yy[idx]
+        tb, ui = np.unique(tb, return_index=True)
+        r = _solve(tb, yb[ui], T0) if tb.size >= 8 else None
+        if r is not None:
+            boots.append(r[0])
+    err_boot = float(np.std(boots)) if len(boots) >= 20 else np.nan
+    err = np.nanmax([err_kvw, err_boot]) if np.any(np.isfinite([err_kvw, err_boot])) else np.nan
+    return {'tmin': T0, 'err_kvw': err_kvw, 'err_boot': err_boot, 'err': float(err), 'n': n,
+            'n_left': left, 'n_right': right, 's_min': s_min, 'half_width': h}
+
+
+def times_of_minimum(t, y, magnitudes=True, half_width=None, T0=None, P=None, min_points=8,
+                     depth_sigma=3.0, e=None, gap_days=0.3):
+    """
+    v5.32: times of minimum light of an eclipsing binary (Kwee-van Woerden, kwee_van_woerden).
+    Candidates: with an ephemeris (T0 = a primary minimum, P) the predicted primary and secondary
+    minima inside the data; otherwise every point of the smoothed light curve (running median of
+    5) that is the faintest within +/- half_width, has points on both sides and is deeper than
+    depth_sigma x the typical error relative to both ends of the window.
+    half_width (d): default 0.1 P if P is given, else 0.03 d.
+    Returns (minima, rejected): minima = list of dicts as kwee_van_woerden plus 'E' (cycle number;
+    .5 = secondary, only with an ephemeris), 'type' ('I', 'II' or ''), 'depth', 'tmax' (= tmin,
+    for oc_analysis), 'method' 'KvW'; rejected = list of (time, reason).
+    """
+    t = np.asarray(t, float); y = np.asarray(y, float)
+    o = np.argsort(t); t, y = t[o], y[o]
+    if e is not None:
+        e = np.asarray(e, float)[o]
+    yf = y if magnitudes else -y                 # faint = large
+    if half_width is None:
+        half_width = 0.1 * P if (P and P > 0) else 0.03
+    h = float(half_width)
+    sig = float(np.nanmedian(e)) if e is not None and np.any(np.isfinite(e)) else \
+        float(1.4826 * np.nanmedian(np.abs(np.diff(yf))) / np.sqrt(2)) if t.size > 2 else 0.01
+    cands, rejected = [], []
+    if T0 is not None and P:
+        for k in np.arange(np.floor((t[0] - T0) / P) - 1, np.ceil((t[-1] - T0) / P) + 2):
+            for half in (0.0, 0.5):
+                tc = T0 + (k + half) * P
+                if t[0] - h <= tc <= t[-1] + h:
+                    cands.append(tc)
+    else:
+        nights = nights_of(t, gap_days)
+        for n_ in np.unique(nights):
+            m = nights == n_
+            tn, yn = t[m], yf[m]
+            if tn.size < min_points:
+                continue
+            k5 = min(5, tn.size)
+            ys = np.array([np.median(yn[max(0, i - k5 // 2): i + k5 // 2 + 1]) for i in range(tn.size)])
+            # v5.32: the faintest point of the night close to its start/end -> one branch only
+            i_f = int(np.argmax(ys))
+            if ys[i_f] - np.min(ys) >= depth_sigma * sig:
+                if tn[i_f] - tn[0] < 0.6 * h or tn[-1] - tn[i_f] < 0.6 * h:
+                    side = 'start' if tn[i_f] - tn[0] < 0.6 * h else 'end'
+                    rejected.append((float(tn[i_f]), f"faintest point of the night at its {side} - "
+                                                     f"minimum only partly observed"))
+            for i in range(tn.size):
+                w = np.abs(tn - tn[i]) <= h
+                if ys[i] < np.max(ys[w]) or not (np.any(tn[w] < tn[i]) and np.any(tn[w] > tn[i])):
+                    continue
+                lo, hi = ys[w][0], ys[w][-1]
+                if ys[i] - lo < depth_sigma * sig or ys[i] - hi < depth_sigma * sig:
+                    continue
+                if not cands or abs(tn[i] - cands[-1]) > h:
+                    cands.append(float(tn[i]))
+    minima = []
+    for tc in cands:
+        m = np.abs(t - tc) <= 1.5 * h
+        if m.sum() == 0:
+            continue                             # predicted minimum not observed (daytime gap)
+        if m.sum() < min_points:
+            rejected.append((tc, f"only {int(m.sum())} points near the expected minimum"))
+            continue
+        r = kwee_van_woerden(t[m], yf[m], tc=tc, half_width=h)
+        if r is None:
+            rejected.append((tc, "not covered on both branches (partial minimum)"))
+            continue
+        if abs(r['tmin'] - tc) > (0.5 * h if T0 is not None else h):
+            rejected.append((tc, f"KvW time {r['tmin']:.5f} too far from the expected minimum"))
+            continue
+        if any(abs(r['tmin'] - q['tmin']) < 0.5 * h for q in minima):
+            continue
+        near = np.abs(t - r['tmin']) <= 0.15 * h
+        edge = (np.abs(np.abs(t - r['tmin']) - h) <= 0.15 * h)
+        depth = float(np.median(yf[near]) - np.median(yf[edge])) if near.any() and edge.any() else np.nan
+        r.update(depth=depth, method='KvW', tmax=r['tmin'])
+        if T0 is not None and P:
+            E = np.round(2 * (r['tmin'] - T0) / P) / 2.0
+            r['E'] = float(E); r['type'] = 'I' if float(E).is_integer() else 'II'
+        else:
+            r['E'] = np.nan; r['type'] = ''
+        minima.append(r)
+    minima.sort(key=lambda q: q['tmin'])
+    return minima, rejected
+
+
+def fit_extremum(t, y, kind='min', magnitudes=True, method='poly', degree=4, e=None, n_boot=200, seed=2):
+    """
+    v5.33: time and value of the minimum or maximum light of any light curve or part of it.
+      kind 'min' = minimum light (faintest: largest magnitude), 'max' = maximum light.
+      method 'poly': polynomial of the given degree (time scaled to -1..1); the extremum is the root
+             of the derivative inside the data. Works for any shape, also for asymmetric extrema.
+      method 'sym':  symmetric polynomial y = c0 + sum_k c_k (t - T)^(2k), k = 1..degree//2, T
+             fitted (least squares on a grid of T, refined by a parabola) - for symmetric extrema
+             (eclipses, also when one branch is only partly covered).
+      method 'kvw':  Kwee & van Woerden (1956), see kwee_van_woerden; the value from the symmetric
+             polynomial at T.
+    Errors: from the fit (covariance; for 'poly' sigma_T = sigma(p'(T)) / |p''(T)|, scaled with the
+    reduced chi^2 if > 1) and from a bootstrap (points drawn with replacement); err = the larger.
+    Returns dict t_ext, err, err_fit, err_boot, value, value_err, n, rms, chi2_red, method, degree,
+    kind, edge (True if one side of the extremum covers < 25 % of the other side), t_range, model
+    (callable for plotting) - or {'error': text}.
+    """
+    t = np.asarray(t, float); y = np.asarray(y, float)
+    o = np.argsort(t); t, y = t[o], y[o]
+    if e is not None:
+        e = np.asarray(e, float)[o]
+    ok = np.isfinite(t) & np.isfinite(y)
+    t, y = t[ok], y[ok]
+    e = e[ok] if e is not None else None
+    degree = int(degree)
+    need = {'poly': degree + 2, 'sym': degree // 2 + 3, 'kvw': 8}.get(method, 8)
+    if t.size < max(need, 5) or np.ptp(t) <= 0:
+        return {'error': f"only {t.size} points - at least {max(need, 5)} needed"}
+    s = 1.0 if (kind == 'min') == bool(magnitudes) else -1.0       # s*y has a MAXIMUM at the extremum
+    yf = s * y
+    tm, hr = 0.5 * (t[0] + t[-1]), 0.5 * np.ptp(t)
+    w = (1.0 / e ** 2) if e is not None and np.all(np.isfinite(e) & (e > 0)) else np.ones_like(t)
+
+    def poly_solve(tt, yy, ww, want_cov=False):
+        x = (tt - tm) / hr
+        A = np.vander(x, degree + 1)
+        sw = np.sqrt(ww)
+        c, *_ = np.linalg.lstsq(A * sw[:, None], yy * sw, rcond=None)
+        d1, d2 = np.polyder(c), np.polyder(c, 2)
+        r = np.roots(d1) if degree >= 2 else np.array([])
+        r = np.real(r[np.isreal(r)])
+        r = r[(r >= x.min()) & (r <= x.max())]
+        r = r[np.polyval(d2, r) < 0] if r.size else r
+        if not r.size:
+            return None
+        xr = r[int(np.argmax(np.polyval(c, r)))]
+        out = {'x': float(xr), 'c': c}
+        if want_cov:
+            res = yy - A @ c
+            dof = max(tt.size - degree - 1, 1)
+            chi2 = float(np.sum(ww * res ** 2) / dof)
+            cov = np.linalg.pinv((A * ww[:, None]).T @ A)
+            cov *= chi2 if e is None else max(chi2, 1.0)
+            # sigma of p'(xr): gradient of p' w.r.t. the coefficients
+            g1 = np.array([(degree - k) * xr ** (degree - k - 1) if degree - k >= 1 else 0.0 for k in range(degree + 1)])
+            g0 = np.array([xr ** (degree - k) for k in range(degree + 1)])
+            sd1 = float(np.sqrt(max(g1 @ cov @ g1, 0.0)))
+            out.update(err_x=sd1 / abs(np.polyval(d2, xr)), val_err=float(np.sqrt(max(g0 @ cov @ g0, 0.0))),
+                       chi2=chi2, rms=float(np.sqrt(np.mean(res ** 2))))
+        return out
+
+    K = max(degree // 2, 1)
+
+    def sym_design(tt, T):
+        return np.column_stack([np.ones_like(tt)] + [((tt - T) / hr) ** (2 * k) for k in range(1, K + 1)])
+
+    def sym_chi(tt, yy, ww, T):
+        A = sym_design(tt, T)
+        sw = np.sqrt(ww)
+        c, *_ = np.linalg.lstsq(A * sw[:, None], yy * sw, rcond=None)
+        return float(np.sum(ww * (yy - A @ c) ** 2)), c
+
+    def sym_solve(tt, yy, ww):
+        Tg = np.linspace(tt[0], tt[-1], 301)
+        fits = [sym_chi(tt, yy, ww, T) for T in Tg]
+        # only trial times with the right curvature (T a maximum of s*y); otherwise a monotonic
+        # branch is "fitted" by an extremum at the edge of the data
+        chi = np.array([f_[0] if f_[1][1] < 0 else np.inf for f_ in fits])
+        if not np.any(np.isfinite(chi)):
+            return None
+        k = int(np.argmin(chi))
+        lo, hi = max(k - 3, 0), min(k + 4, Tg.size)
+        while lo < k and not np.isfinite(chi[lo]):
+            lo += 1
+        while hi - 1 > k and not np.isfinite(chi[hi - 1]):
+            hi -= 1
+        if hi - lo >= 3:
+            a, b, _c = np.polyfit(Tg[lo:hi] - Tg[k], chi[lo:hi], 2)
+            T = Tg[k] - b / (2 * a) if a > 0 else Tg[k]
+            if not (Tg[lo] <= T <= Tg[hi - 1]):
+                T = Tg[k]
+        else:
+            a, T = np.nan, Tg[k]
+        chi2, c = sym_chi(tt, yy, ww, T)
+        if c[1] >= 0:                          # the curvature must make T a maximum of s*y
+            return None
+        return {'T': float(T), 'c': c, 'chi2': chi2, 'a': a}
+
+    rng = np.random.default_rng(seed)
+    res = {'kind': kind, 'method': method, 'degree': degree, 'n': int(t.size), 't_range': (float(t[0]), float(t[-1]))}
+    if method == 'poly':
+        sol = poly_solve(t, yf, w, want_cov=True)
+        if sol is None:
+            return {'error': "no turning point inside the selected data (the light curve only rises or falls) - "
+                             "select a range that contains the extremum, or lower the degree"}
+        T = tm + sol['x'] * hr
+        err_fit = sol['err_x'] * hr
+        value = s * float(np.polyval(sol['c'], sol['x']))
+        value_err = sol['val_err']
+        rms, chi2 = sol['rms'], sol['chi2']
+        c_ = sol['c']
+        model = lambda tt: s * np.polyval(c_, (np.asarray(tt, float) - tm) / hr)
+        boot_fn = lambda tb, yb, wb: (lambda r: None if r is None else tm + r['x'] * hr)(poly_solve(tb, yb, wb))
+    elif method in ('sym', 'kvw'):
+        sol = sym_solve(t, yf, w)
+        if method == 'kvw':
+            kv = kwee_van_woerden(t, yf, tc=t[int(np.argmax(yf))], half_width=0.45 * np.ptp(t), n_boot=n_boot)
+            if kv is None:
+                return {'error': "Kwee-van Woerden needs both branches of the extremum in the selected data "
+                                 "(try 'symmetric polynomial' for a partly covered one)"}
+            T = kv['tmin']
+            _chi, c_ = sym_chi(t, yf, w, T)
+            res.update(t_ext=T, err=kv['err'], err_fit=kv['err_kvw'], err_boot=kv['err_boot'])
+        else:
+            if sol is None:
+                return {'error': "no symmetric extremum found in the selected data"}
+            T, c_ = sol['T'], sol['c']
+        A = sym_design(t, T)
+        resid = yf - A @ c_
+        dof = max(t.size - K - 2, 1)
+        chi2 = float(np.sum(w * resid ** 2) / dof)
+        rms = float(np.sqrt(np.mean(resid ** 2)))
+        value = s * float(c_[0])
+        cov = np.linalg.pinv((A * w[:, None]).T @ A) * (chi2 if e is None else max(chi2, 1.0))
+        value_err = float(np.sqrt(max(cov[0, 0], 0.0)))
+        if method == 'sym':
+            # error of T from the curvature of chi^2(T): delta chi^2 = 1 (x reduced chi^2 if > 1)
+            a = sol['a']
+            err_fit = float(np.sqrt((chi2 if e is None else max(chi2, 1.0)) / a)) if np.isfinite(a) and a > 0 else np.nan
+        cc = c_.copy()
+        model = lambda tt: s * (sym_design(np.asarray(tt, float), T) @ cc)
+        boot_fn = (lambda tb, yb, wb: (lambda r: None if r is None else r['T'])(sym_solve(tb, yb, wb))) \
+            if method == 'sym' else None
+    else:
+        return {'error': f"unknown method {method}"}
+    if method != 'kvw':
+        boots = []
+        for _ in range(int(n_boot)):
+            idx = np.sort(rng.integers(0, t.size, t.size))
+            if np.unique(t[idx]).size < need:
+                continue
+            r_ = boot_fn(t[idx], yf[idx], w[idx])
+            if r_ is not None and np.isfinite(r_):
+                boots.append(r_)
+        err_boot = float(np.std(boots)) if len(boots) >= 20 else np.nan
+        finite = [v for v in (err_fit, err_boot) if np.isfinite(v)]
+        res.update(t_ext=float(T), err=float(max(finite)) if finite else np.nan, err_fit=float(err_fit),
+                   err_boot=err_boot)
+    res.update(value=float(value), value_err=float(value_err), rms=rms, chi2_red=chi2, model=model,
+               edge=bool(min(res['t_ext'] - t[0], t[-1] - res['t_ext'])
+                         < 0.25 * max(res['t_ext'] - t[0], t[-1] - res['t_ext'])))
+    # edge: one branch covers less than a quarter of the other - the time depends on the model
+    return res
 
 
 def oc_analysis(maxima, T0, P, quadratic=False):

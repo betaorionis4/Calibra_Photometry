@@ -1,6 +1,6 @@
 # Photometry with Calibra: Comprehensive User Manual
 
-*Calibra version 5.31 (2026-12-23) — developed by Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)*
+*Calibra version 5.33 (2026-12-23) — developed by Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)*
 
 Welcome to **Calibra**: an automated photometric analysis & calibration toolkit.
 
@@ -21,7 +21,7 @@ Make sure that the code uses the right filter. I use Johnson V and B filters, th
 | 5.0 – 5.9 | Repository layout; AAVSO Data tab; U, R, I and transformation coefficients from standard fields (Landolt, Stetson); combining frames; grating spectra; two-band transformation; Multiband Analysis |
 | 5.10 – 5.19 | Cluster CMD: open and globular clusters, PSF photometry, main-sequence fit and distance, isochrones and age, HB distance and metallicity ([handbook](CMD_handbook.html)); spectra in crowded fields and classification |
 | 5.20 – 5.22 | Light Curves auto-fill, neighbour subtraction / PSF photometry for blended targets, setup checks, master library chosen by date |
-| 5.23 – 5.31 | Period Analysis: given ephemeris and literature models (5.31); three code reviews: bug fixes, thread safety, speed, clean-up, duplicated code merged, references ([references.md](references.md)) |
+| 5.23 – 5.33 | Times of minimum of eclipsing binaries (Kwee–van Woerden), extremum fit for any light curve, predicted minima/maxima in the planner (5.33); Vespera II / OSC: tricolour TG/TB/TR, Bayer pattern from the header (5.32); Period Analysis: given ephemeris and literature models (5.31); three code reviews: bug fixes, thread safety, speed, clean-up, duplicated code merged, references ([references.md](references.md)) |
 
 Useful background information is provided by the AAVSO Guide to CCD/CMOS Photometry (available for free via aavso.org).
 
@@ -140,12 +140,12 @@ The guess overrides the header and is searched within the *Search Radius* (Solve
 When using a One-Shot Color (OSC) camera, each exposure contains a mosaic of red, green, and blue sensitive pixels arranged in a Bayer pattern (e.g. RGGB, BGGR). For scientific-grade photometry, analyzing raw color frames directly can introduce systematic errors due to color-channel cross-talk and interpolation. 
 
 Calibra provides a dedicated **OSC Channel Split** tab under Pre-processing to demultiplex these files before ingestion into the photometry pipeline:
-*   **Bayer Pattern Options**: Supports common patterns including `RGGB`, `BGGR`, `GRBG`, and `GBRG`.
+*   **Bayer Pattern Options**: Supports common patterns including `RGGB`, `BGGR`, `GRBG`, and `GBRG`. Since v5.32 the default is *auto (header)*: the pattern is read from `BAYERPAT` / `COLORTYP` (a `ROWORDER = BOTTOM-UP` is taken into account), e.g. `GBRG` for the Vespera II.
 *   **Extraction Methods**:
     *   **Superpixel (2x2 -> 1px)** *(Highly Recommended)*: Combines each 2x2 grid of Bayer pixels into a single monochrome pixel. The red, green, and blue intensities are mapped to independent monochrome FITS files. Green values are averaged. Crucially, **no interpolation** is performed, preventing spatial leakage/bleeding between channels and maintaining physical measurement purity. WCS headers are automatically updated (coordinates `CRPIX` are scaled by 0.5, and pixel scales `CDELT`/`CD` are doubled) to preserve sub-pixel accuracy.
     *   **Bilinear (Interpolated)**: Interpolates missing values for each color channel at every pixel coordinate to retain the original frame dimensions. Note that this correlates noise and is generally not recommended for high-precision science.
-*   **Workflow Integration**: Channels are written with suffixes `_SP_R.fits`, `_SP_G.fits`, and `_SP_B.fits` and automatically re-imported into the File Manager. Since v4.16: integer R and B stay 16-bit; the averaged G channel (half-integer values) and any float input (e.g. 0–1 normalised stacks, previously destroyed by the 16-bit cast) are written as 32-bit float. All old WCS scale/distortion keywords are replaced by the rescaled solution (before, old `CDi_j` remained next to the new `PC`/`CDELT`, i.e. two conflicting pixel scales); SIP distortion terms are dropped (re-solve the split frames if needed). A warning is printed if the chosen Bayer pattern differs from the header `BAYERPAT`.
-*   **Photometric Calibration**: The split green channel behaves as a standard Johnson $V$ filter mock-up. By mapping `V-Filter Keyword` to `G` and `B-Filter Keyword` to `B` in the **Settings** tab, Calibra will calibrate the split frames directly against standard catalogues.
+*   **Workflow Integration**: Channels are written with suffixes `_SP_R.fits`, `_SP_G.fits`, and `_SP_B.fits` and automatically re-imported into the File Manager. Since v4.16: integer R and B stay 16-bit; the averaged G channel (half-integer values) and any float input (e.g. 0–1 normalised stacks, previously destroyed by the 16-bit cast) are written as 32-bit float. All old WCS scale/distortion keywords are replaced by the rescaled solution (before, old `CDi_j` remained next to the new `PC`/`CDELT`, i.e. two conflicting pixel scales); since v5.32 SIP distortion terms are rescaled to the half-resolution grid and kept (before they were dropped; for the Vespera II they amount to up to 14" at the corners). Since v5.32 the split also fills in `EXPTIME` (from `EXPOSURE`), `FOCALLEN` (from `FOCAL`), `XPIXSZ` (superpixel size) and, for 12-bit cameras such as the Vespera II, `SATURATE = 4095`, so that saturated stars are flagged. A warning is printed if the chosen Bayer pattern differs from the header `BAYERPAT`.
+*   **Photometric Calibration** (v5.32): the channels get the AAVSO tricolour codes `FILTER = TG / TB / TR` (option *FILTER keyword*; or plain `G / B / R`). In *Light Curves* and *Field Variables* `TG` is calibrated against V, `TB` against B and `TR` against R (comparison-star magnitudes, transformation, extinction), and the AAVSO report keeps `FILT = TG` as the AAVSO DSLR manual requires. The instrument setup *Vespera II* describes the split frames (250 mm, 5.8 µm superpixels, 4.8"/px, saturation 4095 ADU; gain 9.8 e⁻/ADU is an estimate).
 
 ## 3.3 Calibration: master frames and light frames (v4.27, folders per type v4.29)
 
@@ -1061,6 +1061,14 @@ A separate, detailed **[Cluster CMD handbook](CMD_handbook.html)** explains the 
 - *Open clusters*: the clusters in `config/open_clusters.csv` (user folder) - created with IC 1805, NGC 1912 (M38), NGC 2355, the Pleiades, NGC 6834, NGC 188, NGC 869/884 (h+chi Per), NGC 457 and NGC 663 (approximate centres and radii; add more lines as `name, alias, ra, dec, radius_arcmin`). The note gives the number of known variables (local GCVS list) within 1.5 x the cluster radius or half the field of the setup; **Variables in Cluster…** lists them.
 
 **Results.** The table gives RA and Dec (J2000), type, magnitude range, period, the time span in which the star is observable (window, darkness, altitude, sector, Moon), the best time (highest altitude inside the window), altitude and azimuth in degrees then, the meridian passage (`*` = outside the window), hours and Moon distance. Click a column header to sort (again to reverse); sorting by *Name* sorts by constellation first and then in the GCVS order of the designations (Bayer letters, R … Z, RR … ZZ, AA … QZ, V335 …). The chart shows the altitude over the night (thick where observable) for the selected rows (or the first six), the altitude limit and the Moon; grey = not dark. With one star selected, a dashed vertical line marks its meridian passage (or the title gives the time if it is outside the window).
+
+**Predicted minima and maxima (v5.33).** The column *Min / Max (GCVS)* lists, in local time, the events while the star is observable:
+- eclipsing binaries (GCVS types E, EA, EB, EW, …): *Min I* at epoch + E·P and *Min II* half a period later (this assumes a circular orbit);
+- short-period pulsating stars (δ Sct, SX Phe, RR Lyr, Cepheids, β Cep, P ≤ 5 d): *Max*.
+
+The GCVS epoch (HJD) is converted to the time seen from Earth (light time up to 8.3 min). *only targets with a predicted minimum / maximum while observable* keeps just those stars; *Save List (CSV)…* writes them in the column `events`.
+
+GCVS ephemerides are often decades old, so a prediction can be off by minutes (W UMa, 2026-04-04: about 2 min late) or, for poorly known periods, by hours. Plan about ±1.5 h around an eclipse. The measured times of minimum (Period Analysis, section 4) give the O − C.
 
 All tabs get a horizontal scrollbar when the window is narrower than their content (v4.39), so nothing is cut off on small laptop screens.
 - **Set as Light Curves Target**, **Add to Field Variables** (a selected cluster adds its variables), **Save List (CSV)…**.

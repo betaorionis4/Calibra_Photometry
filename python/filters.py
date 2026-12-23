@@ -10,6 +10,17 @@ import re
 
 _SPLIT = re.compile(r'[^A-Z0-9]+')
 
+# v5.32: AAVSO filter codes of the green, blue and red channels of a colour (OSC/DSLR) camera and the
+# Johnson-Cousins band whose comparison magnitudes are used for them (AAVSO DSLR Observing Manual)
+TRICOLOUR = {'TG': 'V', 'TB': 'B', 'TR': 'R'}
+
+
+def photometric_band(code):
+    """v5.32: band of the comparison magnitudes for a Light Curves filter code: TG -> V, TB -> B, TR -> R,
+    anything else upper-cased unchanged (L stays L; it is handled as V where needed)."""
+    c = str(code or '').strip().upper()
+    return TRICOLOUR.get(c, c)
+
 
 def classify_filter(filt, v_key="Vmag", b_key="Bmag"):
     """
@@ -27,6 +38,10 @@ def classify_filter(filt, v_key="Vmag", b_key="Bmag"):
     f = str(filt or '').strip().upper()
     if not f:
         return None
+    # v5.32: AAVSO tri-colour codes of one-shot-colour cameras (osc_splitter): green -> V, blue -> B
+    # (calibrated against catalogue V / B; reported as TG / TB, see TRICOLOUR)
+    if f in TRICOLOUR and TRICOLOUR[f] in ('V', 'B'):
+        return TRICOLOUR[f]
     v = str(v_key or '').strip().upper()
     b = str(b_key or '').strip().upper()
 
@@ -120,6 +135,8 @@ def classify_band(filt, v_key="Vmag", b_key="Bmag", l_key="L", u_key="U", r_key=
     f = str(filt or '').strip().upper()
     if not f:
         return None
+    if f in TRICOLOUR:                          # v5.32: TG / TB / TR of colour cameras
+        return TRICOLOUR[f]
     uri = _classify_uri(f, u_key, r_key, i_key)
     if uri and any(str(k or '').strip().upper() == f for k in (u_key, r_key, i_key)):
         return uri                             # the user's own U/R/I keyword wins

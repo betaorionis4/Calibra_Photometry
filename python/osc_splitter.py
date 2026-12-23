@@ -5,8 +5,14 @@ filtered frame (R ~ Rc, G ~ V, B ~ B; a colour transformation is still needed).
 
 Methods: 'superpixel' (each 2x2 cell -> one pixel, G = mean of the two greens; half resolution,
 no interpolation - preferred for photometry) and 'bilinear' (full resolution, neighbour
-interpolation). Patterns RGGB, BGGR, GRBG, GBRG; the header BAYERPAT is compared with the chosen
-pattern (its meaning depends on ROWORDER). Background: AAVSO DSLR Observing Manual (2014).
+interpolation). Patterns RGGB, BGGR, GRBG, GBRG, or 'auto' = the header BAYERPAT (v5.32; with
+ROWORDER 'TOP-DOWN' or none it is taken in the array's row order, as checked on Vespera II frames:
+the two green pixels of GBRG agree to 0.5 %). Background: AAVSO DSLR Observing Manual (2014).
+
+v5.32: the channels can be labelled with the AAVSO filter codes TR / TG / TB (default) instead of
+R / G / B - Calibra then calibrates TG against V, TB against B and TR against R and reports TG/TB/TR.
+Missing standard keywords are added from the camera's own ones (EXPTIME from EXPOSURE, FOCALLEN from
+FOCAL, XPIXSZ from PIXSZ, times 2 for superpixel), e.g. for the Vaonis Vespera II.
 """
 import os
 import numpy as np
@@ -161,10 +167,51 @@ def simple_bilinear_debayer(bayer_img, pattern='RGGB'):
 
     return r, g, b
 
-def split_osc_fits(fits_path, output_dir=None, pattern='RGGB', method='superpixel', channels=None):
+AAVSO_CODES = {'R': 'TR', 'G': 'TG', 'B': 'TB'}
+
+
+ADC_MAX = {'vespera': 4095}     # INSTRUME prefix -> ADC maximum (Vespera II: Sony IMX585, 12 bit)
+
+
+def adc_max(header):
+    """v5.32: ADC maximum of cameras known to write fewer than 16 bits without a SATURATE keyword
+    (None if unknown). Vespera II raw frames: 0..4095, offset ~200 ADU."""
+    inst = str((header or {}).get('INSTRUME', '') or '').strip().lower()
+    for k, v in ADC_MAX.items():
+        if inst.startswith(k):
+            return v
+    return None
+
+
+def header_pattern(header):
+    """v5.32: Bayer pattern of the header (BAYERPAT / COLORTYP), '' if none. A BOTTOM-UP row order
+    flips the two rows of the 2x2 cell (e.g. RGGB -> GBRG)."""
+    p = str(header.get('BAYERPAT', '') or header.get('COLORTYP', '') or '').strip().upper()
+    if p not in ('RGGB', 'BGGR', 'GRBG', 'GBRG'):
+        return ''
+    if str(header.get('ROWORDER', '') or '').strip().upper() == 'BOTTOM-UP':
+        p = p[2:] + p[:2]
+    return p
+
+
+def _first(header, keys):
+    for k in keys:
+        v = header.get(k)
+        if v not in (None, ''):
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def split_osc_fits(fits_path, output_dir=None, pattern='RGGB', method='superpixel', channels=None,
+                   band_names='aavso'):
     """
     Loads a FITS file, checks if it's 2D (Bayered), debayers it,
     and writes out split FITS files with WCS preserved.
+    pattern 'auto' (v5.32): from the header (header_pattern); band_names 'aavso' -> FILTER = TR/TG/TB,
+    'rgb' -> R/G/B.
     """
     if channels is None:
         channels = ['R', 'G', 'B']
@@ -190,8 +237,12 @@ def split_osc_fits(fits_path, output_dir=None, pattern='RGGB', method='superpixe
 
     # v4.16: compare the chosen pattern with the header (not changed automatically,
     # because the meaning of BAYERPAT depends on ROWORDER / software conventions)
-    hdr_pat = str(header.get('BAYERPAT', '') or '').strip().upper()
-    if hdr_pat and hdr_pat != str(pattern).upper():
+    hdr_pat = header_pattern(header)
+    if str(pattern).lower().startswith('auto'):           # v5.32
+        if not hdr_pat and data.ndim == 2:
+            raise ValueError(f"{os.path.basename(fits_path)}: no BAYERPAT in the header - choose the Bayer pattern")
+        pattern = hdr_pat or 'RGGB'
+    elif hdr_pat and hdr_pat != str(pattern).upper():
         print(f"WARNING: Bayer pattern '{pattern}' was selected but the header says BAYERPAT='{hdr_pat}' "
               f"(ROWORDER='{header.get('ROWORDER', 'n/a')}', XBAYROFF={header.get('XBAYROFF', 0)}, YBAYROFF={header.get('YBAYROFF', 0)}). "
               f"Check the R and B outputs (a wrong pattern swaps R and B).")
@@ -223,9 +274,28 @@ def split_osc_fits(fits_path, output_dir=None, pattern='RGGB', method='superpixe
             if wcs.has_celestial:
                 had_sip = wcs.sip is not None
                 wcs = wcs.celestial if wcs.naxis > 2 else wcs
-                wcs.sip = None   # v4.16: SIP coefficients are not rescaled -> dropped
+                sip = wcs.sip
+                wcs.sip = None
                 wcs.wcs.ctype = [str(c).replace('-SIP', '') for c in wcs.wcs.ctype]
                 wcs.wcs.crpix = (wcs.wcs.crpix - 0.5) / 2.0 + 0.5
+                if sip is not None:
+                    # v5.32: rescale SIP instead of dropping it (wide fields such as Vespera II).
+                    # u_full = 2 u_half and the correction is halved: A'_pq = A_pq 2^(p+q-1)
+                    # (same for B, AP, BP; Shupe et al. 2005, ASP Conf. Ser. 347, 491)
+                    from astropy.wcs import Sip
+
+                    def _sc(m):
+                        if m is None:
+                            return None
+                        m = np.array(m, dtype=float)
+                        pq = np.add.outer(np.arange(m.shape[0]), np.arange(m.shape[1]))
+                        return m * 2.0 ** (pq - 1)
+                    try:
+                        wcs.sip = Sip(_sc(sip.a), _sc(sip.b), _sc(sip.ap), _sc(sip.bp), wcs.wcs.crpix)
+                        wcs.wcs.ctype = [c + '-SIP' for c in wcs.wcs.ctype]
+                        had_sip = False
+                    except Exception:
+                        wcs.sip = None
                 if wcs.wcs.has_cd():
                     wcs.wcs.cd = wcs.wcs.cd * 2.0
                 else:
@@ -249,6 +319,34 @@ def split_osc_fits(fits_path, output_dir=None, pattern='RGGB', method='superpixe
             # Non-blocking warning
             print(f"Warning: WCS scaling failed: {e}")
             
+    # v5.32: standard keywords from camera-specific ones (Vespera II: EXPOSURE, FOCAL, PIXSZ)
+    sp2 = 2.0 if (data.ndim == 2 and method == 'superpixel') else 1.0
+    if 'EXPTIME' not in wcs_header:
+        v = _first(header, ('EXPOSURE', 'EXP_TIME', 'EXPOSURE_TIME'))
+        if v is not None:
+            wcs_header['EXPTIME'] = (v, '[s] exposure time (from EXPOSURE)')
+    if 'FOCALLEN' not in wcs_header:
+        v = _first(header, ('FOCAL', 'FOCAL_LENGTH'))
+        if v is not None:
+            wcs_header['FOCALLEN'] = (v, '[mm] focal length')
+    if 'XPIXSZ' not in wcs_header:
+        v = _first(header, ('PIXSZ', 'PIXSIZE', 'PIXSIZE1'))
+        if v is not None:
+            wcs_header['XPIXSZ'] = (v * sp2, '[um] pixel size of this image')
+            wcs_header['YPIXSZ'] = (v * sp2, '[um] pixel size of this image')
+    elif sp2 > 1:
+        for k in ('XPIXSZ', 'YPIXSZ'):
+            v = _first(header, (k,))
+            if v is not None:
+                wcs_header[k] = (v * sp2, '[um] superpixel size')
+
+    if 'SATURATE' not in wcs_header and 'DATAMAX' not in wcs_header:
+        adc = adc_max(header)
+        if adc:
+            # v5.32: 12-bit cameras (Vespera II, IMX585) saturate at 4095 ADU - the 63000 ADU
+            # default of the settings would never flag a star (time_series.saturation_adu)
+            wcs_header['SATURATE'] = (adc, '[ADU] ADC maximum of the camera (Calibra)')
+
     base_name = os.path.splitext(os.path.basename(fits_path))[0]
     suffix = "_SP" if method == 'superpixel' else ""
     
@@ -259,7 +357,7 @@ def split_osc_fits(fits_path, output_dir=None, pattern='RGGB', method='superpixe
         if chan not in channel_data:
             continue
         img = channel_data[chan]
-        out_name = f"{base_name}{suffix}_{chan}.fits"
+        out_name = f"{base_name}{suffix}_{AAVSO_CODES[chan] if str(band_names).lower() == 'aavso' else chan}.fits"
         out_path = os.path.join(output_dir, out_name)
         
         # v4.16: keep float data as float32 (normalised 0..1 stacks were destroyed by the
@@ -275,7 +373,13 @@ def split_osc_fits(fits_path, output_dir=None, pattern='RGGB', method='superpixe
         for k in ('BZERO', 'BSCALE', 'BLANK'):
             if k in new_hdr:
                 del new_hdr[k]
-        new_hdr['FILTER'] = chan
+        code = AAVSO_CODES[chan] if str(band_names).lower() == 'aavso' else chan
+        new_hdr['FILTER'] = (code, 'OSC channel ' + chan + (' (AAVSO code)' if code != chan else ''))
+        new_hdr['OSCCHAN'] = (chan, 'Bayer channel (Calibra OSC split)')
+        for k in ('BAYERPAT', 'COLORTYP', 'XBAYROFF', 'YBAYROFF'):    # no longer a Bayer mosaic
+            if k in new_hdr:
+                del new_hdr[k]
+        new_hdr['OSCPAT'] = (pattern, 'Bayer pattern used for the split (Calibra)')
         new_hdr['COMMENT'] = f"Extracted {chan} channel from OSC via {method} ({pattern})"
         
         hdu = fits.PrimaryHDU(data=out_data, header=new_hdr)

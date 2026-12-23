@@ -355,6 +355,78 @@ def plan(targets, times, jd, lat, lon, alt_min=30.0, sector=(0, 360), moon_min=N
     return rows, night
 
 
+# ------------------------------------------------------------------ predicted minima / maxima (v5.33)
+EVENT_MAX_PERIOD = 5.0          # d; longer periods: no prediction (Miras, semiregulars: maxima drift)
+_MAX_TYPES = ('DSCT', 'SXPHE', 'HADS', 'RR', 'CEP', 'DCEP', 'CW', 'ACEP', 'BCEP', 'BLAP', 'BLBOO')
+LIGHT_TIME_AU_D = 499.004784 / 86400.0      # light travel time for 1 au (d)
+
+
+def event_kind(type_):
+    """'min' for eclipsing binaries (GCVS types E, EA, EB, EW, E/..., E+...), 'max' for short-period
+    pulsators (delta Sct, SX Phe, RR Lyr, Cepheids, beta Cep), else None. The GCVS epoch is the time
+    of (primary) minimum for eclipsing binaries and of maximum for pulsating stars."""
+    t = str(type_ or '').upper().strip().lstrip(':')
+    if not t:
+        return None
+    if t.startswith('E') and not t.startswith('ELL'):
+        return 'min'
+    if t.startswith(_MAX_TYPES):
+        return 'max'
+    return None
+
+
+def jd_from_hjd(hjd, ra_deg, dec_deg):
+    """Geocentric JD (UTC) at which an event with heliocentric time hjd is seen from Earth:
+    JD = HJD + (1 au / c) cos(theta), theta = angle star - Sun (light-time, up to 8.3 min;
+    the Earth-Sun distance (+-1.7 %) and UTC/TT (~1 min) are neglected)."""
+    hjd = np.asarray(hjd, float)
+    sra, sdec = sun_radec(hjd)
+    th = np.radians(separation(ra_deg, dec_deg, sra, sdec))
+    return hjd + LIGHT_TIME_AU_D * np.cos(th)
+
+
+def predicted_events(target, jd0, jd1, max_period=EVENT_MAX_PERIOD):
+    """Predicted minima (Min I at epoch + E P, Min II at + 0.5 P - assumes a circular orbit) or
+    maxima of a GCVS-type target dict (type, period, epoch, ra, dec) between jd0 and jd1 (JD).
+    Returns [(jd, label, cycles since the epoch)]; [] if the type, period or epoch is missing.
+    The precision depends on the age of the ephemeris: an error dP in the period shifts the
+    prediction by E * dP (e.g. 40000 cycles x 1e-7 d = 6 min)."""
+    kind = event_kind(target.get('type'))
+    P_ = _f(target.get('period'))
+    T0 = _f(target.get('epoch'))
+    if kind is None or not P_ or not T0 or P_ <= 0 or P_ > max_period:
+        return []
+    if T0 < 100000:                 # reduced (HJD - 2400000)
+        T0 += 2400000.0
+    ra, dec = float(target['ra']), float(target['dec'])
+    halves = (0.0, 0.5) if kind == 'min' else (0.0,)
+    labels = {0.0: 'Min I', 0.5: 'Min II'} if kind == 'min' else {0.0: 'Max'}
+    out = []
+    pad = 0.01
+    e0, e1 = int(np.floor((jd0 - pad - T0) / P_)) - 1, int(np.ceil((jd1 + pad - T0) / P_)) + 1
+    for E in range(e0, e1 + 1):
+        for h in halves:
+            hjd = T0 + (E + h) * P_
+            jd = float(jd_from_hjd(hjd, ra, dec))
+            if jd0 <= jd <= jd1:
+                out.append((jd, labels[h], E + h))
+    out.sort()
+    return out
+
+
+def row_events(row, times, jd, max_period=EVENT_MAX_PERIOD):
+    """Predicted events of a plan() row inside the window, with the local time and whether the
+    target is observable then: [(local datetime, label, observable, cycles)]."""
+    ev = predicted_events(row['target'], jd[0], jd[-1], max_period)
+    out = []
+    ok = row.get('ok')
+    for j, lab, E in ev:
+        k = int(np.argmin(np.abs(jd - j)))
+        t = (times[0].astimezone(_dt.timezone.utc) + _dt.timedelta(days=float(j - jd[0]))).astimezone(times[0].tzinfo)
+        out.append((t, lab, bool(ok[k]) if ok is not None else False, E))
+    return out
+
+
 _GREEK = ['alf', 'bet', 'gam', 'del', 'eps', 'zet', 'eta', 'the', 'iot', 'kap', 'lam', 'mu', 'nu', 'xi', 'omi',
           'pi', 'rho', 'sig', 'tau', 'ups', 'phi', 'chi', 'psi', 'ome']
 
