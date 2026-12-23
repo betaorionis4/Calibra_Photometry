@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.33 — 2026-12-23  
+**Version:** 5.33.1 — 2026-12-23  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -25,6 +25,10 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Grating spectra**: slitless spectra (e.g. Star Analyser) in the FITS viewer - extraction, wavelength scale, line identification, deblending in crowded fields and spectral classification with the Pickles library.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.33.1 (2026-12-23)
+
+- Fixed: the FITS viewer did not open ("unknown option -padx"), a regression since v5.29.
 
 ## What's new in v5.33 (2026-12-23)
 

@@ -4,6 +4,15 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.33.1] — 2026-12-23 — FITS viewer opens again
+
+Changed files: `python/gui_utils.py`, `python/version.py`, `tests/test_v5331.py` (new), `docs/period_analysis_guide.md` (section 7.6), `docs/user_manual.md`, `README.md`.
+
+- **Fixed (regression since 5.29):** the FITS viewer failed to open with `unknown option "-padx"`. `SelectableLabel` is a read-only `tk.Entry`, which has no `padx`/`pady`. The parameters that absorbed them were removed in the 5.29 clean-up as unused, but the status bar of the viewer passes `padx=10`. They are now dropped in the constructor (padding belongs to `pack`/`grid`). The status bar is built on every viewer start, so from 5.29 to 5.33 the viewer failed for every frame; a GUI started before the 5.29 update still had the old code in memory. No GUI drive had opened the viewer since then. Tests: `tests/test_v5331.py` (also builds the whole viewer on a synthetic frame; both tests fail without the fix; 177 tests pass).
+- **Corrected (guide 7.6):** the shift between the two NSVS 4892894 minima (04-11 egress vs. 04-13) is 2.95 ± 0.58 min (bootstrap) and therefore significant. Either the minima differ in shape, or P = 0.31364 ± 0.00006 d if they are identical. Before, it was called "within precision", without an error.
+
+---
+
 ## [5.33] — 2026-12-23 — Times of minimum (Kwee–van Woerden), extremum fit for any light curve, predicted minima in the planner
 
 Changed files: `gui.py`, `python/period_analysis.py`, `python/planner.py`, `python/planner_tab.py`, `python/version.py`, `tests/test_v533.py` (new; 175 tests pass), `docs/period_analysis_guide.md` (section 7.6), `docs/references.md`, `docs/user_manual.md`, `README.md`.

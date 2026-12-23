@@ -57,6 +57,11 @@ class SelectableLabel(tk.Entry):
     to highlight text with the mouse and copy it.
     """
     def __init__(self, parent, textvariable=None, text="", font=("Arial", 9), justify=tk.LEFT, fg=None, bg=None, **kwargs):
+        # v5.33.1: a tk.Entry has no padx/pady option (unlike tk.Label). Callers that pass them
+        # (e.g. the FITS viewer status bar) raised 'unknown option "-padx"' after v5.29 removed
+        # the parameters that absorbed them. Padding belongs to pack()/grid(); drop it here.
+        kwargs.pop('padx', None)
+        kwargs.pop('pady', None)
         if textvariable is None:
             self._internal_var = tk.StringVar(value=text)
             textvariable = self._internal_var
