@@ -160,8 +160,9 @@ def measure_frames(fits_files, target, ensemble, check=None,
     """
     from python.noise import effective_gain, stack_count
     from python.fastphot import track_centroid
-    from python.time_series import get_hjd, saturation_adu, _header_airmass
-    ens = [s for s in (ensemble or []) if s.get('ra') is not None and s.get('dec') is not None]
+    from python.time_series import get_hjd, saturation_adu, _header_airmass, unique_star_names
+    # v5.29: unique names - the measurements are kept per name (two stars "120" overwrote each other)
+    ens = [s for s in unique_star_names(ensemble) if s.get('ra') is not None and s.get('dec') is not None]
     n = len(fits_files)
 
     # pass 1: FWHM of every frame (only when the aperture follows the seeing)
@@ -292,7 +293,7 @@ def measure_frames(fits_files, target, ensemble, check=None,
             if neighbour_mode in ('catalogue', 'psf'):
                 _neighbour_correct(neighbour_mode, data, hdr, wcs, f, ens, refs, tm, cm, field, r_ap,
                                    fwhms.get(f) or med_fwhm or (frame_fwhm(data, wcs, ens) if ens else None),
-                                   (dx, dy), g_eff, log)
+                                   (dx, dy), g_eff, log, stack_mode=stack_mode)
             lat = hdr.get('SITELAT', site_lat)
             lon = hdr.get('SITELONG', site_long)
             hjd = get_hjd(target['ra'], target['dec'], hdr, lat, lon)
@@ -324,7 +325,8 @@ def measure_frames(fits_files, target, ensemble, check=None,
     return frames, info
 
 
-def _neighbour_correct(mode, data, hdr, wcs, fpath, ens, refs, tm, cm, field, r_ap, fwhm, offset, g_eff, log):
+def _neighbour_correct(mode, data, hdr, wcs, fpath, ens, refs, tm, cm, field, r_ap, fwhm, offset, g_eff, log,
+                       stack_mode='average'):
     """v5.21: replace flux/err of target, reference and check stars of one frame by the neighbour-corrected
     values (keeps the aperture values as flux_ap0/err_ap0; 'nb_sub' = subtracted light, 'contam' = PSF)."""
     from python import neighbours as nb
@@ -335,7 +337,7 @@ def _neighbour_correct(mode, data, hdr, wcs, fpath, ens, refs, tm, cm, field, r_
     items.append(dict(cm, fixed=True) if cm else None)
     try:
         res, _info = nb.adjust(mode, data, wcs, items, list(range(len(names))), field or [], r_ap, fwhm,
-                               offset=offset, gain=g_eff, saturation=nb.saturation_level(data, hdr),
+                               offset=offset, gain=g_eff, saturation=nb.saturation_level(data, hdr, stack_mode),
                                key=(fpath, round(float(fwhm), 2)) if fwhm else None, log=log)
     except Exception as e:
         log(f"  - {os.path.basename(fpath)}: neighbour correction failed ({e}) - aperture values kept")
@@ -534,8 +536,8 @@ def combine(frames, groups, lc_mode='calibrated', ensemble=None, check=None,
     scaled up by the share the missing stars have in the complete ensemble (median over the frames
     with all stars), as in normal Light Curves (time_series _finalise). Before, the ratio jumped.
     """
-    from python.time_series import ut_date, ut_hms
-    ens = {s['name']: s for s in (ensemble or [])}
+    from python.time_series import ut_date, ut_hms, unique_star_names
+    ens = {s['name']: s for s in unique_star_names(ensemble)}     # v5.29: same unique names as in measure
 
     def _ok(fr, n):
         m = fr['refs'].get(n)

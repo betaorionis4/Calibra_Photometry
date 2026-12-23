@@ -163,6 +163,28 @@ def saturation_adu(header, stack_mode='average'):
         return 0.95 * n * 63000.0
 
 
+def unique_star_names(stars):
+    """v5.29: copies of the star dicts with unique 'name's. Results per comparison star are kept in
+    dicts keyed by name (saturation / clipping counts, ref_fluxes, ref_mags; in Faint target the
+    measurements themselves); two stars with the same label (e.g. two AAVSO comparison stars "120")
+    overwrote each other there. The second one becomes "120 (2)", the third "120 (3)"."""
+    out, seen = [], {}
+    for s in stars or []:
+        s = dict(s)
+        nm = str(s.get('name') if s.get('name') is not None else 'star')
+        k = seen.get(nm, 0) + 1
+        seen[nm] = k
+        if k > 1:
+            new = f"{nm} ({k})"
+            while new in seen:
+                k += 1
+                new = f"{nm} ({k})"
+            seen[new] = 1
+            s['name'] = new
+        out.append(s)
+    return out
+
+
 def _header_airmass(header):
     """v5.23: AIRMASS of the header as float, NaN if missing or not a number."""
     try:
@@ -404,7 +426,7 @@ def run_multi_target_photometry(fits_files, targets,
         # v5.28: copies - the positions below follow the centroids ('locked'); before, the caller's
         # dicts were changed, so a later fixed-position run (Combine) and the CSV '# star:' lines
         # used the frame-1 centroids instead of the chart positions
-        ens = [dict(s) for s in (t.get('ensemble') or [])]
+        ens = unique_star_names(t.get('ensemble'))       # v5.29: copies, unique names (C-R7)
         chk = dict(t['check']) if t.get('check') else None
         msg = None
         if mode == 'calibrated' and not ens:
@@ -666,7 +688,7 @@ def run_multi_target_photometry(fits_files, targets,
                 try:
                     out, _info = nb.adjust(nb_mode, data, wcs, items, list(range(len(ensemble_res))), field or [],
                                            curr_ap, median_fwhm, offset=off, gain=g_eff,
-                                           saturation=nb.saturation_level(data, hdr_for_hjd),
+                                           saturation=nb.saturation_level(data, hdr_for_hjd, stack_mode),
                                            key=(fpath, round(float(median_fwhm), 2)), log=print)
                 except Exception as e_:
                     print(f"  - {os.path.basename(fpath)}: neighbour correction failed ({e_}) - aperture values used")

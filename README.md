@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.29 — 2026-12-23  
+**Version:** 5.30 — 2026-12-23  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -25,6 +25,15 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Grating spectra**: slitless spectra (e.g. Star Analyser) in the FITS viewer - extraction, wavelength scale, line identification, deblending in crowded fields and spectral classification with the Pickles library.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.30 (2026-12-23)
+
+- Five open cases of the third code review fixed:
+  - **Neighbour correction:** without SATURATE in the header, the PSF fit uses the saturation limit from Settings (before, the brightest star's core was always masked).
+  - **Comparison stars with the same label** (e.g. two "120") no longer overwrite each other in Light Curves and Faint target.
+  - **Local catalogues near the celestial pole:** exact radius cut.
+  - **AAVSO Data:** your own curve is shifted against the AAVSO points of its own band only.
+  - **Local catalogue configuration:** read safely when two threads start at once.
 
 ## What's new in v5.29 (2026-12-23)
 

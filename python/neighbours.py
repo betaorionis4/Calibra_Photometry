@@ -161,7 +161,11 @@ def frame_epsf(data, fwhm, saturation, key=None, log=print, fast=None):
     return epsf, n
 
 
-def saturation_level(data, header=None):
+def saturation_level(data, header=None, stack_mode='average'):
+    """Pixel level from which PSF stars and fit pixels count as saturated: SATURATE / DATAMAX of the
+    header, else the saturation limit of the Pre-processing settings (x N for a summed stack).
+    v5.29 (C-R4): before, without header keys 0.95 x the frame's highest pixel was used, so the core of
+    the brightest star was always masked in the PSF fit even when it was not saturated."""
     for k in ('SATURATE', 'DATAMAX'):
         try:
             v = float(header.get(k)) if header is not None and header.get(k) is not None else None
@@ -169,7 +173,8 @@ def saturation_level(data, header=None):
             v = None
         if v and v > 0:
             return v
-    return 0.95 * float(np.nanmax(data))
+    from python.time_series import saturation_adu
+    return saturation_adu(header or {}, stack_mode) / 0.95
 
 
 def epsf_aperture_fraction(epsf, r_ap):

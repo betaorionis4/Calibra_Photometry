@@ -8,6 +8,7 @@ build(parent, root, vars_dict, hooks) with hooks:
   'resolve'(name) -> SkyCoord                - star name -> position (local GCVS list, SIMBAD, VSX)
 """
 import os
+import re
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
@@ -19,6 +20,23 @@ from python import paths
 
 _OBS_COLORS = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2', '#7f7f7f',
                '#bcbd22', '#17becf']
+
+
+def _own_band(path):
+    """v5.29: AAVSO band code of a Calibra light-curve CSV from its 'filter=' comment line ('' if none)."""
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            for _ in range(5):
+                line = f.readline()
+                if not line.startswith('#'):
+                    break
+                m = re.search(r'(?:^#|,)\s*filter=([^,]*)', line)
+                if m and m.group(1).strip():
+                    b = re.sub(r'(?i)mag$', '', m.group(1).strip()) or m.group(1).strip()   # 'Vmag' -> 'V'
+                    return ad.band_code(b)
+    except OSError:
+        pass
+    return ''
 
 
 def build(parent, root, vars_dict, hooks):
@@ -314,13 +332,15 @@ def build(parent, root, vars_dict, hooks):
                 lc = pam.read_light_curve(p)
                 t, y, e = pam.extract_series(lc, 'mag' if 'mag' in lc['columns'] else lc['value_col'], 'auto')
                 st['own'].append({'path': p, 'name': lc['name'], 't': t, 'y': y, 'e': e,
-                                  'time_col': lc['time_col'], 'value_col': lc['value_col']})
+                                  'time_col': lc['time_col'], 'value_col': lc['value_col'],
+                                  'band': _own_band(p)})
             except Exception as ex:
                 errs.append(f"{os.path.basename(p)}: {ex}")
         own_var.set(";".join(o['path'] for o in st['own']))
         own_lb.delete(0, tk.END)
         for o in st['own']:
-            own_lb.insert(tk.END, f"{o['name']}   ({o['t'].size} points, {o['time_col']}, {o['value_col']})")
+            own_lb.insert(tk.END, f"{o['name']}   ({o['t'].size} points, {o['time_col']}, {o['value_col']}"
+                                  + (f", band {o['band']}" if o.get('band') else "") + ")")
         if errs:
             messagebox.showwarning("AAVSO Data", "Not readable:\n" + "\n".join(errs))
         redraw()
@@ -414,8 +434,17 @@ def build(parent, root, vars_dict, hooks):
             if tt.size == 0:
                 continue
             shift = 0.0
-            if rows:
-                good = np.array([not r['upper'] for r in rows])
+            # v5.29 (D-R9): compared only with AAVSO points of the band of the own curve (from the
+            # 'filter=' line of the Calibra CSV); before, all selected bands were mixed (e.g. B against own V)
+            ob = o.get('band')
+            good = np.array([(not r['upper']) and (not ob or r['code'] == ob) for r in rows], bool)
+            sel_bands = {r['code'] for r in rows if not r['upper']}
+            if rows and not ob and len(sel_bands) > 1:
+                own_lines.append(f"{o['name']}: band of the own curve unknown and several bands selected - "
+                                 f"no shift computed (select one band).")
+            elif rows and not good.any():
+                own_lines.append(f"{o['name']}: no AAVSO point in band {ob} selected - no shift computed.")
+            elif rows:
                 # v5.23: a JD day starts at 12 UT, so floor(JD) keeps a European (or American) night
                 # together; floor(JD - 0.5) split every night at 0 UT
                 nights_own = np.floor(tt)
@@ -425,7 +454,8 @@ def build(parent, root, vars_dict, hooks):
                 if common.size:
                     d = [np.median(ma[nights_a == n]) - np.median(yy[nights_own == n]) for n in common]
                     shift = float(np.median(d))
-                    own_lines.append(f"{o['name']}: {common.size} night(s) also in the AAVSO selection - AAVSO "
+                    own_lines.append(f"{o['name']}: {common.size} night(s) also in the AAVSO selection"
+                                     + (f" (band {ob})" if ob else "") + " - AAVSO "
                                      f"median - own median = {shift:+.3f} mag"
                                      + (" (applied)" if own_shift_var.get() else ""))
                 else:

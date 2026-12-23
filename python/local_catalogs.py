@@ -38,9 +38,11 @@ import glob
 import gzip
 import io
 import json
+import math
 import os
 from python import paths
 import re
+import threading
 import time
 import numpy as np
 
@@ -99,13 +101,23 @@ _STATE = {'root': None, 'catalogs': {}, 'use_local': True, 'allow_online': True,
 # v4.46: catalogue used instead when the chosen one is not available locally for a field
 # (ATLAS-RefCat2 contains Gaia G/BP/RP and gives V/B from Pan-STARRS g/r)
 OFFLINE_SUBSTITUTE = 'ATLAS'
+_CONFIG_LOCK = threading.RLock()
 
 
 # ------------------------------------------------------------------ configuration
 def _load_config():
+    # v5.29 (D-K4): under a lock, and 'loaded' is set only after the file was read; before, a second
+    # thread could see 'loaded' while the configuration was still empty (no local catalogues)
     if _STATE['loaded']:
         return
-    _STATE['loaded'] = True
+    with _CONFIG_LOCK:
+        if _STATE['loaded']:
+            return
+        _load_config_locked()
+        _STATE['loaded'] = True
+
+
+def _load_config_locked():
     try:
         with open(paths.LOCAL_CATALOGS_FILE, encoding='utf-8') as f:
             cfg = json.load(f)
@@ -509,7 +521,10 @@ def _rows_from_file(path, header, delim, ra, dec, radius_deg, fixed_cols=None):
     if i_ra is None or i_dec is None:
         return []
     out = []
-    cosd = np.cos(np.radians(dec))
+    # v5.29 (D-R7): exact angular distance (haversine); the flat cos(dec of the centre) cut the circle
+    # wrongly near the celestial pole
+    cosd0 = math.cos(math.radians(dec))
+    hav_r = math.sin(math.radians(radius_deg) / 2.0) ** 2
     skip_header = header is not None
     scale = None
     # v4.45: RefCat2 tiles store RA/Dec in units of 1e-8 deg. The scale is taken from the
@@ -537,8 +552,9 @@ def _rows_from_file(path, header, delim, ra, dec, radius_deg, fixed_cols=None):
             r_ *= scale; d_ *= scale
             if abs(d_ - dec) > radius_deg:
                 continue
-            dr = ((r_ - ra + 180.0) % 360.0 - 180.0) * cosd
-            if dr * dr + (d_ - dec) ** 2 > radius_deg ** 2:
+            dr = math.radians((r_ - ra + 180.0) % 360.0 - 180.0)
+            if (math.sin(math.radians(d_ - dec) / 2.0) ** 2
+                    + cosd0 * math.cos(math.radians(d_)) * math.sin(dr / 2.0) ** 2) > hav_r:
                 continue
             row = dict(zip(cols, t))
             row['_ra'], row['_dec'] = r_, d_
@@ -1044,8 +1060,11 @@ def query(catalog_name, ra, dec, radius_arcmin, verbose=False):
             if e['n'] == 0:
                 continue
             if e['dec0'] - rdeg <= dec <= e['dec1'] + rdeg:
-                full_ra = (e['ra1'] - e['ra0']) > 180
-                cosd = max(np.cos(np.radians(dec)), 1e-3)
+                # v5.29 (D-R7): cos of the largest |dec| of the circle (the centre's underestimated the RA
+                # extent near the pole); a circle reaching within 1 deg of the pole needs all RA
+                dmax = abs(dec) + rdeg
+                full_ra = (e['ra1'] - e['ra0']) > 180 or dmax >= 89.0
+                cosd = max(np.cos(np.radians(min(dmax, 89.0))), 1e-3)
                 # v5.23: RA tested also shifted by +-360 deg (a file covering RA 0-1 deg for a field
                 # at 359.95 deg was not a candidate)
                 ras_ = (ra - 360.0, ra, ra + 360.0)

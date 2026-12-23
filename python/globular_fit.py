@@ -13,11 +13,13 @@ from the evolved stars:
    alpha-enhanced clusters) are shifted to the HB distance; with E(B-V) fixed the colour gives [M/H]
    (interpolated between the grid values), with [Fe/H] fixed it gives E(B-V); with both free the slope of the
    RGB (residual trend with magnitude) picks the metallicity - weaker, the two are nearly degenerate.
-   (Simultaneous reddening and metallicity from the RGB: Sarajedini 1994, AJ 107, 618 - v5.29, reference
-   to be checked against the paper.)
+   (The idea of Sarajedini 1994, AJ 107, 618: the "simultaneous reddening and metallicity" method, which
+   uses the RGB shape and position relative to the HB - there in V, V-I with empirical relations, here in
+   B-V against isochrones. Reference checked v5.29.)
 3. Age: only if the main-sequence turn-off (about 3.5 mag below the HB) is measured. 'Vertical method':
-   dV = V(TO) - V(HB) compared with the isochrones of the fitted metallicity (e.g. Buonanno et al. 1998,
-   A&A 333, 505 - v5.29, reference to be checked against the paper). Otherwise the turn-off
+   dV = V(TO) - V(HB) compared with the isochrones of the fitted metallicity. (Relative ages with the
+   vertical method and a variant of it: Buonanno, Corsi, Pulone, Fusi Pecci & Bellazzini 1998, A&A 333,
+   505, "On the relative ages of Galactic globular clusters". Reference checked v5.29.) Otherwise the turn-off
    magnitude expected for 12.6 Gyr is given, with the exposure needed to reach it.
 Only B-V with V as magnitude axis.
 """

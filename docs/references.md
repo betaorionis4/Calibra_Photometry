@@ -78,8 +78,8 @@ This page lists the methods, catalogues and formulas that Calibra uses, with the
 - Pecaut, M. J. & Mamajek, E. E. 2013, ApJS 208, 9 — dwarf colour sequence, spectral types (`cluster_cmd.py`, `spectral_class.py`).
 - Bressan, A. et al. 2012, MNRAS 427, 127 — PARSEC isochrones (`cluster_cmd.py`, `globular_fit.py`).
 - Chen, Y. et al. 2019, A&A 632, A105 — YBC bolometric corrections of the PARSEC tables (`cluster_cmd.py`).
-- Buonanno, R. et al. 1998, A&A 333, 505 — vertical method ΔV(TO−HB) for ages (`globular_fit.py`; to be checked against the paper).
-- Sarajedini, A. 1994, AJ 107, 618 — reddening and metallicity from the red-giant branch (`globular_fit.py`; to be checked against the paper).
+- Buonanno, R., Corsi, C. E., Pulone, L., Fusi Pecci, F. & Bellazzini, M. 1998, A&A 333, 505 — relative globular-cluster ages with the vertical method ΔV(TO−HB) and a variant of it (`globular_fit.py`).
+- Sarajedini, A. 1994, AJ 107, 618 — simultaneous reddening and metallicity from the red-giant branch (SRM method, V, V−I; `globular_fit.py` uses the idea in B−V with isochrones).
 - Salaris, M., Chieffi, A. & Straniero, O. 1993, ApJ 414, 580 — [M/H] from [Fe/H] and α enhancement (`globular_fit.py`).
 - Grating equation d sin θ = m λ, small-angle form (`spectra.py`).
 - Meeus, J., *Astronomical Algorithms*, 2nd ed. (1998); *The Astronomical Almanac* (U.S. Naval Observatory / HM Nautical Almanac Office), section C (low-precision Sun) — Sun, Moon, sidereal time, precession (`planner.py`).
