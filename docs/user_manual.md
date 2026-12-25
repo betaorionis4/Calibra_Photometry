@@ -1,6 +1,6 @@
 # Photometry with Calibra: Comprehensive User Manual
 
-*Calibra version 5.33.1 (2026-12-23) — developed by Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)*
+*Calibra version 5.34 (2026-12-23) — developed by Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)*
 
 Welcome to **Calibra**: an automated photometric analysis & calibration toolkit.
 
@@ -21,7 +21,7 @@ Make sure that the code uses the right filter. I use Johnson V and B filters, th
 | 5.0 – 5.9 | Repository layout; AAVSO Data tab; U, R, I and transformation coefficients from standard fields (Landolt, Stetson); combining frames; grating spectra; two-band transformation; Multiband Analysis |
 | 5.10 – 5.19 | Cluster CMD: open and globular clusters, PSF photometry, main-sequence fit and distance, isochrones and age, HB distance and metallicity ([handbook](CMD_handbook.html)); spectra in crowded fields and classification |
 | 5.20 – 5.22 | Light Curves auto-fill, neighbour subtraction / PSF photometry for blended targets, setup checks, master library chosen by date |
-| 5.23 – 5.33.1 | FITS viewer fix (5.33.1); times of minimum of eclipsing binaries (Kwee–van Woerden), extremum fit for any light curve, predicted minima/maxima in the planner (5.33); Vespera II / OSC: tricolour TG/TB/TR, Bayer pattern from the header (5.32); Period Analysis: given ephemeris and literature models (5.31); three code reviews: bug fixes, thread safety, speed, clean-up, duplicated code merged, references ([references.md](references.md)) |
+| 5.23 – 5.34 | Comparison stars checked over the whole run (5.34); FITS viewer fix (5.33.1); times of minimum of eclipsing binaries (Kwee–van Woerden), extremum fit for any light curve, predicted minima/maxima in the planner (5.33); Vespera II / OSC: tricolour TG/TB/TR, Bayer pattern from the header (5.32); Period Analysis: given ephemeris and literature models (5.31); three code reviews: bug fixes, thread safety, speed, clean-up, duplicated code merged, references ([references.md](references.md)) |
 
 Useful background information is provided by the AAVSO Guide to CCD/CMOS Photometry (available for free via aavso.org).
 
@@ -449,7 +449,7 @@ To evaluate the calibration quality, the pipeline automatically compares the int
 
 Since v5.22.2 the *Color Term* field of Light Curves follows the setup: it is set to the setup's coefficient of the light-curve band when a setup is chosen and when coefficients are saved, and before a run with *Apply Color Transformation* a pop-up asks if the field differs from the setup value (use the setup value, keep the field, or cancel).
 
-The stored coefficients are used by **Light Curves** (*Load Last Coeffs*: the coefficient of the light-curve band, *Apply Color Transformation* switched on; for **L** the comparison stars keep their V magnitudes and Tl_bv with the B−V colours of target and comparison stars puts the light curve on the **V** scale - AAVSO code remains CV) and by **Differential Photometry** (*Load Last Coefficients*: Tbv, Tb_bv, Tv_bv). In Light Curves the colour column of the comparison stars and the target colour follow the band (U−B for U, B−V for B/V/L, V−R for R, V−I for I); *Fetch* fills them in.
+The stored coefficients are used by **Light Curves** (*Load Last Coeffs*: the coefficient of the light-curve band, *Apply Color Transformation* switched on; for **L** the comparison stars keep their V magnitudes and Tl_bv with the B−V colours of target and comparison stars puts the light curve on the **V** scale - AAVSO code remains CV) and by **Differential Photometry** (*Load Last Coefficients*: Tbv, Tb_bv, Tv_bv). In Light Curves the colour column of the comparison stars and the target colour follow the band (U−B for U, B−V for B/V/L, V−R for R, V−I for I); *Fetch* fills them in. Since v5.34 Calibra remembers which target the assumed colour was set for (typed, fetched, or switched with the band). If a run with transformation starts with a colour that was set for another target, it asks first; this happens e.g. after *Use Selected in Light Curves Tab* (Field Variables), the Planner or Data Mining, which set a new target without a colour. When *Fetch* finds no catalogue colour within 10″, the status line now says that the colour was not changed.
 
 Example, MWT, SA 92 (10/30/60 s, combined, Landolt): Tl_bv = +0.048 ± 0.013 (25 stars, rms 0.022), Tbv = 1.057 ± 0.023; Tv_bv = +0.07 ± 0.03 and Tb_bv = +0.04 ± 0.03 are poorly determined (only ~25 standards, B−V 0.3 … 1.4); U not determined (U too faint in these exposures). NGC 7790 (Stetson: 444 standards, 166 with U) gives more stars and a wider colour range.
 
@@ -511,7 +511,19 @@ where:
 
 When only a single comparison star is used ($N=1$), a floor value of $\sigma_{\overline{ZP}} = 0.01$ mag is applied to prevent unrealistically small error bars that would hide the inherent uncertainty of using a single calibrator.
 
-*(v5.23, calibrated mode and faint target: the ensemble zero point is a weighted mean with weights $1/(\sigma_i^2 + 0.01^2)$; from three comparison stars on, stars more than 3σ (robust, from the median absolute deviation) from the median are left out for that frame. Its error is the larger of $\sqrt{1/\sum w_i}$ and the scatter/$\sqrt{N}$. Comparison stars whose peak reaches 95 % of the saturation level (header `SATURATE`/`DATAMAX`, else the instrument setup) are left out of that frame's ensemble; the run log counts both.)*
+*(v5.23, calibrated mode and faint target: the ensemble zero point is a weighted mean with weights $1/(\sigma_i^2 + 0.01^2)$; from three comparison stars on, stars more than 3σ (robust, from the median absolute deviation) from the median are left out for that frame. Its error is the larger of $\sqrt{1/\sum w_i}$ and the scatter/$\sqrt{N}$. Comparison stars whose peak reaches 95 % of the saturation level (header `SATURATE`/`DATAMAX`, else the instrument setup) are left out of that frame's ensemble; the run log counts both. Since v5.34 an instrument setup can carry a measured limit, *Linear up to (ADU, measured)* in the setup editor; then that peak is the limit, without the 95 %. The run log and the light-curve CSV say which limit was used. ED102 1×1 gain 0: 63 000 ADU, measured on AE UMa. For the MWT no single value exists: the saturation level of the calibrated frames changes from night to night (e.g. about 33 000–36 500 ADU on 2026-11-27/28, 64 000–70 000 on other nights). For setups without a measured limit Calibra therefore looks for flat-topped (saturated) stars in the frames of the run; when the lowest of them × 0.95 lies below the setting, comparison stars from that peak on are left out (Light Curves and faint target).)*
+
+**Comparison stars checked over the whole run (v5.34).** With *Check comparison stars over the whole run* (below the comparison-star rows, on by default), calibrated mode and three or more comparison stars, the frame-by-frame clipping above is replaced by a check over all frames (`python/ensemble_check.py`). The frame-by-frame clipping left a star whose catalogue value is off in some frames and kept it in others, so the zero point jumped from frame to frame. Example: AE UMa, 177 V frames of 2026-04-11/13. The AAVSO sequence stars 566–569 were measured 0.10–0.15 mag brighter than their sequence values (and agree with ATLAS). They were left out in 91–108 frames and kept in the rest, which moved the zero point by 0.007 mag rms.
+- For every comparison star, Calibra computes its offset (measured − catalogue) in every frame against the zero point of the *other* stars, and averages it over the run, with an error.
+- The offset is tested against its error and the catalogue errors: $t = |o| / \sqrt{\sigma_o^2 + \sigma_{cat}^2 + \sigma_{cat,rest}^2}$.
+  - The catalogue errors are those of the AAVSO sequence in the light-curve band (cache `aavso_sequences`).
+  - If no catalogue error is known, 0.02 mag is assumed (the median V error of the AE UMa sequence) and marked with `*`.
+- The star with the largest $t > 3$ is left out **for the whole run**, then everything is computed again. This repeats until all remaining stars pass. With two stars left that disagree, both are kept and a warning is printed: two stars cannot tell which one is off.
+- Single-frame outliers (cosmic ray, bad column, satellite): every kept star gives an estimate of the frame's zero point (its value plus its run offset). A star more than 4 times its robust scatter from the median of these estimates is left out in that frame only.
+- The zero point of each frame is the weighted mean of the kept stars; the target, check star and comparison-star magnitudes and the errors follow it.
+- The table (n, offset ± error, scatter, catalogue error, t, kept / excluded) is printed in the run log, shown at the top of the *Analysis Summary* and written into the light-curve CSV as `#` lines.
+- Saturated comparison stars are still left out frame by frame (as before).
+- Switched off: frame-by-frame clipping as in v5.23.
 
 ### 6.4 Advanced Plot Customization
 The Light Curve module provides highly interactive visualization tools:
@@ -914,7 +926,7 @@ A separate, detailed **[Cluster CMD handbook](CMD_handbook.html)** explains the 
   - M 2, ring 2.5–10′: stars with σ(B−V) < 0.2: 521 (bands separately) → 747 (joint list, 4 σ) → 770 (with 3 σ confirmation).
 - **Saturated measurements are never used.** A star saturated in the long frames keeps its value from the short ones. A star saturated in every frame is left out, and the log says how many.
 - Measurements with a peak above 80 % of the saturation level (where non-linearity starts) are used only when a star has no other measurement. Such stars are flagged *saturated* in the table, and the cut *without saturated* removes them.
-- The saturation level is *Saturation limit* in Settings, or the `SATURATE`/`DATAMAX` header keyword if it is lower. Calibrated (flat-fielded) frames saturate below the camera's 16-bit limit. The MWT frames, for example, clip at about 35,000–40,000 ADU after calibration, so set the limit accordingly.
+- The saturation level is *Saturation limit* in Settings, or the `SATURATE`/`DATAMAX` header keyword if it is lower. Calibrated (flat-fielded) frames saturate below the camera's 16-bit limit. The MWT frames, for example, clip at about 33,000–36,500 ADU after calibration on some nights (2026-11-27/28) and at 64,000–70,000 on others; set the limit for the night you analyse.
 
 **2. Area and photometry.**
 - **Centre and radius.** *Find cluster* takes the centre and r50 from Hunt & Reffert (2023) via VizieR, cached in `output/cluster_members`, and sets the radius to 2 × r50. If the cluster is not listed there, the name resolver gives the position. You can also type RA/Dec or press *Use image centre*. Since v5.16, Messier numbers and common names are translated to the catalogue names (M 37 → NGC 2099, M 45 / Pleiades → Melotte 22, Praesepe → NGC 2632, h/χ Per → NGC 869/884, all Messier open and globular clusters).

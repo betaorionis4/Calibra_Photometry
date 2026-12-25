@@ -161,7 +161,7 @@ def frame_epsf(data, fwhm, saturation, key=None, log=print, fast=None):
     return epsf, n
 
 
-def saturation_level(data, header=None, stack_mode='average'):
+def saturation_level(data, header=None, stack_mode='average', flat_tops=None):
     """Pixel level from which PSF stars and fit pixels count as saturated: SATURATE / DATAMAX of the
     header, else the saturation limit of the Pre-processing settings (x N for a summed stack).
     v5.29 (C-R4): before, without header keys 0.95 x the frame's highest pixel was used, so the core of
@@ -173,8 +173,24 @@ def saturation_level(data, header=None, stack_mode='average'):
             v = None
         if v and v > 0:
             return v
-    from python.time_series import saturation_adu
-    return saturation_adu(header or {}, stack_mode) / 0.95
+    # v5.34: a measured linearity limit of the instrument setup is used as it is (the 0.95 margin of the
+    # unmeasured case is taken off again to get the saturation level itself)
+    from python.time_series import saturation_rule
+    v, _txt, measured = saturation_rule(header or {}, stack_mode)
+    v = v if measured else v / 0.95
+    # v5.34: without a measured limit, flat-topped (saturated) stars of the frame give the level itself
+    # (python/saturation_level.py; e.g. MWT frames calibrated by MaxIm saturate at 33 000-37 000 ADU on some
+    # nights). flat_tops: their peaks, if the caller has them already; else they are found here.
+    if not measured:
+        if flat_tops is None and data is not None:
+            from python.saturation_level import frame_plateaus
+            try:
+                flat_tops = [p_ for p_, _x, _y in frame_plateaus(data)]
+            except Exception:
+                flat_tops = []
+        if flat_tops:
+            v = min(v, min(flat_tops))
+    return v
 
 
 def epsf_aperture_fraction(epsf, r_ap):

@@ -4,6 +4,35 @@ All notable code changes are listed here, newest first. Earlier history (v3.0–
 
 ---
 
+## [5.34] — 2026-12-23 — Comparison stars checked over the whole run
+
+Changed files: `python/ensemble_check.py` (new), `python/saturation_level.py` (new), `python/instruments.py`, `python/neighbours.py`, `python/time_series.py`, `python/faint_target.py`, `gui.py`, `python/version.py`, `tests/test_v534.py` (new), `docs/user_manual.md` (section 6.3), `docs/references.md`, `README.md`.
+
+- **Run-level comparison-star check** (Light Curves, calibrated mode, 3 or more comparison stars; option *Check comparison stars over the whole run*, on by default). Since 5.23, stars more than 3σ from the median were clipped frame by frame. A star whose catalogue value is off was therefore left out in some frames and kept in others, so the zero point jumped.
+  - Example: AE UMa, 2026-04-11/13. AAVSO sequence stars 000-BJS-566 to 569 were measured 0.10–0.15 mag brighter than their sequence values (consistent with ATLAS refcat2). They were left out in 91–108 of 177 frames, which moved the zero point by 0.007 mag rms.
+  - `ensemble_check.check_run`: each star's offset (measured − catalogue) against the zero point of the other stars, averaged over the run with an error. It is tested with t = |o| / √(σ_o² + σ_cat² + σ_cat,rest²); the catalogue errors are those of the AAVSO sequence in the band (0.02 mag assumed and marked when not known).
+  - The worst star with t > 3 is left out for the whole run, then everything is computed again. With two stars left that disagree, both are kept with a warning.
+  - Single-frame outliers: a star more than 4 robust σ from the median zero-point estimate of the frame is left out in that frame only.
+  - New zero points in every frame; target, check and comparison magnitudes and the errors follow.
+  - Also for faint-target runs (`faint_target.combine`).
+- Report table (n, offset ± error, scatter, catalogue error, t, kept/excluded): run log, top of the *Analysis Summary*, and `#` lines of the light-curve CSV.
+- The AAVSO notes (`Ensemble of n- …`, also Field Variables), the stars-used record for autofill and the `# catalogue scale` line now use only the stars that calibrate the points. Before, they listed all selected stars.
+- Result on AE UMa (same 177 frames, 5.33 → 5.34): scatter of the check star 000-BJS-565 0.0169 → 0.0153 (04-11) and 0.0161 → 0.0142 mag (04-12); 0.0329 unchanged on 04-13. Median error of the target 0.0096 → 0.0089 mag.
+- **Target colour belongs to the target:** Calibra remembers which target the assumed colour was set for (session key `ts_target_bv_for`). A light-curve run with transformation asks first when the colour was set for another target. Before, *Use Selected in Light Curves Tab* (Field Variables), the Planner and Data Mining set a new target and silently kept the previous target's colour. A *Fetch* without a catalogue colour within 10″ now says in the status line that the colour was not changed.
+  - Found on AE UMa: B−V 0.101 of a field variable instead of 0.255. With the coefficient −0.0139 that shifts every point by +0.002 mag.
+- **Saturation limit of comparison stars per instrument setup:** new setup field *Linear up to (ADU, measured)* with its source (setup editor). When set, comparison stars count as saturated from that peak (calibrated frame), without the 95 % margin; else as before 95 % of header `SATURATE`/`DATAMAX` or of *Saturation limit*. The rule used is printed once per run and written as a `#` line of the light-curve CSV (`time_series.saturation_rule`, `instruments.comparison_limit`; also used by the neighbour subtraction).
+  - ED102 1×1 gain 0: 63 000 ADU, measured on AE UMa (177 V frames, 14 stars): no flux deficit up to the 65 535 clip (raw peak 50–65k: +0.0000 ± 0.0012 mag, n = 46); clipped stars read 0.034 mag (median) too faint, and none of them has a calibrated peak below 63 000. Before, the cut was 59 850 and removed 46 values, 11 of them good; now 41, 6 good.
+  - ED102 1×1 gain 100 and 2×2: 63 000 by user decision (not measured at that gain/binning).
+  - MWT: not set. The saturation level of the MaxIm-calibrated frames depends on the night (4×4: 32 900–36 500 ADU on 2026-11-27/28, 63 800–69 700 on other nights) with identical headers, so no single value can be given. Below it no flux deficit was found (±0.02–0.03 mag).
+- **Saturation level found from the frames** (setups without a measured limit): `saturation_level.frame_plateaus` finds flat-topped (saturated) stars in every frame - at least 5 connected pixels within 1 % of the maximum, at most 8× as many above half maximum (a smooth unsaturated profile has ~69×), maximum ≥ 5× sky and not on the flank of a brighter star. The lowest flat top of the run × 0.95 becomes the comparison-star limit when it is below the setting; the stars above it are left out and the zero points recomputed (also in faint-target runs and for the PSF/neighbour masks). Run log and CSV give the limit and how it was found.
+  - Tested on all 1476 local MWT frames and 677 ED102 frames: every flat top found lies at a saturation level, none on unsaturated stars, cluster cores or galaxies.
+  - TW Cep V 2026-11-27 (4 frames) with two saturated 7–8 mag stars in the ensemble: limit 31 375 ADU (0.95 × 33 026), both stars left out in every frame. Before, the 3σ clip caught them in 3 of 4 frames, and the fourth frame was 0.011 mag off.
+  - See `Calibra_dev/verification/2026-12-23_linearity_MWT`.
+- Fix (same version): on a repeat run in the same session the saturation limit came from the cached header, which lacks the keys that identify the instrument setup - the ED102 limit would have fallen back to 59 850. The rule (and the flat tops) are now stored with the frame.
+- Tests: `tests/test_v534.py` (11). GUI drives: AE UMa 04-11 (75 frames; report, CSV, AAVSO notes) and the colour question (10 frames; No = no run, Yes = run).
+
+---
+
 ## [5.33.1] — 2026-12-23 — FITS viewer opens again
 
 Changed files: `python/gui_utils.py`, `python/version.py`, `tests/test_v5331.py` (new), `docs/period_analysis_guide.md` (section 7.6), `docs/user_manual.md`, `README.md`.

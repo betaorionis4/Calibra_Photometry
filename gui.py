@@ -5325,6 +5325,11 @@ def run_config_gui(pipeline_callback=None):
     ts_ref_add_btn.pack(side=tk.LEFT, padx=(30, 4))
     ts_ref_count_lbl = tk.Label(ts_ref_footer, text="", fg="#555", font=("Arial", 8))
     ts_ref_count_lbl.pack(side=tk.LEFT, padx=4)
+    # v5.34: run-level comparison-star check (python/ensemble_check.py)
+    ts_comp_check_var = tk.BooleanVar(value=True)
+    vars_dict["ts_comp_check"] = (ts_comp_check_var, bool)
+    _cc_cb = ttk.Checkbutton(ts_ref_footer, text="Check comparison stars over the whole run", variable=ts_comp_check_var)
+    _cc_cb.pack(side=tk.LEFT, padx=(20, 4))
     ts_ref_count_var.trace_add("write", ts_ref_layout)
     ts_ref_layout()
 
@@ -5492,7 +5497,12 @@ def run_config_gui(pipeline_callback=None):
                 ts_target_bv_var.set(round(bv, 3))
                 bv_str = f", {COLOUR_NAME.get(band.upper(), 'B-V')}: {bv:.3f}"
             ts_target_coord_display_var.set(f"({ra_hms}, {dec_dms}){bv_str}")
-            ts_status_var.set(f"Target {name} resolved.")
+            if np.isfinite(bv):
+                ts_status_var.set(f"Target {name} resolved.")
+            else:                                          # v5.34: say that the colour was not changed
+                ts_status_var.set(f"Target {name} resolved - no catalogue colour within 10\" - the assumed colour "
+                                  f"{float(ts_target_bv_var.get()):.3f} (set for '{ts_target_bv_for_var.get()}') was "
+                                  f"NOT changed; check it.")
 
         def _failed(e):
             if gen == _fetch_gen['n']:
@@ -6213,6 +6223,18 @@ def run_config_gui(pipeline_callback=None):
     ts_target_colour_lbl.grid(row=2, column=0, sticky=tk.W, padx=10, pady=2)
     ts_target_bv_var = tk.DoubleVar(value=0.5)
     vars_dict["ts_target_bv"] = (ts_target_bv_var, float)
+    # v5.34: the target for which the assumed colour was set (typed, resolved from the catalogue,
+    # switched with the band). Several ways of setting a new target (Field Variables, Planner, Data
+    # Mining -> Light Curves; a name without catalogue match) left the previous target's colour in
+    # the field without notice; a light-curve run with transformation now asks (on_run_ts).
+    ts_target_bv_for_var = tk.StringVar(value="")
+    vars_dict["ts_target_bv_for"] = (ts_target_bv_for_var, str)
+    def _ts_bv_written(*_a):
+        try:
+            ts_target_bv_for_var.set(ts_target_name_var.get().strip())
+        except tk.TclError:
+            pass
+    ts_target_bv_var.trace_add("write", _ts_bv_written)
     ttk.Entry(lf_ts_target, textvariable=ts_target_bv_var, width=8).grid(row=2, column=1, sticky=tk.W, padx=2)
 
     # Coefficients
@@ -6406,7 +6428,8 @@ def run_config_gui(pipeline_callback=None):
         state['params']['snr_limit'] = snr_limit if snr_limit is not None else _faint_params()['snr_limit']
         a = state['args']
         results = combine(state['frames'], groups, a['lc_mode'], a['ensemble'], a['check'], a['target_bv'],
-                          a['coeff_term'], a['flux_per_second'], state['params']['snr_limit'])
+                          a['coeff_term'], a['flux_per_second'], state['params']['snr_limit'],
+                          comp_check=(a.get('meta') or {}).get('comp_check_on', True))      # v5.34
         state['groups'] = [list(g) for g in groups]
         ctx = {'state': state, 'summary': _faint_summary(state, groups)}
         return results, ctx
@@ -6535,7 +6558,7 @@ def run_config_gui(pipeline_callback=None):
                 frs = [st['forced'][i] for i in idx if i in st['forced']]
                 if frs:
                     r = combine(frs, [list(range(len(frs)))], lc_mode, a['ensemble'], a['check'], a['target_bv'],
-                                a['coeff_term'], a['flux_per_second'], snr_lim)[0]
+                                a['coeff_term'], a['flux_per_second'], snr_lim, comp_check=False)[0]   # one group: no run
                     r['combined'] = 'fixed position'
                     results.append(r); n_fix += 1
                     continue
@@ -6661,7 +6684,8 @@ def run_config_gui(pipeline_callback=None):
                 'coeff': float(ts_coeff_var.get()) if do_tr_ else 0.0,
                 'chart': ts_chart_var.get(), 'obs': ts_obs_var.get(), 'catalog': cat_,
                 # v5.29: Settings > Observer Name (had no effect) - written to the CSV header line
-                'observer': str(vars_dict['observer_name'][0].get()).replace(',', ' ').strip()}
+                'observer': str(vars_dict['observer_name'][0].get()).replace(',', ' ').strip(),
+                'comp_check_on': bool(ts_comp_check_var.get())}          # v5.34
 
     def ts_publish(results, lc_mode, resolved_ensemble, check_star_data, faint=None, meta=None):
         """v4.44: write CSV / AAVSO report / plot and fill table + summary for a finished light curve
@@ -6669,6 +6693,19 @@ def run_config_gui(pipeline_callback=None):
         v5.28: meta = the run's labels (_ts_meta_now at the start of the run); the GUI only as fallback."""
         from python.time_series import save_aavso_report, plot_light_curve
         meta = meta or _ts_meta_now()
+        if lc_mode == "calibrated" and 'comp_check' not in meta:
+            # v5.34: report of the run-level comparison-star check of THIS run (kept in meta, so a
+            # later rewrite of the files - Toggle SUSPECT / OK - writes the same report)
+            try:
+                from python.time_series import LAST_COMP_CHECK
+                from python.ensemble_check import report_lines
+                rep_ = LAST_COMP_CHECK.get('Target')
+                meta['comp_check'] = report_lines(rep_, str(meta.get('filter', ''))) if rep_ else []
+                meta['comp_excluded'] = list(rep_['excluded']) if rep_ else []
+                from python.time_series import LAST_SAT_RULES
+                meta['sat_rules'] = list(LAST_SAT_RULES.get('Target') or [])
+            except Exception as e_:
+                print(f"Light Curves: comparison-star report not available ({e_})")
         # v5.28: what is needed to write the files again (Toggle SUSPECT / OK)
         vars_dict["ts_last_publish"] = {'lc_mode': lc_mode, 'ensemble': resolved_ensemble, 'check': check_star_data,
                                         'faint': faint, 'meta': meta, 'outdir': ts_out_dir['dir']}
@@ -6712,7 +6749,7 @@ def run_config_gui(pipeline_callback=None):
             from python.filters import photometric_band as _pb_
             band_ = _pb_(band_)                                     # v5.32: TG -> V ...
             recs_ = comparison_star_records(resolved_ensemble, check_star_data, cat_name_, 'V' if band_ == 'L' else band_)
-            off_, n_off_ = catalogue_offset(recs_)
+            off_, n_off_ = catalogue_offset(recs_, exclude=meta.get('comp_excluded') or ())   # v5.34: kept stars
             vars_dict['ts_cat_used'] = {str(r_.get('cat_source', '')) for r_ in recs_ if r_.get('cat_source')}   # v5.22.2
             if lc_mode == "calibrated" and n_off_:
                 for r_ in results:
@@ -6732,7 +6769,11 @@ def run_config_gui(pipeline_callback=None):
             code_ = str(meta['filter']).strip().upper()        # the run's filter code, not the current GUI value
             if code_ and code_ != band_:
                 meta_['filter_code'] = code_        # v5.32: e.g. TG (AAVSO tricolour) calibrated as V
-            header_lines = lc_header_lines(meta_, recs_)
+            header_lines = lc_header_lines(meta_, recs_, exclude=meta.get('comp_excluded') or ())
+            for l_ in (meta.get('comp_check') or []):         # v5.34: run-level comparison-star check
+                header_lines.append("# " + l_)
+            for l_ in (meta.get('sat_rules') or []):          # v5.34: saturation limit of the comparison stars
+                header_lines.append("# comparison stars saturated from a peak of " + l_)
             try:                                              # v5.22: masters used
                 from python import master_frames as _mf3
                 cal_d_ = _mf3.describe(meta.get('cal_files', vars_dict.get('ts_cal_files')) or [], max_files=60)
@@ -6756,6 +6797,8 @@ def run_config_gui(pipeline_callback=None):
 
         check_stats = ""
         if lc_mode == "calibrated":
+            if meta.get('comp_check'):                        # v5.34: run-level comparison-star check
+                check_stats += "\n".join(meta['comp_check']) + "\n\n"
             # AAVSO Metadata
             comp_name = "ENSEMBLE" if len(resolved_ensemble) > 1 else resolved_ensemble[0]['name']
             comp_mag = "na" if len(resolved_ensemble) > 1 else resolved_ensemble[0]['mag_std']
@@ -6779,8 +6822,10 @@ def run_config_gui(pipeline_callback=None):
                 report_comments += " | Transformed to Johnson-Cousins"
 
             # Construct observation notes (Ensemble details)
-            ens_names = " ".join([s['name'] for s in resolved_ensemble])
-            report_notes = f"Ensemble of {len(resolved_ensemble)}- {ens_names}"
+            # v5.34: only the stars that calibrate the points (not those left out by the run-level check)
+            _ens_used = [s['name'] for s in resolved_ensemble if s['name'] not in (meta.get('comp_excluded') or ())]
+            ens_names = " ".join(_ens_used)
+            report_notes = f"Ensemble of {len(_ens_used)}- {ens_names}"
             # v5.21.1: the forced-photometry note only for points measured at a fixed position - a faint-target
             # run (all points), or the fixed-position groups of a combined normal run (not its averaged groups)
             forced_note_ = " | forced photometry at fixed position; fluxes of the frames of a point summed (see n_frames in CSV)"
@@ -6801,7 +6846,8 @@ def run_config_gui(pipeline_callback=None):
             try:                                         # v5.20.1: own record of the stars used
                 from python import lc_autofill as _la
                 _la.record_use(os.path.join(paths.CACHE_DIR, "lc_star_history.json"), meta['target'],
-                               meta['filter'], [s_['name'] for s_ in resolved_ensemble],
+                               meta['filter'], [s_['name'] for s_ in resolved_ensemble
+                                                if s_['name'] not in (meta.get('comp_excluded') or ())],   # v5.34
                                check_star_data['name'] if check_star_data else '', os.path.abspath(out_aavso))
             except Exception as e_:
                 print(f"Light Curves: stars used not recorded ({e_})")
@@ -7024,10 +7070,39 @@ def run_config_gui(pipeline_callback=None):
                         ts_coeff_var.set(round(val_, 4))
             except Exception as e_:
                 print(f"Coefficient check skipped: {e_}")
+            # v5.34: the assumed target colour must belong to this target
+            try:
+                from python.local_catalogs import name_key as _nk34
+                _tn34, _for34 = ts_target_name_var.get().strip(), ts_target_bv_for_var.get().strip()
+                if _tn34 and _for34 and _nk34(_tn34) != _nk34(_for34):
+                    if not messagebox.askyesno(
+                            "Target colour",
+                            f"The assumed target colour ({float(ts_target_bv_var.get()):.3f}) was set for "
+                            f"'{_for34}', not for '{_tn34}'.\n\nWith transformation it enters every point "
+                            f"(Color Term x colour).\n\nYes: run with this colour (it is right for {_tn34})\n"
+                            f"No: do not run (enter the colour or press Fetch for the target)"):
+                        return
+                    ts_target_bv_for_var.set(_tn34)
+            except Exception as e_:
+                print(f"Target colour check skipped: {e_}")
 
         # Collect Ensemble & Check Star
         ensemble_data = []
         check_star_data = None
+        # v5.34: catalogue errors of the AAVSO sequence stars in the light-curve band (for the
+        # run-level comparison-star check); {} if no stored sequence
+        _seq_err_ = {}
+        try:
+            from python.filters import photometric_band as _pb34
+            _b34 = _pb34(ts_band()).upper()
+            _b34 = 'V' if _b34 in ('L', '') else _b34
+            for _st34 in (stored_aavso_sequence(ts_target_name_var.get().strip()) or []):
+                _v34 = _st34.get(f'{_b34}_err')
+                if _v34 is not None and np.isfinite(float(_v34)) and float(_v34) > 0:
+                    for _k34 in {_st34.get('auid'), _st34.get('name')} - {None, ''}:
+                        _seq_err_[str(_k34)] = float(_v34)
+        except Exception as e_:
+            print(f"Light Curves: catalogue errors of the sequence not read ({e_})")
         cs_idx = ts_check_star_idx_var.get()
         
         for i in range(ts_ref_count()):            # v5.1: rows shown (up to 20)
@@ -7044,6 +7119,9 @@ def run_config_gui(pipeline_callback=None):
                     'has_manual': vars_dict[f"ts_ref_{i}_has_manual"][0].get(),
                     'src': _src_of_row(i),          # v5.6.1: source of mag (AAVSO, Cat, ...)
                 }
+                _e = _seq_err_.get(s_dict['name'])     # v5.34: catalogue error (AAVSO sequence)
+                if _e:
+                    s_dict['mag_std_err'] = _e
                 if i == cs_idx:
                     check_star_data = s_dict
                 if vars_dict[f"ts_ref_{i}_use"][0].get():
@@ -7107,6 +7185,7 @@ def run_config_gui(pipeline_callback=None):
             annulus_inner_gap=float(vars_dict["annulus_inner_gap"][0].get()),
             annulus_width=float(vars_dict["annulus_width"][0].get()),
             print_psf_fitting=bool(vars_dict.get("print_psf_fitting", [None, None])[0].get()) if "print_psf_fitting" in vars_dict else False,
+            comp_check=bool(ts_comp_check_var.get()),          # v5.34
         )
         _ts_faint_on = bool(ts_faint_var.get())
         _ts_meta = _ts_meta_now()                        # v5.28: labels of this run (filter, target, TRANS, ...)
@@ -9392,7 +9471,10 @@ def run_config_gui(pipeline_callback=None):
                     # v5.29: the shared target dicts are changed in the main thread (done), not here
                     fv_pending.append((t, {'stats': st, 'csv': csv_, 'plot': plot_}))
                     if write_aavso and mode == "calibrated":
-                        ens = tg['ensemble']
+                        # v5.34: the stars that calibrate the points (run-level check may leave some out)
+                        from python.time_series import LAST_COMP_CHECK as _lcc
+                        _exc = set((_lcc.get(t['name']) or {}).get('excluded') or ())
+                        ens = [s_ for s_ in tg['ensemble'] if s_['name'] not in _exc] or tg['ensemble']
                         save_aavso_report(res, os.path.join(outdir, f"aavso_{safe}.txt"), t['name'], aavso_band(filt), obs_code,
                                           comp_name="ENSEMBLE" if len(ens) > 1 else ens[0]['name'],
                                           comp_mag="na" if len(ens) > 1 else ens[0]['mag_std'],
@@ -11818,7 +11900,10 @@ def run_config_gui(pipeline_callback=None):
                 ("Camera:", "instrument.camera", 'str'), ("Pixel size (um):", "instrument.pixel_um", 'num'),
                 ("Sensor width (px):", "instrument.sensor_x", 'num'), ("Sensor height (px):", "instrument.sensor_y", 'num'),
                 ("Binning:", "instrument.binning", 'num'), ("Colour camera (OSC):", "instrument.osc", 'bool'),
-                ("Capture gain:", "instrument.gain", 'num'), ("Capture offset:", "instrument.offset", 'num'))):
+                ("Capture gain:", "instrument.gain", 'num'), ("Capture offset:", "instrument.offset", 'num'),
+                # v5.34: measured linearity limit -> saturation cut of comparison stars (time_series.saturation_rule)
+                ("Linear up to (ADU, measured):", "instrument.linear_limit_adu", 'num'),
+                ("Source of that value:", "instrument.linear_limit_source", 'str'))):
             row(g1, r, lab, key, kind=kind)
         g2 = tk.LabelFrame(right, text="Site"); g2.grid(row=0, column=1, sticky="nsew", padx=4, pady=4)
         for r, (lab, key, kind) in enumerate((

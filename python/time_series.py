@@ -138,18 +138,24 @@ def frame_start_time(header):
         return None
 
 
-def saturation_adu(header, stack_mode='average'):
-    """v5.23: pixel level from which a star counts as saturated: SATURATE / DATAMAX of the header,
-    else 95 % of the saturation limit of the Pre-processing settings (default 63000 ADU). Data that
-    never reach it (e.g. normalised stacks) are never flagged.
+def saturation_rule(header, stack_mode='average'):
+    """v5.34: (level, text, measured) - pixel level from which a comparison star counts as saturated, and how
+    it was obtained:
+    1. the measured linearity limit of the instrument setup that fits the frame
+       (instruments.comparison_limit; e.g. ED102 / ASI2600MM gain 0: 63000, measured 2026-12-23 from
+       AE UMa star fluxes, linear up to 65000 ADU) - used as it is, at most SATURATE / DATAMAX;
+    2. otherwise (setup not measured) as since 5.23: 95 % of SATURATE / DATAMAX of the header, else
+       of the saturation limit of the Pre-processing settings (default 63000 ADU).
+    Data that never reach it (e.g. normalised stacks) are never flagged.
     v5.28: a SUMMED stack of N frames (stack_mode 'sum', N from the stack keywords) without
-    SATURATE / DATAMAX gets N x the single-frame limit; before, every bright star of such a stack
-    counted as saturated."""
+    SATURATE / DATAMAX gets N x the single-frame limit."""
+    hdr = None
     for k in ('SATURATE', 'DATAMAX'):
         try:
             v = float((header or {}).get(k))
             if v > 0:
-                return 0.95 * v
+                hdr = (v, k)
+                break
         except (TypeError, ValueError):
             pass
     n = 1
@@ -157,10 +163,33 @@ def saturation_adu(header, stack_mode='average'):
         from python.noise import stack_count
         n = stack_count(header)
     try:
-        from python.master_frames import get_config
-        return 0.95 * n * float(get_config().get('sat_limit') or 63000.0)
+        from python.instruments import comparison_limit
+        lim, setup, src = comparison_limit(header)
     except Exception:
-        return 0.95 * n * 63000.0
+        lim, setup, src = None, None, ''
+    if lim:
+        v = lim * (n if hdr is None else 1)
+        txt = f"{v:.0f} ADU - measured linearity limit of instrument setup '{setup}'" + (f" ({src})" if src else '')
+        if hdr is not None and hdr[0] < v:
+            v = hdr[0]
+            txt = f"{v:.0f} ADU - header {hdr[1]} (below the measured limit {lim:.0f} of setup '{setup}')"
+        return v, txt, True
+    if hdr is not None:
+        return 0.95 * hdr[0], (f"{0.95 * hdr[0]:.0f} ADU = 0.95 x header {hdr[1]} (no measured linearity limit in "
+                               f"the instrument setup{' ' + repr(setup) if setup else ''})"), False
+    try:
+        from python.master_frames import get_config
+        base = float(get_config().get('sat_limit') or 63000.0)
+    except Exception:
+        base = 63000.0
+    v = 0.95 * n * base
+    return v, (f"{v:.0f} ADU = 0.95 x {n} x saturation limit {base:.0f} of the Pre-processing settings (no measured "
+               f"linearity limit in the instrument setup{' ' + repr(setup) if setup else ''})"), False
+
+
+def saturation_adu(header, stack_mode='average'):
+    """Pixel level from which a comparison star counts as saturated (see saturation_rule)."""
+    return saturation_rule(header, stack_mode)[0]
 
 
 def unique_star_names(stars):
@@ -367,7 +396,7 @@ def run_time_series_photometry(fits_files, target_ra, target_dec,
                                centroid_initial_radius=15.0, centroid_tracking_shift=4.0,
                                lc_mode='calibrated', flux_per_second=False,
                                stack_mode='average', sky_noise_factor=1.0,
-                               neighbour_mode='none', field=None):
+                               neighbour_mode='none', field=None, comp_check=True):
     """
     Main loop for time-series photometry of ONE target.
 
@@ -397,8 +426,50 @@ def run_time_series_photometry(fits_files, target_ra, target_dec,
         annulus_inner_gap=annulus_inner_gap, annulus_width=annulus_width, print_psf_fitting=print_psf_fitting,
         centroid_initial_radius=centroid_initial_radius, centroid_tracking_shift=centroid_tracking_shift,
         flux_per_second=flux_per_second, stack_mode=stack_mode, sky_noise_factor=sky_noise_factor,
-        verbose=True, neighbour_mode=neighbour_mode, field=field)
+        verbose=True, neighbour_mode=neighbour_mode, field=field, comp_check=comp_check)
     return out[0]
+
+
+LAST_COMP_CHECK = {}     # v5.34: target name -> report of python/ensemble_check.check_run
+LAST_SAT_RULES = {}      # v5.34: target name -> saturation rules used in the last run (text)
+
+
+def _apply_auto_saturation(st, rows, limit, text):
+    """v5.34: leave out comparison stars whose peak reaches the saturation limit of the run (found from
+    flat-topped stars, python/saturation_level.auto_limit) in the rows of one target. Marks changed rows
+    ('_zv_changed'), counts the frames per star (st['sat_frames']) and reports the limit. True if any
+    row changed."""
+    changed = False
+    for r in rows:
+        zv, pk = r.get('_zv') or {}, r.get('_pk') or {}
+        out = [n for n in zv if np.isfinite(pk.get(n, np.nan)) and pk[n] >= limit]
+        for n in out:
+            zv.pop(n)
+            st.setdefault('sat_frames', {})
+            st['sat_frames'][n] = st['sat_frames'].get(n, 0) + 1
+        if out:
+            r['_zv_changed'] = changed = True
+            for n in out:                       # reported as saturated, not as clipped
+                (st.get('zp_clipped') or {}).pop(n, None)
+    if text not in st.setdefault('sat_rules', []):
+        st['sat_rules'].append(text)
+        LAST_SAT_RULES.setdefault(st['name'], []).append(text)
+        print(f"  {st['name']}: comparison stars count as saturated from a peak of {text}")
+    return changed
+
+
+def _apply_comp_check(st, rows):
+    """v5.34: run-level comparison-star check (python/ensemble_check.py) for one target and new
+    zero points in its result rows: mag, check_mag and ref_mags move with the zero point, mag_err =
+    sqrt(target error^2 + new zero-point error^2), n_ensemble = stars used in the frame. A frame
+    without any kept star gets no calibrated magnitude (flag FAILED). Prints the report."""
+    from python.ensemble_check import apply_to_rows, report_lines
+    cat_err = {s_['name']: s_.get('mag_std_err') for s_ in st['ens'] if s_.get('mag_std_err')}
+    rep = apply_to_rows(rows, cat_err)
+    st['comp_check'] = rep
+    LAST_COMP_CHECK[st['name']] = rep
+    for line in report_lines(rep, st.get('band', '')):
+        print(f"  {st['name']}: {line}" if not line.startswith('  ') else f"  {line}")
 
 
 def run_multi_target_photometry(fits_files, targets,
@@ -413,7 +484,7 @@ def run_multi_target_photometry(fits_files, targets,
                                 centroid_initial_radius=15.0, centroid_tracking_shift=4.0,
                                 flux_per_second=False,
                                 stack_mode='average', sky_noise_factor=1.0, verbose=None,
-                                neighbour_mode='none', field=None):
+                                neighbour_mode='none', field=None, comp_check=True):
     """
     v4.19: light curves of SEVERAL targets from the same image sequence.
 
@@ -428,6 +499,11 @@ def run_multi_target_photometry(fits_files, targets,
     neighbour_mode (v5.21): 'catalogue' or 'psf' - light of neighbouring stars removed from the fluxes of
     target, comparison and check stars (calibrated mode; python/neighbours.py; field = catalogue stars
     {'ra','dec','mag'} in the band).
+    comp_check (v5.34): calibrated mode with >= 3 comparison stars - stars whose catalogue value is
+    inconsistent over the whole run are left out in ALL frames, the others in none (apart from
+    single-frame outliers); see python/ensemble_check.py. Catalogue errors from the star dicts
+    ('mag_std_err'). The report is in LAST_COMP_CHECK[target name]. False: frame-by-frame
+    clipping as before (noise.ensemble_zero_point).
     """
     if verbose is None:
         verbose = (len(targets) == 1)
@@ -465,6 +541,8 @@ def run_multi_target_photometry(fits_files, targets,
                        'ra0': float(t['ra']), 'dec0': float(t['dec']),
                        'orig': {id(s_): (float(s_['ra']), float(s_['dec'])) for s_ in ens + ([chk] if chk else [])}})
     active = [st for st in states if st['error'] is None]
+    for st in states:
+        LAST_SAT_RULES.pop(st['name'], None)        # v5.34
     _fwhm_stars_key = tuple((round(float(s_['ra']), 5), round(float(s_['dec']), 5))
                             for s_ in [active[0]] + list(active[0]['ens'])) if active else ()
 
@@ -488,6 +566,7 @@ def run_multi_target_photometry(fits_files, targets,
     if _caltag:
         print("Bias/flat calibration on the fly is ON (Pre-processing).")
 
+    run_flat_tops, run_rule_levels = [], []      # v5.34: flat-topped star peaks / saturation limits of the frames
     for i, fpath in enumerate(fits_files):
         if not active:
             break
@@ -540,6 +619,11 @@ def run_multi_target_photometry(fits_files, targets,
                         can_skip = False
                         break
 
+                # v5.34: the saturation rule of the frame (and its flat tops) from the full header / image
+                _sr = (header_info.get('_sat_rule') or {}).get(stack_mode)
+                if _sr is None or (not _sr[2] and _caltag not in (header_info.get('_flat_tops') or {})):
+                    can_skip = False
+
             if can_skip:
                 jd = header_info['jd']
                 airmass = header_info['airmass']
@@ -549,6 +633,8 @@ def run_multi_target_photometry(fits_files, targets,
                 data, wcs = None, None
                 frame_exptime = header_info.get('EXPTIME', 0.0)
                 frame_stackcnt = header_info.get('STACKCNT', 1) or 1
+                frame_rule = header_info['_sat_rule'][stack_mode]
+                frame_flat = None if frame_rule[2] else header_info['_flat_tops'][_caltag]
             else:
                 with fits.open(fpath) as hdul:
                     header = hdul[0].header
@@ -606,6 +692,19 @@ def run_multi_target_photometry(fits_files, targets,
                         # were missing, so a cached rerun could give a different time than the first run)
                         **{k_: header.get(k_) for k_ in ('LONG-OBS', 'OBSLONG', 'LAT-OBS', 'OBSLAT', 'ALT-OBS', 'OBSALT')}
                     }
+                    # v5.34: saturation rule from the full header (the instrument setup is recognised from
+                    # NAXIS, INSTRUME, ... which the cached header lacks) and, without a measured limit of the
+                    # setup, the flat-topped (saturated) star peaks of the frame (python/saturation_level.py)
+                    frame_rule = saturation_rule(header, stack_mode)
+                    frame_flat = None
+                    if not frame_rule[2]:
+                        from python.saturation_level import frame_plateaus
+                        try:
+                            frame_flat = [v_ for v_, _x, _y in frame_plateaus(data)]
+                        except Exception:
+                            frame_flat = []
+                    _SESSION_HEADER_CACHE[fpath]['_sat_rule'] = {stack_mode: frame_rule}
+                    _SESSION_HEADER_CACHE[fpath]['_flat_tops'] = {_caltag: frame_flat}
                     
                     median_fwhm = None
                     if fwhm_cache_key in _SESSION_FWHM_CACHE:
@@ -713,7 +812,7 @@ def run_multi_target_photometry(fits_files, targets,
                 try:
                     out, _info = nb.adjust(nb_mode, data, wcs, items, list(range(len(ensemble_res))), field or [],
                                            curr_ap, median_fwhm, offset=off, gain=g_eff,
-                                           saturation=nb.saturation_level(data, hdr_for_hjd, stack_mode),
+                                           saturation=nb.saturation_level(data, hdr_for_hjd, stack_mode, frame_flat),
                                            key=(fpath, round(float(median_fwhm), 2)), log=print)
                 except Exception as e_:
                     print(f"  - {os.path.basename(fpath)}: neighbour correction failed ({e_}) - aperture values used")
@@ -789,7 +888,11 @@ def run_multi_target_photometry(fits_files, targets,
                             target_locked = True
                 
                     # Measure Ensemble
-                    _sat_lev = saturation_adu(hdr_for_hjd, stack_mode)
+                    _sat_lev, _sat_txt, _ = frame_rule
+                    if _sat_txt not in st.setdefault('sat_rules', []):     # v5.34: report the rule used
+                        st['sat_rules'].append(_sat_txt)
+                        LAST_SAT_RULES.setdefault(st['name'], []).append(_sat_txt)
+                        print(f"  {st['name']}: comparison stars count as saturated from a peak of {_sat_txt}")
                     ensemble_res = []
                     for s in ensemble_stars:
                         s_max_shift = centroid_tracking_shift if s.get('locked') else centroid_initial_radius
@@ -1025,6 +1128,11 @@ def run_multi_target_photometry(fits_files, targets,
                             'comp_inst': (float(-2.5 * np.log10(ensemble_res[0]['flux']))
                                           if len(ensemble_stars) == 1 and ensemble_res[0]['flux'] > 0 else np.nan),
                             'check_inst': check_inst,
+                            # v5.34: per-star zero points and the target's own error, for the run-level
+                            # comparison-star check (python/ensemble_check.py); removed before returning
+                            '_zv': {r['name']: (float(r['zv']), float(r['mag_err'])) for r in ensemble_res},
+                            '_t_err': float(target_res['mag_err']),
+                            '_pk': {r['name']: float(r['_res'].get('peak', np.nan)) for r in ensemble_res},
                             **({'nb_corr_mag': nb_corr} if nb_corr is not None else {})
                         })
                     else:
@@ -1035,6 +1143,8 @@ def run_multi_target_photometry(fits_files, targets,
                     # keep refined (locked) position for the next frame
                     st['ra'], st['dec'], st['locked'] = target_ra, target_dec, target_locked
 
+            run_rule_levels.append(frame_rule[0])
+            run_flat_tops.extend(frame_flat or [])
             # v5.26: HJD of all targets of this frame in one call (was one astropy call per target)
             if active:
                 _hj = get_hjd([s_['ra'] for s_ in active], [s_['dec'] for s_ in active],
@@ -1064,6 +1174,26 @@ def run_multi_target_photometry(fits_files, targets,
 
     if update_progress:
         update_progress(100)
+
+    # v5.34: saturation level of the run from flat-topped stars (setups without a measured limit, e.g.
+    # MWT frames calibrated by MaxIm: 33 000-37 000 ADU on some nights) - python/saturation_level.py
+    from python.saturation_level import auto_limit
+    _auto, _auto_txt = auto_limit(run_flat_tops, run_rule_levels)
+    # v5.34: run-level comparison-star check and new zero points (calibrated mode)
+    for st in states:
+        LAST_COMP_CHECK.pop(st['name'], None)
+        if st['error'] or st['mode'] != 'calibrated' or not st['results']:
+            continue
+        rows = st['results']
+        changed = _apply_auto_saturation(st, rows, _auto, _auto_txt) if _auto else False
+        if comp_check and len(st['ens']) >= 3:
+            _apply_comp_check(st, rows)
+        elif changed:
+            from python.ensemble_check import recompute_rows
+            recompute_rows([r for r in rows if r.get('_zv_changed')])
+        for r in rows:
+            for k_ in ('_zv', '_t_err', '_pk', '_zv_changed'):
+                r.pop(k_, None)
 
     def _finalise(results, lc_mode):
         """Sort the rows by time, correct the relative-flux ensemble for frames with missing
@@ -1183,7 +1313,9 @@ def run_multi_target_photometry(fits_files, targets,
                 else:
                     print(f"  {st['name']}: outside the image in {n_off} frame(s) - skipped there.")
             # v5.23: comparison stars left out (saturated / clipped from the zero point)
-            for key_, what_ in (('sat_frames', 'saturated (peak >= 95 % of the saturation level) - left out'),
+            if st.get('comp_check'):
+                st.pop('zp_clipped', None)     # v5.34: replaced by the run-level report
+            for key_, what_ in (('sat_frames', 'saturated (peak at or above the saturation limit above) - left out'),
                                 ('zp_clipped', 'more than 3 sigma off the ensemble zero point - left out')):
                 for n_, c_ in sorted((st.get(key_) or {}).items()):
                     print(f"  {st['name']}: comparison star {n_} {what_} in {c_} frame(s).")
@@ -1526,16 +1658,18 @@ def comparison_star_records(ensemble, check, catalog_name, band, match_arcsec=3.
     return out
 
 
-def catalogue_offset(records):
+def catalogue_offset(records, exclude=()):
     """Mean (catalogue - used) magnitude of the ensemble stars in the light-curve band and the
     number of stars; (nan, 0) if not available. Added to a calibrated magnitude it gives the
-    magnitude on the catalogue scale."""
+    magnitude on the catalogue scale. exclude (v5.34): names left out by the run-level
+    comparison-star check (they do not calibrate the points)."""
     d = [r['cat_band'] - float(r['mag_used']) for r in records
-         if r['role'] == 'ensemble' and r.get('mag_used') is not None and np.isfinite(r.get('cat_band', np.nan))]
+         if r['role'] == 'ensemble' and r['name'] not in exclude and r.get('mag_used') is not None
+         and np.isfinite(r.get('cat_band', np.nan))]
     return (float(np.mean(d)), len(d)) if d else (np.nan, 0)
 
 
-def lc_header_lines(meta, records):
+def lc_header_lines(meta, records, exclude=()):
     """'#' comment lines at the top of the light-curve CSV (readers in Calibra skip them)."""
     def f(v, nd=4):
         try:
@@ -1547,7 +1681,7 @@ def lc_header_lines(meta, records):
              "# " + ", ".join(f"{k}={meta[k]}" for k in ('target', 'target_ra', 'target_dec', 'filter', 'filter_code', 'mode',
                                                        'target_colour', 'transformation', 'coefficient', 'chart',
                                                        'reference_catalogue', 'observer', 'obscode') if k in meta)]
-    off, n = catalogue_offset(records)
+    off, n = catalogue_offset(records, exclude)
     if n:
         lines.append(f"# catalogue scale: mag_catalogue = mag + {off:+.4f} (mean catalogue - used value of {n} "
                      f"ensemble star(s) in {meta.get('filter', '')})")

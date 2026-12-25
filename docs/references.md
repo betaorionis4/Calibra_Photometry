@@ -12,7 +12,7 @@ This page lists the methods, catalogues and formulas that Calibra uses, with the
 | PSF photometry (effective PSF) | Anderson, J. & King, I. R. 2000, PASP 112, 1360 | `psf_phot.py` |
 | Moffat profile | Moffat, A. F. J. 1969, A&A 3, 455 | `neighbours.py` (neighbour subtraction) |
 | Windowed centroid (XWIN) | Bertin, E. & Arnouts, S. 1996, A&AS 117, 393 (SExtractor) | `fastphot.py` |
-| Ensemble differential photometry | Honeycutt, R. K. 1992, PASP 104, 435 | `data_mining.py`, `noise.ensemble_zero_point` (Light Curves) |
+| Ensemble differential photometry | Honeycutt, R. K. 1992, PASP 104, 435 | `data_mining.py`, `noise.ensemble_zero_point` (Light Curves), `ensemble_check.py` (run-level comparison-star check, v5.34) |
 | Variability indices | Sokolovsky, K. V. et al. 2017, MNRAS 464, 274 | `data_mining.py` |
 | Profile-weighted extraction of a spectrum | Horne, K. 1986, PASP 98, 609 | `spectra.py` |
 | Master bias, dark and flat; flat normalisation | Howell, S. B., *Handbook of CCD Astronomy*, 2nd ed. (2006), ch. 4; Berry, R. & Burnell, J., *The Handbook of Astronomical Image Processing*, 2nd ed. (2005) | `master_frames.py` |

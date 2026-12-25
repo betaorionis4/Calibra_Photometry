@@ -160,7 +160,7 @@ def measure_frames(fits_files, target, ensemble, check=None,
     """
     from python.noise import effective_gain, stack_count
     from python.fastphot import track_centroid
-    from python.time_series import get_hjd, saturation_adu, _header_airmass, unique_star_names
+    from python.time_series import get_hjd, saturation_rule, _header_airmass, unique_star_names
     # v5.29: unique names - the measurements are kept per name (two stars "120" overwrote each other)
     ens = [s for s in unique_star_names(ensemble) if s.get('ra') is not None and s.get('dec') is not None]
     n = len(fits_files)
@@ -218,6 +218,7 @@ def measure_frames(fits_files, target, ensemble, check=None,
 
     frames = []
     n_sat = {}               # v5.28: reference star -> number of frames in which it is saturated
+    flat_tops, rule_levels, rule_texts = [], [], []      # v5.34: saturation level of the run (python/saturation_level.py)
     ref_locked = {}          # name -> last good offset (for tracking)
     p0 = 30.0 if fwhms else 0.0
     for i, f in enumerate(fits_files):
@@ -238,7 +239,17 @@ def measure_frames(fits_files, target, ensemble, check=None,
                 log(f"  - {os.path.basename(f)}: no observation time in the header "
                     f"(JD, MJD-OBS or DATE-OBS with time of day) - skipped")
                 continue
-            sat_lev = saturation_adu(hdr, stack_mode)
+            sat_lev, _sat_txt, _sat_meas = saturation_rule(hdr, stack_mode)
+            rule_levels.append(sat_lev)
+            if _sat_txt not in rule_texts:
+                rule_texts.append(_sat_txt)
+                log(f"Faint target: reference stars count as saturated from a peak of {_sat_txt}")
+            if not _sat_meas:
+                from python.saturation_level import frame_plateaus
+                try:
+                    flat_tops.extend(v_ for v_, _x, _y in frame_plateaus(data))
+                except Exception:
+                    pass
             g_eff, _ = effective_gain(gain, {'STACKCNT': stack_count(hdr)}, stack_mode)
             sig_w = max((fwhms.get(f) or med_fwhm or 3.0) / 2.355, 1.0)
             half_box = max(5, int(np.ceil(3 * sig_w)) + 1)
@@ -307,6 +318,19 @@ def measure_frames(fits_files, target, ensemble, check=None,
     if update_progress:
         update_progress(100)
     frames.sort(key=lambda fr: fr['hjd'])
+    # v5.34: frames that saturate below the setting (e.g. MWT frames calibrated by MaxIm on some nights):
+    # reference stars at or above 0.95 x the lowest flat-topped star peak of the run count as saturated
+    from python.saturation_level import auto_limit
+    _auto, _auto_txt = auto_limit(flat_tops, rule_levels)
+    if _auto:
+        log(f"Faint target: reference stars count as saturated from a peak of {_auto_txt}")
+        for fr in frames:
+            for nm, m in fr['refs'].items():
+                if not m.get('saturated') and np.isfinite(m.get('peak', np.nan)) and m['peak'] >= _auto:
+                    m['saturated'] = True
+                    n_sat[nm] = n_sat.get(nm, 0) + 1
+    from python import time_series as _ts
+    _ts.LAST_SAT_RULES['Target'] = rule_texts + ([_auto_txt] if _auto else [])
     for nm, k in sorted(n_sat.items()):
         log(f"Faint target: reference star {nm} saturated in {k} of {n} frames - not used in those frames.")
     if neighbour_mode in ('catalogue', 'psf'):
@@ -523,7 +547,7 @@ def _m(f):
 
 
 def combine(frames, groups, lc_mode='calibrated', ensemble=None, check=None,
-            target_bv=0.0, coeff_term=0.0, flux_per_second=False, snr_limit=3.0):
+            target_bv=0.0, coeff_term=0.0, flux_per_second=False, snr_limit=3.0, comp_check=True):
     """
     One light-curve point per group (list of frame indices) - fluxes of every star are
     summed over the frames of the group. Result dicts are compatible with
@@ -535,6 +559,9 @@ def combine(frames, groups, lc_mode='calibrated', ensemble=None, check=None,
     v5.28, relative mode: when a reference star is missing in a group, the summed reference flux is
     scaled up by the share the missing stars have in the complete ensemble (median over the frames
     with all stars), as in normal Light Curves (time_series _finalise). Before, the ratio jumped.
+    v5.34, calibrated mode with >= 3 comparison stars and comp_check: run-level comparison-star check
+    over all groups (python/ensemble_check.py) instead of clipping group by group; report in
+    time_series.LAST_COMP_CHECK['Target'].
     """
     from python.time_series import ut_date, ut_hms, unique_star_names
     ens = {s['name']: s for s in unique_star_names(ensemble)}     # v5.29: same unique names as in measure
@@ -603,11 +630,15 @@ def combine(frames, groups, lc_mode='calibrated', ensemble=None, check=None,
             names_ = list(zv)
             zp, zp_err, keep_ = ensemble_zero_point([zv[n] for n in names_],
                                                     [1.0857 * R[n][1] / R[n][0] if R[n][0] > 0 else np.nan for n in names_])
+            zv_all = dict(zv)
             zv = {n: zv[n] for n, k_ in zip(names_, keep_) if k_}
             mag = _m(Ft) + coeff_term * bv_t + zp
             mag_err = float(np.sqrt((1.0857 / snr) ** 2 + zp_err ** 2)) if snr > 0 else np.nan
+            # v5.34: all measured stars in ref_mags; per-star values for the run-level check
             rec.update({'zp_avg': zp, 'zp_err': zp_err,
-                        'ref_mags': {n: float(ens[n]['mag_std']) - zv[n] + zp for n in zv}})
+                        'ref_mags': {n: float(ens[n]['mag_std']) - zv_all[n] + zp for n in zv_all},
+                        '_zv': {n: (zv_all[n], 1.0857 * R[n][1] / R[n][0]) for n in zv_all if R[n][0] > 0},
+                        '_t_err': 1.0857 / snr if snr > 0 else np.nan})
             cm = np.nan
             if chk and chk[0] > 0:
                 cs = check if isinstance(check, dict) else {}
@@ -673,4 +704,17 @@ def combine(frames, groups, lc_mode='calibrated', ensemble=None, check=None,
             else:
                 rec.update({'mag': _m(y), 'mag_err': 1.0857 * sy / y if y > 0 else np.nan})
         out.append(rec)
+    if lc_mode == 'calibrated':
+        from python import time_series as _ts
+        _ts.LAST_COMP_CHECK.pop('Target', None)
+        if comp_check and len(ens) >= 3:
+            from python.ensemble_check import apply_to_rows, report_lines
+            rows_ = [r for r in out if r.get('_zv')]
+            rep_ = apply_to_rows(rows_, {n: s_.get('mag_std_err') for n, s_ in ens.items() if s_.get('mag_std_err')})
+            _ts.LAST_COMP_CHECK['Target'] = rep_
+            for line in report_lines(rep_):
+                print(line)
+        for r in out:
+            r.pop('_zv', None)
+            r.pop('_t_err', None)
     return out

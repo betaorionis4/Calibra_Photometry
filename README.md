@@ -1,6 +1,6 @@
 # Calibra: Photometry of Variable Stars from FITS Images
 
-**Version:** 5.33.1 — 2026-12-23  
+**Version:** 5.34 — 2026-12-23  
 **Developed by:** Stephan Pomp, Google DeepMind Antigravity and Claude (Anthropic)  
 **Licence:** GNU General Public License v3 (see [LICENSE](LICENSE))
 
@@ -25,6 +25,12 @@ The code was created with lots of help from Google Antigravity (various agents) 
 - **Grating spectra**: slitless spectra (e.g. Star Analyser) in the FITS viewer - extraction, wavelength scale, line identification, deblending in crowded fields and spectral classification with the Pickles library.
 - **Local catalogue copies** first, online services (VizieR, SIMBAD, AAVSO) only when needed.
 - **Observation planner** and **night plan for N.I.N.A.** (simple sequencer).
+
+## What's new in v5.34 (2026-12-23)
+
+- **Comparison stars checked over the whole run** (Light Curves, calibrated): a comparison star whose catalogue value does not fit the others (offset > 3σ including the catalogue errors) is left out in all frames instead of frame by frame. The zero point no longer jumps. The report table goes to the run log, the summary and the CSV header; the AAVSO notes list only the stars used.
+- **Target colour check:** a light-curve run with transformation asks first when the assumed colour was set for another target.
+- **Saturation limit of comparison stars per instrument setup:** a measured linearity limit can be set in the setup (ED102 1×1 gain 0: 63 000 ADU, measured on AE UMa). Without one, Calibra finds the saturation level of the run from flat-topped stars in the frames, e.g. 33 000 ADU for MWT frames on 2026-11-27/28.
 
 ## What's new in v5.33.1 (2026-12-23)
 

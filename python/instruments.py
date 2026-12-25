@@ -53,7 +53,10 @@ def template(name):
         'name': name, 'description': '', 'created': time.strftime('%Y-%m-%d'),
         'instrument': {'telescope': '', 'aperture_mm': None, 'focal_length_mm': None, 'reducer': '',
                        'camera': '', 'pixel_um': None, 'sensor_x': None, 'sensor_y': None, 'binning': 1,
-                       'osc': False, 'gain': None, 'offset': None},
+                       'osc': False, 'gain': None, 'offset': None,
+                       # v5.34: measured level (ADU, calibrated frame) up to which star fluxes are linear;
+                       # comparison stars whose peak reaches it are left out (time_series.saturation_adu)
+                       'linear_limit_adu': None, 'linear_limit_source': ''},
         'site': {'name': '', 'lat': None, 'lon': None, 'elevation_m': None, 'timezone': ''},
         'filters': {b: {'fits_name': '', 'nina_position': None} for b in BANDS},
         'planning': {'exposures_s': [30, 60, 120], 'mag_bright': None, 'mag_faint': None,
@@ -106,6 +109,7 @@ def save(setup):
     os.makedirs(paths.INSTRUMENTS_DIR, exist_ok=True)
     p = path_for(setup['name'])
     paths.write_json_atomic(p, setup, indent=2, default=str)  # v5.29: unique temporary name (was a fixed '.tmp')
+    _LIN_CACHE.clear()                                          # v5.34
     return p
 
 
@@ -367,6 +371,35 @@ def mismatches(setup, header):
     a, b = str(ins.get('camera') or '').lower().strip(), str(h.get('camera') or '').lower().strip()
     if a and b and not (a in b or b in a):
         out.append(f"camera '{h.get('camera')}' (setup '{ins.get('camera')}')")
+    return out
+
+
+_LIN_CACHE = {}
+
+
+def comparison_limit(header):
+    """v5.34: (limit in ADU, setup name, source text) - the measured linearity limit
+    ('instrument.linear_limit_adu') of the setup that fits the frame best (best_match, and no
+    contradiction in mismatches). (None, name or None, '') if there is none. Cached per header type
+    (cleared when a setup is saved)."""
+    h = from_header(header)['instrument']
+    key = tuple(sorted((k, str(v)) for k, v in h.items()))
+    if key in _LIN_CACHE:
+        return _LIN_CACHE[key]
+    out = (None, None, '')
+    try:
+        name, _sc = best_match(header)
+        if name:
+            st = load(name)
+            out = (None, name, '')
+            if st is not None and not mismatches(st, header):
+                ins = st.get('instrument') or {}
+                v = _f(ins.get('linear_limit_adu'))
+                if v and v > 0:
+                    out = (v, name, str(ins.get('linear_limit_source') or ''))
+    except Exception:
+        pass
+    _LIN_CACHE[key] = out
     return out
 
 
